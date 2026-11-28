@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** No credentials, request headers or authorized URLs enter this database. */
-internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 5) {
+internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders(id TEXT PRIMARY KEY, connection TEXT NOT NULL, path TEXT NOT NULL, type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending', scanned INTEGER NOT NULL DEFAULT 0, UNIQUE(connection,path))")
         db.execSQL("CREATE TABLE media(id TEXT PRIMARY KEY, connection TEXT NOT NULL, folder TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL, extension TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER, tmdb INTEGER, confidence REAL NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'available', scanned INTEGER NOT NULL, synopsis TEXT, poster TEXT)")
@@ -43,6 +43,11 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         if (oldVersion < 3) addScrapeCursor(db)
         if (oldVersion < 4) addMetadataQueue(db)
         if (oldVersion < 5) addWorkLayout(db)
+        if (oldVersion < 6) {
+            // Let already indexed files acquire the same work layout as new
+            // scans. Keep manual and confirmed metadata, and retry old misses.
+            db.execSQL("UPDATE folders SET scrape_after=''")
+        }
     }
     data class Folder(val id: String, val connection: String, val path: String, val type: String, val enabled: Boolean, val state: String, val scanned: Long)
     fun folders(connection: String? = null): List<Folder> = readableDatabase.query("folders", null,
@@ -93,7 +98,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision=0 THEN 0 ELSE scrape_next END,identity_revision=1
+                    scrape_next=CASE WHEN identity_revision<2 THEN 0 ELSE scrape_next END,identity_revision=2
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -103,7 +108,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 1)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 2)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -156,7 +161,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision=0 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<2 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -166,7 +171,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
                 val type = if (folder.type == "auto") if (parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 1)
+                    put("identity_revision", 2)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
@@ -176,7 +181,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         put("season", parsed.season); put("episode", parsed.episode)
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision=0", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<2", arrayOf(row.getString("id")))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }

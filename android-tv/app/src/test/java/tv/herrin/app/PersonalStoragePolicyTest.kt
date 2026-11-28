@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalStoragePolicyTest {
+    @Test fun multilingualSeasonFilesShareWorkAndKeepLookupAlias() {
+        val named = PersonalStoragePolicy.parse("Breaking.Bad.S01E02.1080p.mkv", "美剧/绝命毒师/Season 01")
+        val numbered = PersonalStoragePolicy.parse("01.mkv", "美剧/绝命毒师/Season 02")
+        assertEquals("绝命毒师", named.title)
+        assertTrue(named.aliases.any { it.equals("Breaking Bad", ignoreCase = true) })
+        assertEquals(numbered.workKey("tv"), named.workKey("tv"))
+        assertEquals(2, named.episode)
+        assertEquals(2, numbered.season)
+        assertNull(PersonalStoragePolicy.parse("Breaking.Bad.S01E02.mkv", "美剧/Season 01").workKey("tv"))
+    }
     @Test fun manualHttpHttpsAndSmbAuthoritiesHaveExplicitPortsAndNoCredentials() {
         assertEquals("https://xn--bcher-kva.example:443/", PersonalStoragePolicy.endpoint("https", "bücher.example", 443))
         assertEquals("https://nas.example:443/", PersonalStoragePolicy.endpoint("https", "nas.example", 443))

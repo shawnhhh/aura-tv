@@ -56,7 +56,13 @@ internal object PersonalFilename {
             ?: contextSeason ?: if (episode != null) 1 else null
         val parentTitle = clean(parent)
         val episodeOnly = marker?.let { raw.take(it.range.first).trim(' ', '.', '_', '-').isEmpty() } == true
-        val directoryEvidence = parentTitle.isNotBlank() && (episodeOnly ||
+        // A named season under a work directory gives numbered files and
+        // translated release titles the same work context. A season folder
+        // directly under a category has no such authority.
+        val seasonWork = episode != null && parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null &&
+            parentTitle.any(Char::isLetter) &&
+            (findYear(parent) == null || findYear(stripped) == null || findYear(parent) == findYear(stripped))
+        val directoryEvidence = parentTitle.isNotBlank() && (seasonWork || episodeOnly ||
             episode != null && (contextSeason != null && numeric.matches(cleaned) || cleaned.isBlank()) ||
             releaseOnly.matches(stripped) ||
             parents.any { it.equals("BDMV", true) } && raw.matches(Regex("""\d{5}""")))
@@ -69,9 +75,10 @@ internal object PersonalFilename {
         }
         val suffix = segment ?: confirmedPart
         val title = (suffix?.let { fileTitle.take(it.range.first).trim() } ?: fileTitle).ifBlank { raw }
-        val variants = title.split(Regex("""\s*[|／/]\s*|\s+[-–—]\s+"""))
+        val variants = (title.split(Regex("""\s*[|／/]\s*|\s+[-–—]\s+""")) +
+            listOfNotNull(cleaned.takeIf { seasonWork && numberedFile == null }))
             .filter { it.length >= 2 && it.any(Char::isLetter) }
-            .take(3)
+            .distinct().take(3)
         val releaseYear = findYear(if (directoryEvidence) parent else stripped) ?: findYear(parent)
         val sameWorkDirectory = directoryEvidence || parentTitle.isNotBlank() &&
             ArtworkTitle.normalize(title) == ArtworkTitle.normalize(parentTitle) &&
