@@ -155,6 +155,20 @@ class TvBoxSpiderBridgeTest {
         assertFalse(media.safeNotFoundFallback)
     }
 
+    @Test fun `unknown proxy default yields to a labelled full stream but not to a second preview`() {
+        fun resolve(quality: String) = (SpiderVodCodec.player("""{
+            "url":{"values":[{"n":"默认","v":"https://video.example/stream"},
+                {"n":"$quality","v":"https://video.example/other.m3u8"}],"position":0}
+        }""", false) as PlaybackResult.Ready).media.uri
+        assertEquals("https://video.example/other.m3u8", resolve("1080p"))
+        assertEquals("https://video.example/other.m3u8", resolve("原画"))
+        assertEquals("https://video.example/stream", resolve("200p"))
+        val result = org.json.JSONObject("""{"url":["200p","https://video.example/preview",
+            "2160p","https://third.example/4k","1080p","https://video.example/full"]}""")
+        assertEquals("https://video.example/full",
+            SpiderVodCodec.parsedUrl(result.get("url"), "", allowHttp = false, hasHeaders = true))
+    }
+
     @Test fun `source summaries remove literal HTML entities`() {
         assertEquals("灵境行者 改编动画 & 原创",
             SourceText.synopsis("<p>灵境行者&nbsp;&amp;nbsp;改编动画 &amp; 原创</p>"))

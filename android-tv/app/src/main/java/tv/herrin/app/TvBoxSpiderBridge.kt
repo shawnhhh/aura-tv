@@ -142,9 +142,7 @@ internal object SpiderVodCodec {
         // the player result supplies no explicit headers. Avoid key-by-key
         // merging: it could accidentally forward stale authentication values.
         val headers = responseHeaders.ifEmpty { siteHeaders }
-        val best = if (preferred.height == null || needsWebParser) preferred else
-            candidates.filter { headers.isEmpty() || sameMediaOrigin(preferred.uri, it.uri) }
-                .maxByOrNull { it.height ?: 0 } ?: preferred
+        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, headers.isNotEmpty())
         val uri = best.uri
         val alternatives = candidates.map(PlayerUrl::uri).filter { it != uri }
         SpiderPlaybackEvidence.quality(candidates.size, best.height)
@@ -178,6 +176,23 @@ internal object SpiderVodCodec {
     }
 
     private data class PlayerUrl(val uri: String, val height: Int? = null)
+    private fun bestQuality(candidates: List<PlayerUrl>, preferred: PlayerUrl, hasHeaders: Boolean): PlayerUrl {
+        val best = candidates.asSequence().filter {
+            it.height != null && (!hasHeaders || sameMediaOrigin(preferred.uri, it.uri))
+        }.maxByOrNull { it.height ?: 0 } ?: return preferred
+        // An opaque provider default may already be the full stream. Only a
+        // clearly labelled higher-quality offer can displace it.
+        if (preferred.height == null && (best.height ?: 0) < 720) return preferred
+        return if ((best.height ?: 0) > (preferred.height ?: 0)) best else preferred
+    }
+
+    fun parsedUrl(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): String {
+        val options = playerUrls(container).mapNotNull { choice ->
+            TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
+        }
+        val preferred = options.firstOrNull() ?: return fallback
+        return bestQuality(options, preferred, hasHeaders).uri
+    }
     private val explicitHeight = Regex("""(?i)(?<!\d)(\d{3,4})p(?!\d)""")
     private fun quality(label: String): Int? =
         explicitHeight.find(label)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 100..4320 }
@@ -185,6 +200,7 @@ internal object SpiderVodCodec {
             ?: when (label.trim().lowercase(java.util.Locale.ROOT)) {
                 "preview", "预览", "低画质", "流畅", "标清" -> 360
                 "高清", "hd" -> 720
+                "original", "source", "原画", "原始画质" -> 4320
                 else -> null
             }
 

@@ -3130,8 +3130,8 @@ private fun Herrin(startup: StartupPresentation) {
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
         episode = number
         line = lineId
+        tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id)) {
-            tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
             screen = "player"
             return true
         }

@@ -140,6 +140,10 @@ internal object FongMiParsePlayback {
                             jxs: LinkedHashMap<String, HashMap<String, String>>, url: String): Any =
                             FongMiJarPlayback.invoke(loader, 3, key, name, flag, null, jxs, url)
                         override fun convertUrl(url: String): String = normalizeMedia?.invoke(url) ?: url
+                        override fun selectParsedUrl(raw: String, fallback: String, headers: Map<String, String>): String {
+                            val variants = runCatching { JSONObject(raw).opt("url") }.getOrNull()
+                            return SpiderVodCodec.parsedUrl(variants, fallback, allowHttp, headers.isNotEmpty())
+                        }
                         override fun webSupported() = true
                         override fun post(task: Runnable) {
                             ParseUiDispatcher.post({ main.post(it) }, task)

@@ -55,6 +55,7 @@ public class ParseJob implements ParseCallback {
         AutoCloseable startWeb(String key, String from, Map<String, String> headers,
             String url, String click, ParseCallback callback, boolean detect);
         default String convertUrl(String url) { return url; }
+        default String selectParsedUrl(String result, String fallback, Map<String, String> headers) { return fallback; }
         default void onFailure(Throwable cause) {}
     }
 
@@ -172,22 +173,24 @@ public class ParseJob implements ParseCallback {
         if (!response.isSuccessful()) throw new IOException("Parser HTTP " + response.code());
         if (response.body() == null) throw new IOException("Empty parser response");
         JsonObject object = Json.parse(response.body().string()).getAsJsonObject();
-        String url = Json.safeString(object, "url");
-        JsonObject data = object.getAsJsonObject("data");
-        if (url.isEmpty()) url = Json.safeString(data, "url");
-        checkResult(getHeader(object, headers), url, item.getName(), fatal);
+        Map<String, String> resolvedHeaders = getHeader(object, headers);
+        JsonObject data = object.has("data") && object.get("data").isJsonObject() ? object.getAsJsonObject("data") : null;
+        String url = host.selectParsedUrl(object.toString(), Json.safeString(object, "url"), resolvedHeaders);
+        if (url.isEmpty() && data != null)
+            url = host.selectParsedUrl(data.toString(), Json.safeString(data, "url"), resolvedHeaders);
+        checkResult(resolvedHeaders, url, item.getName(), fatal);
     }
 
     private void jsonExtend(String webUrl) throws Throwable {
         LinkedHashMap<String, String> jxs = new LinkedHashMap<>();
         for (Parse item : host.getParses()) if (item.getType() == 1) jxs.put(item.getName(), item.extUrl());
-        checkResult(Result.fromObject(host.jsonExt(parse.getUrl(), jxs, webUrl)));
+        checkResult(String.valueOf(host.jsonExt(parse.getUrl(), jxs, webUrl)));
     }
 
     private void jsonMix(String webUrl, String flag) throws Throwable {
         LinkedHashMap<String, HashMap<String, String>> jxs = new LinkedHashMap<>();
         for (Parse item : host.getParses()) jxs.put(item.getName(), item.mixMap());
-        checkResult(Result.fromObject(host.jsonExtMix(flag, parse.getUrl(), parse.getName(), jxs, webUrl)));
+        checkResult(String.valueOf(host.jsonExtMix(flag, parse.getUrl(), parse.getName(), jxs, webUrl)));
     }
 
     private void superParse(String webUrl, String flag) throws Exception {
@@ -227,11 +230,14 @@ public class ParseJob implements ParseCallback {
         else if (fatal) onParseError();
     }
 
-    private void checkResult(Result result) {
+    private void checkResult(String raw) {
+        Result result = Result.fromObject(raw);
         result.setHeader(new HashMap<>(parseHeaders));
-        if (result.getUrl().isEmpty()) onParseError();
-        else if (result.needParse()) startWeb(result.getHeader(), host.convertUrl(result.getUrl().v()));
-        else onParseSuccess(result.getHeader(), result.getUrl().v(), result.getJxFrom());
+        String url = result.getUrl().v();
+        if (!result.needParse()) url = host.selectParsedUrl(raw, url, result.getHeader());
+        if (url.isEmpty()) onParseError();
+        else if (result.needParse()) startWeb(result.getHeader(), host.convertUrl(url));
+        else onParseSuccess(result.getHeader(), url, result.getJxFrom());
     }
 
     private void startWeb(String key, Parse item, String webUrl, ParseCallback callback) {
