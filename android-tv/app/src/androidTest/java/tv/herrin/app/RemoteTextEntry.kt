@@ -10,13 +10,13 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 
-internal fun SemanticsNodeInteraction.editRemoteText(value: String): SemanticsNodeInteraction {
+internal fun SemanticsNodeInteraction.editRemoteText(value: String, finishEditing: Boolean = true): SemanticsNodeInteraction {
     val needsOk = fetchSemanticsNode().config.getOrNull(SemanticsProperties.IsEditable) == false
     if (needsOk) {
         performSemanticsAction(SemanticsActions.RequestFocus) { it() }
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
     }
     performTextReplacement(value)
-    if (needsOk) performImeAction()
+    if (needsOk && finishEditing) performImeAction()
     return this
 }
