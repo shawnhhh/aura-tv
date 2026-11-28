@@ -13,6 +13,8 @@ class DiscoveryLayoutPrefetchTest {
             listOf(PlaybackLine("one", "abc", "https://private.invalid/signed?token=private"),
                 PlaybackLine("two", "abc", "https://private.invalid/other"))) }))
 
+    private fun key(id: String) = "node:" + HerrinSourceDiscovery.providerReference(offer(id).film)
+
     @Test fun firstLayoutIsPublishedBeforeSlowProviderCompletes() = runBlocking {
         val release = CompletableDeferred<Unit>()
         val ready = CompletableDeferred<Unit>()
@@ -41,7 +43,7 @@ class DiscoveryLayoutPrefetchTest {
             { listOf(offer("a"), offer("b")) }, { detail(it, if (it.film.cmsVodId == "a") 2 else 1) })
         service.search("r", listOf(node), null, Mutex()) { latest = it }
         assertEquals(4, latest.routes.size)
-        assertEquals(listOf("node:a", "node:a", "node:b", "node:b"), latest.routes.map { it.hitKey })
+        assertEquals(listOf(key("a"), key("a"), key("b"), key("b")), latest.routes.map { it.hitKey })
         assertEquals(listOf(2, 1), latest.hits.map { it.episodes.size })
         val original = latest.routes
         service.search("r", listOf(node), null, Mutex()) { latest = it }
@@ -179,7 +181,7 @@ class DiscoveryLayoutPrefetchTest {
         try {
             withTimeout(5000) { started.await() }
             assertTrue(current.get().selectableNodeIds.contains("node"))
-            assertEquals(setOf("node:a"), current.get().readyRoutes.map { it.hitKey }.toSet())
+            assertEquals(setOf(key("a")), current.get().readyRoutes.map { it.hitKey }.toSet())
             release.complete(Unit); job.join()
             assertEquals(setOf("node"), current.get().selectableNodeIds)
             assertEquals(4, current.get().readyRoutes.size)
@@ -231,7 +233,7 @@ class DiscoveryLayoutPrefetchTest {
         var snapshot = HerrinSourceDiscovery.Snapshot("", 0)
         service.search("r", listOf(node), null, Mutex()) { snapshot = it }
         assertEquals(setOf("node"), snapshot.selectableNodeIds)
-        assertEquals(setOf("node:b"), snapshot.failedDetails)
+        assertEquals(setOf(key("b")), snapshot.failedDetails)
         assertEquals(2, snapshot.readyRoutes.size)
         fail = false
         service.resetNode("r", "node")

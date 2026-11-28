@@ -608,7 +608,7 @@ private fun Herrin(startup: StartupPresentation) {
     val smbSessions=remember(context,personalSourceConfigEpoch){HerrinSmbSessions()}
     DisposableEffect(smbSessions){onDispose{smbSessions.close()}}
 
-    val tmdbState=remember { TmdbScreenState() }
+    val tmdbState = remember(context) { TmdbScreenState(HerrinDiscoveryCache.shared(context)) }
     val personalIndexRevision by PersonalLibrary.revisions.collectAsState()
     PersonalLibraryStartupImport(enabled = !startup.showing)
     val personalBrowseFilms = rememberPersonalBrowseFilms(personalIndexRevision, personalSourceConfigEpoch)
@@ -1492,12 +1492,12 @@ private fun Herrin(startup: StartupPresentation) {
                     withTimeoutOrNull(15_000) {
                         if (hit.node.type == HerrinSourceType.TVBOX_SPIDER) {
                             tmdbState.discoverySpiderLock.lock()
-                            try { hit.node.details(hit.movie) } finally { tmdbState.discoverySpiderLock.unlock() }
+                            try { hit.loadDetails() } finally { tmdbState.discoverySpiderLock.unlock() }
                         } else {
                             val prefetched = if (usePrefetched)
                                 tmdbState.sourceDiscoveries[targetFilmId]?.recentCmsDetail(snapshot.revision, hit)
                             else null
-                            prefetched ?: hit.node.details(hit.movie)
+                            prefetched ?: hit.loadDetails()
                         }
                     }
                 } catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
@@ -1796,7 +1796,8 @@ private fun Herrin(startup: StartupPresentation) {
                 val preferredNode = preferredSite?.let { HerrinDiscoveryNodes.id(approvedRoot, it,
                     if(it.spiderApi != null) currentTvbox?.spiderJar else null) }
                 val discovery = tmdbState.discoveryFor(targetId)
-                discovery.search(planRevision, nodes.sortedByDescending { index.rank(it.id) }, preferredNode,
+                val rankedNodes = nodes.map { it to index.rank(it.id) }.sortedByDescending { it.second }.map { it.first }
+                discovery.search(planRevision, rankedNodes, preferredNode,
                     tmdbState.discoverySpiderLock, diagnose = { event ->
                         SourceSearchDiagnostics.record(event)
                         index.record(event.source, event.stage, event.outcome, event.elapsedMs)
@@ -1807,7 +1808,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 HerrinDiscoveryNodes.create(emptyList(),owner.sites.filter { it.apiUrl != null }.map { Triple(origin,it,owner) },
                                     emptyList(),approvedRoot,currentTvbox,searchIdentity,tvBoxVodRepo,tvBoxAllowHttp,spiderBridge,consentAtStart)
                             }, emit = emit)
-                    }) { snapshot ->
+                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot)) { snapshot ->
                     withContext(Dispatchers.Main.immediate) {
                         if(searchTicket == tmdbState.tmdbSearchGeneration.get() && filmId == targetId && tmdbState.tmdbLookupEpoch == lookupEpoch && personalSourceConfigEpoch == configEpoch && tvBoxSingle === currentTvbox && snapshot.revision == planRevision) {
                             val previous = tmdbState.discoveredSources[targetId]
@@ -1818,24 +1819,39 @@ private fun Herrin(startup: StartupPresentation) {
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
                             if (snapshot.hits.any { it.relevance == SourceRelevance.CONFIRMED }) DetailPlaybackMetrics.timeline.hit()
                             if (snapshot.hits.any { it.episodes.isNotEmpty() }) DetailPlaybackMetrics.timeline.details()
-                            if (screen in setOf("detail", "play-intent") && tmdbState.autoLayoutSelected[targetId] != planRevision &&
+                            if (screen in setOf("detail", "play-intent") &&
                                 tmdbState.discoverySelection == null && tmdbState.discoveryLoadingFilm != targetId &&
                                 tmdbState.selectedDiscoveryNode[targetId]?.let(snapshot.selectableNodeIds::contains) != true) {
-                                snapshot.readyRoutes.firstOrNull { it.nodeId in snapshot.selectableNodeIds }
-                                    ?.let { route -> snapshot.hits.firstOrNull { it.key == route.hitKey } }?.let { ready ->
+                                val selection = snapshot.selection
+                                val restored = selection?.let { saved ->
+                                    snapshot.hits.firstOrNull { hit -> hit.node.id in snapshot.selectableNodeIds &&
+                                        SourceHealthIndex.digest(hit.key) == saved.hit && hit.episodes.any { ep ->
+                                            ep.number == saved.episode && ep.lines.any { it.first == saved.line }
+                                        } }
+                                }
+                                val first = if (selection != null && snapshot.expanding) null else
+                                    snapshot.readyRoutes.firstOrNull { it.nodeId in snapshot.selectableNodeIds }
+                                        ?.let { route -> snapshot.hits.firstOrNull { it.key == route.hitKey } }
+                                (restored ?: first)?.let { ready ->
                                     tmdbState.autoLayoutSelected[targetId] = planRevision
                                     tmdbState.selectedDiscoveryNode[targetId] = ready.node.id
                                     // A selectable node has its real episode/line layout already.
                                     // Publish only a media-free view projection immediately.
                                     val metadataForPreview = tmdbState.tmdbResolved[targetId] ?: tmdbFilm
                                     val previewEpisodes = ready.previewEpisodes()
+                                    tmdbState.invalidateDiscoverySelection(targetId, tmdbState.requestedDiscoveryHits[targetId].orEmpty())
                                     tmdbState.tmdbResolved[targetId] = metadataForPreview.copy(
                                         cmsVodId = ready.movie.film.cmsVodId,
                                         spiderVodId = ready.movie.film.spiderVodId,
+                                        spiderOrigin = null,
                                         playbackEpisodes = previewEpisodes, episodes = previewEpisodes.size)
-                                    previewEpisodes.firstOrNull()?.let { first ->
-                                        first.lines.firstOrNull()?.let { firstLine ->
-                                            episode = first.number; line = firstLine.id
+                                    if (restored != null && selection != null) {
+                                        episode = selection.episode; line = selection.line
+                                    } else {
+                                        previewEpisodes.firstOrNull()?.let { firstEpisode ->
+                                            firstEpisode.lines.firstOrNull()?.let { firstLine ->
+                                                episode = firstEpisode.number; line = firstLine.id
+                                            }
                                         }
                                     }
                                     tmdbState.requestedDiscoveryHits[targetId] = ready.key
@@ -2700,9 +2716,18 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val currentEpisode = film.playbackEpisodes.firstOrNull { it.number == episode }
     val currentLines = currentEpisode?.lines.orEmpty()
-    val externalLines = remember(film.cmsVodId, film.spiderVodId, film.playbackEpisodes) {
-        if (film.cmsVodId == null && film.spiderVodId == null) emptyList()
+    val projectedExternal = tmdbState.discoveredSources[film.id]?.hits?.any {
+        it.key == tmdbState.requestedDiscoveryHits[film.id] && it.node.type != HerrinSourceType.NAS
+    } == true
+    val externalLines = remember(film.cmsVodId, film.spiderVodId, film.playbackEpisodes, projectedExternal) {
+        if (film.cmsVodId == null && film.spiderVodId == null && !projectedExternal) emptyList()
         else film.playbackEpisodes.flatMap { it.lines }.distinctBy { it.id }
+    }
+    val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
+    val cacheRevision = tmdbState.discoveredSources[film.id]?.revision
+    LaunchedEffect(film.id, cacheRevision, cacheSelection, line, episode) {
+        if (cacheRevision != null && cacheSelection != null)
+            tmdbState.sourceDiscoveries[film.id]?.select(cacheRevision, cacheSelection, line, episode)
     }
     val detailLine = externalLines.firstOrNull { it.id == line }?.id ?: externalLines.firstOrNull()?.id
     val detailEpisodes = remember(film.playbackEpisodes, detailLine) {
@@ -3095,9 +3120,9 @@ private fun Herrin(startup: StartupPresentation) {
         val hit = tmdbState.discoveredSources[film.id]?.hits?.firstOrNull { it.key == hitKey }
             ?: return false
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
+        episode = number
+        line = lineId
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id)) {
-            episode = number
-            line = lineId
             tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
             screen = "player"
             return true
@@ -5316,7 +5341,9 @@ private fun Herrin(startup: StartupPresentation) {
                         if(film.id.startsWith("tmdb-") && screen == "detail") {
                             val sourceSnapshot = tmdbState.discoveredSources[film.id] ?: HerrinSourceDiscovery.Snapshot("pending-" + film.id, 0)
                             sourceSnapshot.let { discovery ->
-                                herrinDiscoveryItems(discovery, tmdbState.tmdbSearchRunning, reduceMotion,
+                                herrinDiscoveryItems(discovery,
+                                    if (discovery.revision.startsWith("pending-")) tmdbState.tmdbSearchRunning else discovery.hasRemaining,
+                                    reduceMotion,
                                     select = { hit, selectedLine ->
                                         if (hit.node.id !in discovery.selectableNodeIds ||
                                             hit.episodes.isEmpty()) return@herrinDiscoveryItems
@@ -5342,7 +5369,7 @@ private fun Herrin(startup: StartupPresentation) {
                                             tmdbState.tmdbResolved[film.id] = previous.copy(
                                                 playbackEpisodes = preview, episodes = preview.size,
                                                 cmsVodId = hit.movie.film.cmsVodId,
-                                                spiderVodId = hit.movie.film.spiderVodId)
+                                                spiderVodId = hit.movie.film.spiderVodId, spiderOrigin = null)
                                         }
                                         episode = chosen.number
                                         line = chosenLine
@@ -5353,7 +5380,8 @@ private fun Herrin(startup: StartupPresentation) {
                                         if (node != null) uiScope.launch {
                                             tmdbState.sourceDiscoveries[film.id]?.resetNode(discovery.revision, node)?.let { tmdbState.discoveredSources[film.id] = it }
                                             tmdbState.tmdbLookupEpoch++
-                                        } else {
+                                        } else uiScope.launch {
+                                            tmdbState.sourceDiscoveries[film.id]?.reset(discovery.revision)
                                             tmdbState.sourceDiscoveries.remove(film.id)
                                             tmdbState.discoveredSources.remove(film.id)
                                             tmdbState.autoLayoutSelected.remove(film.id)

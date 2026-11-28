@@ -1,6 +1,7 @@
 package tv.herrin.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -12,8 +13,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
-/** In-memory, configuration-scoped provider results. No media resolution in this layer. */
-internal class HerrinSourceDiscovery {
+/** Configuration-scoped catalog results. Media resolution is always rebound to the current node. */
+internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = null) {
     enum class Outcome { SEARCHING, FOUND, EMPTY, FAILED, TIMEOUT }
     data class Detail(val film: Film, val personal: Map<String, PlaybackMedia> = emptyMap())
     class Node(
@@ -25,17 +26,30 @@ internal class HerrinSourceDiscovery {
         val timeoutMs: Long = 12_000L,
         val identity: HerrinFilmIdentity? = null,
         /** Personal adapter already returns the entire matched file playlist. */
-        val bundledPersonalLayout: Boolean = false
+        val bundledPersonalLayout: Boolean = false,
+        val cacheFingerprint: String = SourceHealthIndex.digest(id)
     )
     data class EpisodeLayout(val number: Int, val title: String, val lines: List<Pair<String,String>>,
         val lineEpisodeTitles: Map<String, String> = emptyMap())
     data class Hit(val key: String, val node: Node, val movie: HerrinSourceMovie,
         val episodes: List<EpisodeLayout> = emptyList(),
-        val relevance: SourceRelevance = SourceRelevance.CONFIRMED) {
+        val relevance: SourceRelevance = SourceRelevance.CONFIRMED,
+        val reference: String = providerReference(movie.film),
+        val restored: Boolean = false,
+        val previousLayout: Boolean = false) {
         fun previewEpisodes(): List<PlaybackEpisode> = episodes.map { episode ->
             PlaybackEpisode(episode.number, episode.title, episode.lines.map { (id, title) ->
                 PlaybackLine(id, title, "", episodeTitle = episode.lineEpisodeTitles[id])
             })
+        }
+        suspend fun loadDetails(): Detail? {
+            if (!restored) return node.details(movie)
+            val current = node.search().firstOrNull {
+                providerReference(it.film) == reference && node.identity?.let { identity ->
+                    HerrinSourceRelevance.classify(identity, it) == SourceRelevance.CONFIRMED
+                } != false
+            } ?: return null
+            return node.details(current)
         }
     }
     data class Route(val nodeId: String, val hitKey: String, val lineId: String)
@@ -43,7 +57,8 @@ internal class HerrinSourceDiscovery {
         val outcomes: Map<String, Outcome> = emptyMap(), val hits: List<Hit> = emptyList(),
         val expanding: Boolean = false, val warehouseFailures: Int = 0,
         val routes: List<Route> = emptyList(),
-        val detailed: Set<String> = emptySet(), val failedDetails: Set<String> = emptySet()) {
+        val detailed: Set<String> = emptySet(), val failedDetails: Set<String> = emptySet(),
+        val selection: HerrinDiscoveryCache.Selection? = null) {
         val readyRoutes: List<Route> by lazy(LazyThreadSafetyMode.PUBLICATION) {
             val ids = hits.associate { hit -> hit.key to hit.episodes.flatMap { it.lines }.map { it.first }.toSet() }
             routes.filter { it.lineId in ids[it.hitKey].orEmpty() }
@@ -52,7 +67,7 @@ internal class HerrinSourceDiscovery {
             val ready = readyRoutes.mapTo(hashSetOf()) { it.hitKey }
             hits.asSequence().filter { hit ->
                 hit.relevance == SourceRelevance.CONFIRMED && hit.key in ready &&
-                    hit.key in detailed && hit.key !in failedDetails &&
+                    (hit.key in detailed || hit.previousLayout) && (hit.key !in failedDetails || hit.previousLayout) &&
                     hit.episodes.isNotEmpty() && hit.episodes.all { it.lines.isNotEmpty() }
             }.map { it.node.id }.toSet()
         }
@@ -62,7 +77,11 @@ internal class HerrinSourceDiscovery {
         val checked get() = outcomes.count { it.value != Outcome.SEARCHING }
         val remaining get() = (nodes - checked).coerceAtLeast(0)
         val hasRemaining get() = remaining > 0 || expanding || hits.any {
-            it.relevance == SourceRelevance.CONFIRMED && !it.node.bundledPersonalLayout && it.key !in detailed
+            it.relevance == SourceRelevance.CONFIRMED && it.key !in detailed &&
+                outcomes[it.node.id] == Outcome.FOUND &&
+                (!it.node.bundledPersonalLayout || hits.firstOrNull { hit ->
+                    hit.node.id == it.node.id && hit.relevance == SourceRelevance.CONFIRMED
+                } == it)
         }
         fun text() = "已检查 $checked/$nodes · 原始搜索命中 ${outcomes.count { it.value == Outcome.FOUND }} 站 · 原始条目 ${hits.size} · 确认匹配 $confirmed · 可能相关 $possible · 排除 $excluded · " +
             "无结果 ${outcomes.count { it.value == Outcome.EMPTY }} · 失败 ${outcomes.count { it.value == Outcome.FAILED }} · " +
@@ -75,6 +94,7 @@ internal class HerrinSourceDiscovery {
     private val runs = Mutex()
     private val mutations = Mutex()
     @Volatile private var snapshot = Snapshot("", 0)
+    private var durableWork: String? = null
     private data class CachedDetail(val revision: String, val expiresAt: Long, val value: Detail)
     private val cmsDetails = linkedMapOf<String, CachedDetail>()
 
@@ -89,9 +109,12 @@ internal class HerrinSourceDiscovery {
         if(snapshot.revision != revision || ticket != null && version.get() != ticket) return@withLock null
         val hit=snapshot.hits.firstOrNull{it.key==key} ?:return@withLock null
         val expected=hit.movie.film
-        require(expected.cmsVodId == detailed.cmsVodId && expected.spiderVodId == detailed.spiderVodId)
-        require(expected.spiderOrigin?.site == detailed.spiderOrigin?.site &&
-            expected.spiderOrigin?.runtime == detailed.spiderOrigin?.runtime)
+        if (hit.restored) require(hit.reference == providerReference(detailed))
+        else {
+            require(expected.cmsVodId == detailed.cmsVodId && expected.spiderVodId == detailed.spiderVodId)
+            require(expected.spiderOrigin?.site == detailed.spiderOrigin?.site &&
+                expected.spiderOrigin?.runtime == detailed.spiderOrigin?.runtime)
+        }
         val layout=detailed.playbackEpisodes.mapNotNull { episode ->
             val lines = episode.lines.filter { it.id.isNotBlank() && it.uri.isNotBlank() }
             if (lines.isEmpty()) return@mapNotNull null
@@ -99,15 +122,16 @@ internal class HerrinSourceDiscovery {
                 lines.mapNotNull { line -> line.episodeTitle?.let { line.id to it } }.toMap())
         }
         val routes = layout.flatMap { it.lines }.map { Route(hit.node.id, key, it.first) }.distinct()
-        snapshot=snapshot.copy(hits=snapshot.hits.map{if(it.key==key)it.copy(episodes=layout) else it},
+        snapshot=snapshot.copy(hits=snapshot.hits.map{if(it.key==key)it.copy(episodes=layout, previousLayout=false) else it},
             routes = (snapshot.routes + routes).distinct(), detailed = snapshot.detailed + key, failedDetails = snapshot.failedDetails - key)
+        if (ticket == null) withContext(Dispatchers.IO) { saveNode(hit.node) } else saveNode(hit.node)
         snapshot
     }
 
     suspend fun invalidateLayout(revision: String, key: String): Snapshot? = mutations.withLock {
         if (snapshot.revision != revision) return@withLock null
         cmsDetails.remove(key)
-        snapshot = snapshot.copy(hits = snapshot.hits.map { if (it.key == key) it.copy(episodes = emptyList()) else it },
+        snapshot = snapshot.copy(hits = snapshot.hits.map { if (it.key == key) it.copy(episodes = emptyList(), previousLayout = false) else it },
             // A failed selection is terminal until its explicit node retry.
             // Lifecycle continuation must not silently prefetch it again.
             detailed = snapshot.detailed + key, failedDetails = snapshot.failedDetails + key)
@@ -118,28 +142,93 @@ internal class HerrinSourceDiscovery {
     suspend fun resetNode(revision: String, nodeId: String): Snapshot? = mutations.withLock {
         if (snapshot.revision != revision) return@withLock null
         val keys = snapshot.hits.filter { it.node.id == nodeId }.map { it.key }.toSet()
+        val work = durableWork
+        if (work != null) withContext(Dispatchers.IO) { cache?.remove(work, nodeId) }
         keys.forEach(cmsDetails::remove)
         snapshot = snapshot.copy(outcomes = snapshot.outcomes - nodeId,
             hits = snapshot.hits.filterNot { it.node.id == nodeId }, detailed = snapshot.detailed - keys, failedDetails = snapshot.failedDetails - keys)
         snapshot
     }
 
+    suspend fun reset(revision: String) = withContext(Dispatchers.IO) {
+        runs.withLock {
+            mutations.withLock {
+                if (snapshot.revision != revision) return@withLock
+                durableWork?.let { cache?.clear(it) }
+                cmsDetails.clear()
+                snapshot = Snapshot("", 0)
+            }
+        }
+    }
+
+    suspend fun select(revision: String, hitKey: String, line: String, episode: Int) =
+        withContext(Dispatchers.IO) {
+            mutations.withLock {
+                val work = durableWork ?: return@withLock
+                if (snapshot.revision != revision || snapshot.hits.none { hit ->
+                    hit.key == hitKey && hit.episodes.any { ep -> ep.number == episode && ep.lines.any { it.first == line } }
+                }) return@withLock
+                cache?.saveSelection(work, HerrinDiscoveryCache.Selection(hitKey, line, episode))
+            }
+        }
+
+    private fun applyCache(nodes: List<Node>, entries: Map<String, Pair<String, HerrinDiscoveryCache.Entry>>) {
+        val store = cache ?: return
+        for (node in nodes) {
+            val identity = node.identity ?: continue
+            val entry = entries[HerrinDiscoveryCache.stableNode(node)]?.takeIf { it.first == node.cacheFingerprint }?.second
+                ?: continue
+            val fresh = store.fresh(entry)
+            val saved = entry.hits.map { hit ->
+                val film = Film("restored-" + hit.ref, identity.names.firstOrNull().orEmpty(), "",
+                    if (identity.mediaType == "movie") "电影" else "剧集",
+                    identity.year?.toString().orEmpty(), "", R.drawable.photofilm_orbit)
+                Hit(node.id + ":" + hit.ref, node, HerrinSourceMovie(node.id, node.type, film,
+                    identity.mediaType, season = identity.season, episode = identity.episode), hit.layout,
+                    reference = hit.ref, restored = true, previousLayout = hit.layout.isNotEmpty())
+            }
+            val complete = saved.zip(entry.hits).filter { (_, hit) -> hit.done && (!hit.failed || fresh) }.map { it.first.key }
+            val failed = saved.zip(entry.hits).filter { (_, hit) -> hit.failed && hit.layout.isEmpty() && fresh }.map { it.first.key }
+            snapshot = snapshot.copy(
+                outcomes = if (fresh) snapshot.outcomes + (node.id to entry.outcome) else snapshot.outcomes - node.id,
+                hits = snapshot.hits + saved,
+                routes = snapshot.routes + saved.flatMap { hit -> routesFor(hit) },
+                detailed = snapshot.detailed + complete,
+                failedDetails = snapshot.failedDetails + failed)
+        }
+    }
+
+    private fun saveNode(node: Node) {
+        val work = durableWork ?: return
+        val outcome = snapshot.outcomes[node.id] ?: return
+        cache?.save(work, node, outcome, snapshot.hits.filter { it.node.id == node.id },
+            snapshot.detailed, snapshot.failedDetails)
+    }
+
     /** Cancelled nodes stay pending; only terminal nodes are skipped by a continuation. */
     suspend fun search(revision: String, nodes: List<Node>, preferred: String?,
         spiderLock: Mutex, diagnose: (SourceSearchEvent) -> Unit = {},
-        expand: (suspend (suspend (List<Node>) -> Unit) -> Int)? = null, publish: suspend (Snapshot) -> Unit) {
+        expand: (suspend (suspend (List<Node>) -> Unit) -> Int)? = null,
+        work: String? = null, publish: suspend (Snapshot) -> Unit) {
         val ticket = version.incrementAndGet()
         runs.withLock {
         if (version.get() != ticket) return@withLock
         val unique = nodes.distinctBy { it.id }
         val known = unique.associateBy { it.id }.toMutableMap()
-        if (snapshot.revision != revision) snapshot = Snapshot(revision, unique.size)
+        val cached = work?.let { cache?.nodes(it) }.orEmpty()
+        mutations.withLock {
+        durableWork = work
+        if (work != null && cache != null) {
+            snapshot = Snapshot(revision, unique.size, selection = cache.selection(work))
+            applyCache(unique, cached)
+        } else if (snapshot.revision != revision) snapshot = Snapshot(revision, unique.size)
         else snapshot = snapshot.copy(nodes = unique.size,
             outcomes = snapshot.outcomes.filter { it.key in known && it.value != Outcome.SEARCHING },
             hits = snapshot.hits.filter { it.node.id in known }.map { it.copy(node = known.getValue(it.node.id)) },
             routes = snapshot.routes.filter { it.nodeId in known },
             detailed = snapshot.detailed.intersect(snapshot.hits.filter { it.node.id in known }.map { it.key }.toSet()))
         snapshot = snapshot.copy(expanding = expand != null, warehouseFailures = 0)
+        }
         val startedAt = System.nanoTime()
         var firstReady = false
         suspend fun deliver() {
@@ -170,8 +259,8 @@ internal class HerrinSourceDiscovery {
                 try {
                     val detail = withTimeoutOrNull(node.timeoutMs) {
                         if (node.type == HerrinSourceType.TVBOX_SPIDER)
-                            withContext(SpiderRequestBudget(node.timeoutMs)) { node.details(hit.movie) }
-                        else node.details(hit.movie)
+                            withContext(SpiderRequestBudget(node.timeoutMs)) { hit.loadDetails() }
+                        else hit.loadDetails()
                     }
                     coroutineContext.ensureActive()
                     if (detail != null) {
@@ -192,6 +281,7 @@ internal class HerrinSourceDiscovery {
                         if (snapshot.revision == revision && version.get() == ticket) {
                             snapshot = snapshot.copy(detailed = snapshot.detailed + hit.key,
                                 failedDetails = snapshot.failedDetails + hit.key)
+                            saveNode(node)
                             deliver()
                         }
                     }
@@ -202,6 +292,7 @@ internal class HerrinSourceDiscovery {
                     mutations.withLock {
                         if (snapshot.revision == revision && version.get() == ticket) {
                             snapshot = snapshot.copy(detailed = snapshot.detailed + hit.key, failedDetails = snapshot.failedDetails + hit.key)
+                            saveNode(node)
                             deliver()
                         }
                     }
@@ -222,26 +313,37 @@ internal class HerrinSourceDiscovery {
                 }
             }
             suspend fun run(node: Node) {
-                if (snapshot.outcomes[node.id]?.let { it != Outcome.SEARCHING } == true) {
-                    prefetch(node)
+                val cachedOutcome = snapshot.outcomes[node.id]
+                if (cachedOutcome != null && cachedOutcome != Outcome.SEARCHING) {
+                    if (cachedOutcome == Outcome.FOUND) prefetch(node)
                     return
                 }
                 suspend fun update(outcome: Outcome, offers: List<HerrinSourceMovie> = emptyList()) {
                     mutations.withLock {
                         coroutineContext.ensureActive()
                         if (version.get() != ticket || snapshot.revision != revision) return@withLock
+                        val previous = snapshot.hits.filter { it.node.id == node.id }
                         val hits = offers.map { movie ->
-                            Hit(node.id + ":" + (movie.film.spiderVodId ?: movie.film.cmsVodId ?: movie.film.id), node, movie,
+                            val key = node.id + ":" + providerReference(movie.film)
+                            val layout = previous.firstOrNull { it.key == key }?.episodes.orEmpty()
+                            Hit(key, node, movie, episodes = layout, previousLayout = layout.isNotEmpty(),
                                 relevance = node.identity?.let { HerrinSourceRelevance.classify(it, movie) } ?: SourceRelevance.CONFIRMED)
                         }
+                        val replaced = outcome == Outcome.FOUND || outcome == Outcome.EMPTY
+                        val previousKeys = if (replaced) previous.map { it.key }.toSet() else emptySet()
                         snapshot = snapshot.copy(outcomes = snapshot.outcomes + (node.id to outcome),
-                            hits = if (outcome == Outcome.SEARCHING) snapshot.hits else
-                                (snapshot.hits.filterNot { it.node.id == node.id } + hits).distinctBy { it.key })
+                            hits = if (!replaced) snapshot.hits else
+                                (snapshot.hits.filterNot { it.node.id == node.id } + hits).distinctBy { it.key },
+                            detailed = snapshot.detailed - previousKeys, failedDetails = snapshot.failedDetails - previousKeys,
+                            routes = (snapshot.routes + hits.flatMap(::routesFor)).distinct())
                         // The initial plan already exposes pending work. Do not
                         // hold the mutation lock and a network slot for a Main
                         // roundtrip before each request has even started.
                         // Results/ready layouts/failures still publish immediately.
-                        if (outcome != Outcome.SEARCHING) deliver()
+                        if (outcome != Outcome.SEARCHING) {
+                            saveNode(node)
+                            deliver()
+                        }
                     }
                 }
                 suspend fun execute() {
@@ -271,12 +373,12 @@ internal class HerrinSourceDiscovery {
                     execute()
                     // Reuse this still-authorized session for the first matching
                     // layout before queued searches can replace it. Never resolve media.
-                    if (!spiderPaused) snapshot.hits.firstOrNull { it.node.id == node.id &&
+                    if (!spiderPaused && snapshot.outcomes[node.id] == Outcome.FOUND) snapshot.hits.firstOrNull { it.node.id == node.id &&
                         it.relevance == SourceRelevance.CONFIRMED && it.key !in snapshot.detailed }?.let { hit ->
                         if (queued.add(hit.key)) load(node, hit)
                     }
                 } else cmsSlots.withPermit { execute() }
-                prefetch(node)
+                if (snapshot.outcomes[node.id] == Outcome.FOUND) prefetch(node)
             }
             val personal = unique.filter { it.type == HerrinSourceType.NAS }
             // Start priority requests first, without making every other node
@@ -296,6 +398,7 @@ internal class HerrinSourceDiscovery {
                         val added = additions.distinctBy { it.id }.filter { it.id !in known }
                         added.forEach { known[it.id] = it }
                         snapshot = snapshot.copy(nodes = known.size)
+                        applyCache(added, cached)
                         deliver()
                         added
                     }
@@ -308,8 +411,17 @@ internal class HerrinSourceDiscovery {
                 }
             }
         }
+        if (work != null && snapshot.warehouseFailures == 0 && version.get() == ticket) cache?.retainNodes(work, known.values)
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_ALL_NODES_FINISHED",
             "MS=${(System.nanoTime() - startedAt) / 1_000_000}")
         }
+    }
+
+    private fun routesFor(hit: Hit) = hit.episodes.flatMap { it.lines }
+        .map { Route(hit.node.id, hit.key, it.first) }.distinct()
+
+    companion object {
+        internal fun providerReference(film: Film): String =
+            SourceHealthIndex.digest(film.spiderVodId ?: film.cmsVodId ?: film.id)
     }
 }

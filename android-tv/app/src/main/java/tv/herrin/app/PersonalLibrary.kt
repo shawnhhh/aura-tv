@@ -17,6 +17,9 @@ internal class PersonalLibrary(context: Context) {
         object : HerrinPersonalSource {
             override val id = "personal:${c.id}"
             override val type = HerrinSourceType.NAS
+            override val discoveryFingerprint = SourceHealthIndex.digest(listOf(c.id, c.endpoint, c.username,
+                c.domain, c.encryption, c.rootPath, c.basePath,
+                index.folders(c.id).filter { it.enabled }.map { it.id }.sorted()).joinToString("\u0000"))
             override suspend fun search(identity: HerrinFilmIdentity): List<HerrinSourceMovie> = withContext(Dispatchers.IO) {
                 val enabled = index.folders(c.id).filter { it.enabled }.map { it.id }.toSet()
                 index.candidates(c.id, identity).mapNotNull { row ->

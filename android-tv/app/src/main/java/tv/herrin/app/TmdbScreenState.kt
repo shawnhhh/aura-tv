@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** One remembered observable holder keeps the large screen's generated DEX
  * below the problematic register pressure. No credentials or saved UI change. */
 @Stable
-internal class TmdbScreenState {
+internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache? = null) {
     val sourceDiscoveries = mutableMapOf<String, HerrinSourceDiscovery>()
     val selectedDiscoveryNode = mutableStateMapOf<String, String>()
     val autoLayoutSelected = mutableMapOf<String, String>()
@@ -74,7 +74,7 @@ internal class TmdbScreenState {
                 tmdbResolved[old]?.let { tmdbResolved[old] = it.copy(playbackEpisodes = emptyList(), cmsVodId = null, spiderVodId = null) }
                 tmdbPersonalPlayback.remove(old); tmdbPlaybackRoutes.forget(old) }
         }
-        return HerrinSourceDiscovery().also { sourceDiscoveries[id] = it }
+        return HerrinSourceDiscovery(discoveryCache).also { sourceDiscoveries[id] = it }
     }
     var resumeSourceFilm: String? = null
     var searchReturnFocus:String?=null
