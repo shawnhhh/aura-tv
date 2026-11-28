@@ -68,10 +68,13 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
 
     fun save(work: String, node: HerrinSourceDiscovery.Node, outcome: HerrinSourceDiscovery.Outcome,
         hits: List<HerrinSourceDiscovery.Hit>, detailed: Set<String>, failed: Set<String>) = guarded(Unit) {
-        if (outcome == HerrinSourceDiscovery.Outcome.SEARCHING) return@guarded
         val confirmed = hits.filter { it.relevance == SourceRelevance.CONFIRMED }
+        val required = if (node.bundledPersonalLayout) confirmed.take(1) else confirmed
+        val noLayout = required.all { it.key in detailed && it.key !in failed && it.episodes.isEmpty() }
+        val status = if (outcome == HerrinSourceDiscovery.Outcome.FOUND && noLayout)
+            HerrinSourceDiscovery.Outcome.EMPTY else outcome
         val payload = JSONArray()
-        for (hit in confirmed) {
+        for (hit in required.takeUnless { status == HerrinSourceDiscovery.Outcome.EMPTY }.orEmpty()) {
             val layout = JSONArray()
             for (episode in hit.episodes) {
                 val lines = JSONArray()
@@ -88,13 +91,12 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
         val json = payload.toString()
         if (json.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) return@guarded
         val failedDetails = confirmed.any { it.key in failed }
-        val status = if (outcome == HerrinSourceDiscovery.Outcome.FOUND && confirmed.isEmpty())
-            HerrinSourceDiscovery.Outcome.EMPTY else outcome
         val now = clock()
         val ttl = when {
+            status == HerrinSourceDiscovery.Outcome.SEARCHING -> 0L
             failedDetails || status in setOf(HerrinSourceDiscovery.Outcome.TIMEOUT, HerrinSourceDiscovery.Outcome.FAILED) -> RETRY_MS
-            status == HerrinSourceDiscovery.Outcome.EMPTY -> EMPTY_TTL_MS
             node.type == HerrinSourceType.NAS -> NAS_TTL_MS
+            status == HerrinSourceDiscovery.Outcome.EMPTY -> EMPTY_TTL_MS
             else -> READY_TTL_MS
         }
         writableDatabase.replaceOrThrow("discovery_node", null, ContentValues().apply {

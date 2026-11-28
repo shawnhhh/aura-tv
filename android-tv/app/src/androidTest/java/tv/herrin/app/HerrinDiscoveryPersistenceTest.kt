@@ -49,7 +49,9 @@ class HerrinDiscoveryPersistenceTest {
                 val snapshot = withTimeout(5_000) { partial.await() }
                 service.select("config", snapshot.hits.single().key, "cms-1", 2)
                 job.cancelAndJoin()
-                assertEquals(2, store.nodes(work).size)
+                assertEquals(3, store.nodes(work).size)
+                assertEquals(HerrinSourceDiscovery.Outcome.SEARCHING,
+                    store.nodes(work)[HerrinDiscoveryCache.stableNode(node("pending") { true })]?.second?.outcome)
                 store.readableDatabase.rawQuery("SELECT payload FROM discovery_node", null).use { rows ->
                     while (rows.moveToNext()) {
                         val payload = rows.getString(0)
@@ -68,6 +70,7 @@ class HerrinDiscoveryPersistenceTest {
                 assertEquals(setOf("ready"), restored.selectableNodeIds)
                 assertEquals("cms-1", restored.selection?.line)
                 assertEquals(2, restored.selection?.episode)
+                assertEquals(HerrinSourceDiscovery.Outcome.SEARCHING, restored.outcomes["pending"])
                 assertTrue(restored.hasRemaining)
                 val cachedHit = restored.hits.single()
                 assertEquals(listOf("cms-1"), cachedHit.previewEpisodes().last().lines.map { it.id })

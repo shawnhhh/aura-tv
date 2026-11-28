@@ -61,6 +61,8 @@ internal object PersonalFilename {
         // directly under a category has no such authority.
         val seasonWork = episode != null && parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null &&
             parentTitle.any(Char::isLetter) &&
+            (cleaned.isBlank() || numberedFile != null || ArtworkTitle.normalize(parentTitle) == ArtworkTitle.normalize(cleaned) ||
+                scripts(parentTitle).intersect(scripts(cleaned)).isEmpty()) &&
             (findYear(parent) == null || findYear(stripped) == null || findYear(parent) == findYear(stripped))
         val directoryEvidence = parentTitle.isNotBlank() && (seasonWork || episodeOnly ||
             episode != null && (contextSeason != null && numeric.matches(cleaned) || cleaned.isBlank()) ||
@@ -97,6 +99,9 @@ internal object PersonalFilename {
 
     private fun normalized(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFKC).replace(Regex("""\p{Cf}"""), "").trim()
+
+    private fun scripts(title: String): Set<Character.UnicodeScript> = title.asSequence()
+        .filter(Char::isLetter).map { Character.UnicodeScript.of(it.code) }.toSet()
 
     private fun folderSeason(value: String): Int? =
         seasonFolder.matchEntire(value)?.groupValues?.get(1)?.toIntOrNull()

@@ -13,6 +13,7 @@ class PersonalStoragePolicyTest {
         assertEquals(2, named.episode)
         assertEquals(2, numbered.season)
         assertNull(PersonalStoragePolicy.parse("Breaking.Bad.S01E02.mkv", "美剧/Season 01").workKey("tv"))
+        assertNull(PersonalStoragePolicy.parse("Another.Show.S01E02.mkv", "Series/Breaking Bad/Season 01").workKey("tv"))
     }
     @Test fun manualHttpHttpsAndSmbAuthoritiesHaveExplicitPortsAndNoCredentials() {
         assertEquals("https://xn--bcher-kva.example:443/", PersonalStoragePolicy.endpoint("https", "bücher.example", 443))

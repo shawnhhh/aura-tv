@@ -203,7 +203,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             val complete = saved.zip(entry.hits).filter { (_, hit) -> hit.done && (!hit.failed || fresh) }.map { it.first.key }
             val failed = saved.zip(entry.hits).filter { (_, hit) -> hit.failed && hit.layout.isEmpty() && fresh }.map { it.first.key }
             snapshot = snapshot.copy(
-                outcomes = if (fresh) snapshot.outcomes + (node.id to entry.outcome) else snapshot.outcomes - node.id,
+                outcomes = if (fresh || entry.outcome == Outcome.SEARCHING)
+                    snapshot.outcomes + (node.id to entry.outcome) else snapshot.outcomes - node.id,
                 hits = snapshot.hits + saved,
                 routes = snapshot.routes + saved.flatMap { hit -> routesFor(hit) },
                 detailed = snapshot.detailed + complete,
@@ -353,10 +354,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         // hold the mutation lock and a network slot for a Main
                         // roundtrip before each request has even started.
                         // Results/ready layouts/failures still publish immediately.
-                        if (outcome != Outcome.SEARCHING) {
-                            saveNode(node)
-                            deliver()
-                        }
+                        saveNode(node)
+                        if (outcome != Outcome.SEARCHING) deliver()
                     }
                 }
                 suspend fun execute() {
