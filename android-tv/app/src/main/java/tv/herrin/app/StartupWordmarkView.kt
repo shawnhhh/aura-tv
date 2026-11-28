@@ -5,10 +5,10 @@ import android.graphics.Canvas
 import android.view.View
 
 /** Starts the same V13 reveal before inflating the Compose hierarchy. */
-internal class StartupWordmarkView(context: Context, private val afterFirstFrame: () -> Unit) : View(context) {
+internal class StartupWordmarkView(context: Context, private val afterVisibleFrame: () -> Unit) : View(context) {
     private val renderer = WordmarkRenderer()
     private val clock = WordmarkFrameClock(16f)
-    private var drewFirst = false
+    private var drewGlyphs = false
     private var handedOff = false
     val elapsedMs get() = clock.elapsedMs
     var uncovered = false
@@ -25,9 +25,10 @@ internal class StartupWordmarkView(context: Context, private val afterFirstFrame
         canvas.translate((width - widthPx) / 2f, (height - heightPx) / 2f)
         renderer.draw(canvas, widthPx, heightPx, elapsedMs)
         canvas.restoreToCount(saved)
-        if (!drewFirst) {
-            drewFirst = true
-            postOnAnimation { afterFirstFrame() }
+        if (!drewGlyphs && uncovered && elapsedMs >= WordmarkMotion.FIRST_GLYPHS_MS) {
+            drewGlyphs = true
+            StartupTiming.wordmarkVisible()
+            postOnAnimation { afterVisibleFrame() }
         }
         if (!handedOff) postInvalidateOnAnimation()
     }

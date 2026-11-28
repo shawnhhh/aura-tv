@@ -45,11 +45,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
     }
     LaunchedEffect(Unit) {
         state.preferences = withContext(Dispatchers.IO) { coroutineScope {
-            val housekeeping = async { runCatching {
-                prepareStartupText()
-                CrashJournal.loadPrevious(context)
-                context.getSharedPreferences("herrin-watch-history", 0).all
-            } }
+            val text = async { runCatching { prepareStartupText() } }
             val profiles = async {
                 CatalogProfiles(context).also {
                     state.profiles=it; state.initialProfiles=it.list(); state.initialProfileId=it.activeId()
@@ -66,12 +62,13 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
                 }
             }
             profiles.await()
-            // Diagnostics are independent of the minimum interactive home state.
-            // A diagnostic read failure must not strand the startup curtain.
-            runCatching { housekeeping.await() }
+            text.await()
             preferences.await()
         } }
-
+    }
+    LaunchedEffect(state.showing) {
+        if (state.showing) return@LaunchedEffect
+        withContext(Dispatchers.IO) { CrashJournal.loadPrevious(context) }
         while (true) { withContext(Dispatchers.IO) { CrashJournal.sampleMemory(); CrashJournal.checkpoint(context) }; delay(5000) }
     }
     LaunchedEffect(state.prepareHome, state.preferences) {
