@@ -77,10 +77,10 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
                 val lines = JSONArray()
                 for ((id, description) in episode.lines) {
                     if (!validLine(id)) return@guarded
-                    lines.put(JSONArray().put(id).put(label(description, "线路"))
+                    lines.put(JSONArray().put(id).put(lineLabel(description))
                         .put(label(episode.lineEpisodeTitles[id].orEmpty(), "")))
                 }
-                layout.put(JSONArray().put(episode.number).put(label(episode.title, "第 ${episode.number} 集")).put(lines))
+                layout.put(JSONArray().put(episode.number).put(episodeLabel(episode.title, episode.number)).put(lines))
             }
             payload.put(JSONObject().put("ref", hit.reference)
                 .put("layout", layout).put("done", hit.key in detailed).put("failed", hit.key in failed))
@@ -167,6 +167,8 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
         private val sensitive = Regex("(?i)://|[?&=@]|cookie|token|authorization|ticket|session|password|[A-Za-z0-9_-]{25,}")
         private val readable = Regex("[^\\p{L}\\p{N} .,·：:！!，。()（）/《》—_+-]")
         internal fun validLine(id: String) = stableLine.matches(id)
+        fun lineLabel(raw: String) = label(raw, "线路")
+        fun episodeLabel(raw: String, number: Int) = label(raw, "第 $number 集")
         private fun label(raw: String, fallback: String): String = raw.trim().takeIf {
             it.isNotEmpty() && it.length <= 80 && !sensitive.containsMatchIn(it) && !readable.containsMatchIn(it)
         } ?: fallback

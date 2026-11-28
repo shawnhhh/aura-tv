@@ -76,7 +76,12 @@ class HerrinDiscoveryPersistenceTest {
                 assertFalse(snapshot.last().hasRemaining)
                 assertEquals(restored.selection, snapshot.last().selection)
                 assertEquals(setOf("ready", "pending"), snapshot.last().selectableNodeIds)
-                assertTrue(cachedHit.loadDetails()!!.film.playbackEpisodes.last().lines.single().uri.startsWith("https://"))
+                val rebound = cachedHit.loadDetails()!!.film
+                assertTrue(rebound.playbackEpisodes.last().lines.single().uri.startsWith("https://"))
+                assertTrue(cachedHit.stillOwns(2, "cms-1", rebound))
+                assertFalse(cachedHit.stillOwns(2, "cms-0", rebound))
+                assertFalse(cachedHit.stillOwns(2, "cms-1", rebound.copy(playbackEpisodes =
+                    listOf(rebound.playbackEpisodes.last().copy(title = "另一集")))))
                 assertEquals(2, calls["ready"])
             }
         } finally { context.deleteDatabase(name) }

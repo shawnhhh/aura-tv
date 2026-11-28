@@ -1585,7 +1585,8 @@ private fun Herrin(startup: StartupPresentation) {
             val requestedEpisode = detailed.playbackEpisodes.firstOrNull { ep ->
                 (requestedNumber == null || ep.number == requestedNumber) && ep.lines.any { it.id == requestedLine }
             }
-            if (requestedNumber != null && requestedEpisode == null) {
+            if (requestedNumber != null && (requestedEpisode == null || requestedLine == null ||
+                    !hit.stillOwns(requestedNumber, requestedLine, detailed))) {
                 tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_EPISODE_CHANGED")
             }
@@ -1818,6 +1819,14 @@ private fun Herrin(startup: StartupPresentation) {
                                     "MS=${(System.nanoTime() - tmdbState.tmdbSearchStarted) / 1_000_000}")
                             }
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
+                            val previousHit = tmdbState.requestedDiscoveryHits[targetId]
+                            if (screen == "detail" && previousHit != null &&
+                                (previous?.revision != snapshot.revision || !snapshot.hasRemaining) &&
+                                snapshot.hits.none { it.key == previousHit && it.episodes.isNotEmpty() }) {
+                                tmdbState.invalidateDiscoverySelection(targetId, previousHit)
+                                tmdbState.requestedDiscoveryHits.remove(targetId)
+                                tmdbState.selectedDiscoveryNode.remove(targetId)
+                            }
                             if (snapshot.hits.any { it.relevance == SourceRelevance.CONFIRMED }) DetailPlaybackMetrics.timeline.hit()
                             if (snapshot.hits.any { it.episodes.isNotEmpty() }) DetailPlaybackMetrics.timeline.details()
                             if (screen in setOf("detail", "play-intent") &&

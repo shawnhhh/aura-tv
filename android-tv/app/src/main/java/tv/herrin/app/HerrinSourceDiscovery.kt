@@ -42,6 +42,19 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                 PlaybackLine(id, title, "", episodeTitle = episode.lineEpisodeTitles[id])
             })
         }
+
+        fun stillOwns(episodeNumber: Int, lineId: String, current: Film): Boolean {
+            val saved = episodes.firstOrNull { it.number == episodeNumber } ?: return false
+            val fresh = current.playbackEpisodes.firstOrNull { it.number == episodeNumber } ?: return false
+            val lineTitle = saved.lines.firstOrNull { it.first == lineId }?.second ?: return false
+            val currentLine = fresh.lines.firstOrNull { it.id == lineId && it.uri.isNotBlank() } ?: return false
+            if (!restored && !previousLayout) return true
+            val freshLineTitle = if (restored) HerrinDiscoveryCache.lineLabel(currentLine.title) else currentLine.title
+            if (lineTitle != freshLineTitle) return false
+            val savedTitle = saved.lineEpisodeTitles[lineId] ?: saved.title
+            val freshTitle = currentLine.episodeTitle ?: fresh.title
+            return savedTitle == if (restored) HerrinDiscoveryCache.episodeLabel(freshTitle, episodeNumber) else freshTitle
+        }
         suspend fun loadDetails(): Detail? {
             if (!restored) return node.details(movie)
             val current = node.search().firstOrNull {
