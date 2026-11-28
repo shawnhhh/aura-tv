@@ -1749,15 +1749,16 @@ private fun Herrin(startup: StartupPresentation) {
             // Multiwarehouse configs are loaded as data (no JAR/JS execution).
             // Only user-imported root warehouse URLs are eligible for bounded
             // lookup; cap fan-out so a TV does not stall or scan the internet.
+            val unresolvedWarehouses = mutableListOf<TvBoxWarehouse>()
             for (warehouse in importedWarehouses) {
-                if (directSites.size >= 100) break
+                if (!detailLookup && directSites.size >= 100) break
                 when (val nested = HerrinDiscoveryWarehouses.cached(warehouse.url) ?: tvBoxRepository.forSearch(warehouse.url, tvBoxAllowHttp, allowNetwork = !detailLookup && extended)) {
                     is TvBoxConfig.Single -> {
-                        val cmsSites = nested.sites.filter { it.apiUrl != null }.take(100-directSites.size)
-                        directSites += cmsSites
-                        discoveryCms += cmsSites.map { Triple(warehouse.url, it, nested) }
+                        val cmsSites = nested.sites.filter { it.apiUrl != null }
+                        if (detailLookup) discoveryCms += cmsSites.map { Triple(warehouse.url, it, nested) }
+                        else directSites += cmsSites.take(100-directSites.size)
                     }
-                    else -> Unit
+                    else -> if (detailLookup) unresolvedWarehouses += warehouse
                 }
             }
             directSites.distinctBy { it.apiUrl }.take(100).forEach { site ->
@@ -1802,8 +1803,8 @@ private fun Herrin(startup: StartupPresentation) {
                         SourceSearchDiagnostics.record(event)
                         index.record(event.source, event.stage, event.outcome, event.elapsedMs)
                     },
-                    expand = if(importedWarehouses.isEmpty()) null else { emit ->
-                        HerrinDiscoveryWarehouses.expand(importedWarehouses,tvBoxRepository,tvBoxAllowHttp,
+                    expand = if(unresolvedWarehouses.isEmpty()) null else { emit ->
+                        HerrinDiscoveryWarehouses.expand(unresolvedWarehouses,tvBoxRepository,tvBoxAllowHttp,
                             create = { origin, owner ->
                                 HerrinDiscoveryNodes.create(emptyList(),owner.sites.filter { it.apiUrl != null }.map { Triple(origin,it,owner) },
                                     emptyList(),approvedRoot,currentTvbox,searchIdentity,tvBoxVodRepo,tvBoxAllowHttp,spiderBridge,consentAtStart)
@@ -2366,14 +2367,18 @@ private fun Herrin(startup: StartupPresentation) {
             moduleEntry = null
             return@LaunchedEffect
         }
-        browseScrollStates[target]?.scrollTo(0)
-        railStates[target]?.scrollToItem(0)
-        if (target == "首页") railStates["recommend"]?.scrollToItem(0)
+        browseScrollStates[target]?.takeIf { it.value != 0 }?.scrollTo(0)
+        fun resetRail(state: LazyListState?) {
+            if (state != null && (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0))
+                state.requestScrollToItem(0)
+        }
+        resetRail(railStates[target])
+        if (target == "首页") resetRail(railStates["recommend"])
         val page = TmdbBrowsePage.from(target)
         if (page != null) {
             val rows = TmdbRailSpec.forPage(page).map { it.key } +
                 if (page == TmdbBrowsePage.HOME) listOf("recent") else emptyList()
-            rows.forEach { tmdbBrowseState.scrolls[it]?.scrollToItem(0) }
+            rows.forEach { resetRail(tmdbBrowseState.scrolls[it]) }
         }
         if (moduleEntry == target) moduleEntry = null
     }
@@ -2409,11 +2414,14 @@ private fun Herrin(startup: StartupPresentation) {
         browseFilms.filter { it.id in ids }
     }
     val tmdbBrowsePage = TmdbBrowsePage.from(category).takeIf { tmdbPrimary }
-    val browseRowsSnapshot = tmdbBrowseState.rows.toMap()
-    val categoryHeroFilms = remember(collapsedCatalog, category, tmdbState.tmdbTop250Films, browseRowsSnapshot, tmdbBrowsePage, recentIndexFilms) {
-        if (tmdbBrowsePage != null) (tmdbBrowseState.films(tmdbBrowsePage) + if (tmdbBrowsePage == TmdbBrowsePage.HOME) recentIndexFilms else emptyList()).distinctBy(Film::id)
-        else BrowseHeroSelection.candidates(category, collapsedCatalog, tmdbState.tmdbTop250Films)
-    }
+    val categoryHeroFilms = if (tmdbBrowsePage == null) {
+        remember(collapsedCatalog, category, tmdbState.tmdbTop250Films) {
+            BrowseHeroSelection.candidates(category, collapsedCatalog, tmdbState.tmdbTop250Films)
+        }
+    } else if (tmdbBrowsePage == TmdbBrowsePage.HOME) {
+        val homeFilms = tmdbBrowseState.films(tmdbBrowsePage)
+        remember(homeFilms, recentIndexFilms) { (homeFilms + recentIndexFilms).distinctBy(Film::id) }
+    } else tmdbBrowseState.films(tmdbBrowsePage)
     val categoryHero = BrowseHeroSelection.select(categoryHeroFilms, heroSelections[category])
     val displayFilm = if (screen == "browse" && category !in setOf("直播", "我的"))
         categoryHero ?: Film("loading-$category", "正在加载$category", "", category, "", "", R.drawable.photofilm_orbit)

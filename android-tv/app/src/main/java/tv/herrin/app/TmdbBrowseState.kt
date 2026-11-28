@@ -26,7 +26,12 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
     private val hydration = Mutex()
     private var focused: String? = null
     fun row(spec: TmdbRailSpec) = rows[spec.key] ?: TmdbRailState()
-    fun films(page: TmdbBrowsePage) = TmdbRailSpec.forPage(page).flatMap { row(it).entries.map(TmdbBrowseEntry::film) }.distinctBy(Film::id)
+    private val pageFilms = TmdbBrowsePage.entries.associateWith { page ->
+        derivedStateOf(structuralEqualityPolicy()) {
+            TmdbRailSpec.forPage(page).flatMap { row(it).entries.map(TmdbBrowseEntry::film) }.distinctBy(Film::id)
+        }
+    }
+    fun films(page: TmdbBrowsePage): List<Film> = pageFilms.getValue(page).value
     fun allFilms() = TmdbBrowsePage.entries.flatMap(::films).distinctBy(Film::id)
     fun focus(key: String?) {
         if (focused != key) {
