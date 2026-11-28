@@ -25,16 +25,18 @@ class DiscoveryInvalidationTest {
         var snapshot = HerrinSourceDiscovery.Snapshot("", 0)
         service.search("r", nodes, null, Mutex()) { snapshot = it }
         val original = snapshot.routes.filter { it.nodeId == "a" }
-        snapshot = service.invalidateLayout("r", "a:a")!!
+        val failedKey = "a:" + SourceHealthIndex.digest("a")
+        val siblingKey = "b:" + SourceHealthIndex.digest("b")
+        snapshot = service.invalidateLayout("r", failedKey)!!
         assertTrue(snapshot.readyRoutes.none { it.nodeId == "a" })
         assertEquals(2, snapshot.readyRoutes.count { it.nodeId == "b" })
-        assertTrue("The failed selected node must offer its own retry", "a:a" in snapshot.failedDetails)
-        assertFalse("The healthy sibling must not become a failed retry target", "b:b" in snapshot.failedDetails)
+        assertTrue("The failed selected node must offer its own retry", failedKey in snapshot.failedDetails)
+        assertFalse("The healthy sibling must not become a failed retry target", siblingKey in snapshot.failedDetails)
         // Returning to the page resumes discovery, but only the explicit
         // retry action may reauthorize/reload a failed node.
         service.search("r", nodes, null, Mutex()) { snapshot = it }
         assertEquals(mapOf("a" to 1, "b" to 1), detailCalls)
-        assertTrue("a:a" in snapshot.failedDetails)
+        assertTrue(failedKey in snapshot.failedDetails)
         assertTrue(snapshot.readyRoutes.none { it.nodeId == "a" })
         changed = true
         service.resetNode("r", "a")
