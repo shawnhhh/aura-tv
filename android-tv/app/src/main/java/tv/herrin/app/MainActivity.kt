@@ -1820,16 +1820,19 @@ private fun Herrin(startup: StartupPresentation) {
                             }
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
                             val previousHit = tmdbState.requestedDiscoveryHits[targetId]
+                            val removedLayout = previous?.hits?.any { it.key == previousHit && it.episodes.isNotEmpty() } == true &&
+                                previousHit !in snapshot.failedDetails && !snapshot.hasRemaining
                             if (screen == "detail" && previousHit != null &&
-                                (previous?.revision != snapshot.revision || !snapshot.hasRemaining) &&
+                                (previous?.revision != snapshot.revision || removedLayout) &&
                                 snapshot.hits.none { it.key == previousHit && it.episodes.isNotEmpty() }) {
                                 tmdbState.invalidateDiscoverySelection(targetId, previousHit)
                                 tmdbState.requestedDiscoveryHits.remove(targetId)
                                 tmdbState.selectedDiscoveryNode.remove(targetId)
+                                tmdbState.autoLayoutSelected.remove(targetId)
                             }
                             if (snapshot.hits.any { it.relevance == SourceRelevance.CONFIRMED }) DetailPlaybackMetrics.timeline.hit()
                             if (snapshot.hits.any { it.episodes.isNotEmpty() }) DetailPlaybackMetrics.timeline.details()
-                            if (screen in setOf("detail", "play-intent") &&
+                            if (screen in setOf("detail", "play-intent") && tmdbState.autoLayoutSelected[targetId] != planRevision &&
                                 tmdbState.discoverySelection == null && tmdbState.discoveryLoadingFilm != targetId &&
                                 tmdbState.selectedDiscoveryNode[targetId]?.let(snapshot.selectableNodeIds::contains) != true) {
                                 val selection = snapshot.selection
