@@ -47,6 +47,7 @@ class P0Top250NavigationTest {
         // With the old collapsed group key these two visible entries collide in LazyRow.
         compose.onNodeWithTag("card-tmdb-movie-2").assertExists()
         for (index in listOf(0,124,249)) {
+            compose.waitUntilExactlyOneExists(hasTestTag("catalog-film-rail"), timeoutMillis = 10000)
             compose.onNodeWithTag("catalog-film-rail").performScrollToIndex(index)
             val card = "card-tmdb-movie-${index+1}"
             compose.onNodeWithTag(card).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
@@ -66,6 +67,7 @@ class P0Top250NavigationTest {
         repeat(4) {
             compose.onNodeWithTag("nav-动漫").performClick()
             compose.onNodeWithTag("nav-Top 250").performClick()
+            compose.waitUntilExactlyOneExists(hasTestTag("catalog-film-rail"), timeoutMillis = 10000)
             compose.onNodeWithTag("catalog-film-rail").performScrollToIndex(0)
             compose.onNodeWithTag("card-tmdb-movie-1").assertExists()
             compose.onNodeWithTag("card-tmdb-movie-2").assertExists()

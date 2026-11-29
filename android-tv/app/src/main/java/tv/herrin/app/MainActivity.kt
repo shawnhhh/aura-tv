@@ -2380,9 +2380,9 @@ private fun Herrin(startup: StartupPresentation) {
             return@LaunchedEffect
         }
         browseScrollStates[target]?.takeIf { it.value != 0 }?.scrollTo(0)
-        fun resetRail(state: LazyListState?) {
+        suspend fun resetRail(state: LazyListState?) {
             if (state != null && (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0))
-                state.requestScrollToItem(0)
+                state.scrollToItem(0)
         }
         resetRail(railStates[target])
         if (target == "首页") resetRail(railStates["recommend"])
