@@ -158,6 +158,7 @@ internal object RemoteTrace {
 class MainActivity : ComponentActivity() {
     private var frameDiagnostics: UiFrameDiagnostics? = null
     private var presentation:StartupPresentation?=null
+    private var startupWordmark: StartupWordmarkView? = null
     internal var dispatchingBackKey: Long? = null
         private set
     // This is cleared by the real V13/home handoff, never by network prefetch.
@@ -166,6 +167,9 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus:Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus) {
+            // Some launches have no platform splash view to deliver to the
+            // exit listener. The app window becoming interactive is enough.
+            startupWordmark?.uncover()
             presentation?.surfaceReady = true
             val requested=presentation?.restoreBrowseFocus?.invoke()==true
             RemoteTrace.event { "WINDOW_FOCUS_READY browse_request_issued=$requested" }
@@ -174,6 +178,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         frameDiagnostics?.close()
         frameDiagnostics = null
+        startupWordmark = null
         super.onDestroy()
         presentation?.restoreBrowseFocus=null
         presentation=null
@@ -196,7 +201,10 @@ class MainActivity : ComponentActivity() {
             startup.nativeElapsedMs = nativeWordmark.elapsedMs
             startup.onComposeWordmarkDrawn = {
                 startup.onComposeWordmarkDrawn = null
-                startupRoot.post { startupRoot.removeView(nativeWordmark) }
+                startupRoot.post {
+                    startupRoot.removeView(nativeWordmark)
+                    startupWordmark = null
+                }
             }
             val compose = androidx.compose.ui.platform.ComposeView(this).apply {
                 setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -214,14 +222,14 @@ class MainActivity : ComponentActivity() {
                 @Suppress("DEPRECATION")
                 windowManager.defaultDisplay.refreshRate
             }
-        }.apply { uncovered = android.os.Build.VERSION.SDK_INT < 31 }
+        }.also { startupWordmark = it }
         if(android.os.Build.VERSION.SDK_INT>=31) {
             splashScreen.setOnExitAnimationListener { native ->
                 // Do not leave an opaque native layer over an already-running
                 // Compose clock while waiting for another pre-draw callback.
                 native.remove()
                 StartupTiming.brandExit()
-                nativeWordmark.uncovered = true
+                nativeWordmark.uncover()
                 startup.surfaceReady = true
             }
         }

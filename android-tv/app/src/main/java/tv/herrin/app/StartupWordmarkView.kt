@@ -11,7 +11,7 @@ internal class StartupWordmarkView(context: Context, private val afterVisibleFra
     private var drewGlyphs = false
     private var handedOff = false
     val elapsedMs get() = clock.elapsedMs
-    var uncovered = false
+    private var uncovered = android.os.Build.VERSION.SDK_INT < 31
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -34,6 +34,12 @@ internal class StartupWordmarkView(context: Context, private val afterVisibleFra
     }
 
     fun handOff() { handedOff = true }
+
+    fun uncover() {
+        if (uncovered) return
+        uncovered = true
+        invalidate()
+    }
 
     override fun onDetachedFromWindow() {
         renderer.close()
