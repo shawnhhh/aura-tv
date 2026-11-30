@@ -697,6 +697,8 @@ private fun AuthorizedPlaybackSession(
         // player. Replacing media must replace that surface too: the outgoing
         // decoder can still be detaching while Compose installs the new player.
         key(player) {
+        // Track changes invalidate this subtree; the subtitle view retains authored cue geometry.
+        val subtitleTracks = remember(player, uiEpoch) { player.currentTracks }
         AndroidView(
             factory = { ctx -> object : PlayerView(ctx) {
                 // Native PlayerView otherwise consumes the first Back to hide its controller.
@@ -722,12 +724,14 @@ private fun AuthorizedPlaybackSession(
                 keepScreenOn = true
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 setPadding(0, 0, 0, 0)
+                PlaybackSubtitlePresentation.configure(this)
             } },
             update = {
                 it.resizeMode = viewportMode.resizeMode
                 if (playback.whole) playback.bind(it) else it.player = player
+                PlaybackSubtitlePresentation.avoidControls(it, subtitleTracks, controlsVisible && !isLive)
             },
-            onRelease = { playback.unbind(it) },
+            onRelease = { playback.unbind(it); it.subtitleView?.setCues(emptyList()) },
             modifier = Modifier.fillMaxSize()
         )
         }
