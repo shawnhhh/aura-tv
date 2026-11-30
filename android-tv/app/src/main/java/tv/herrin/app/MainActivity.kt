@@ -3331,7 +3331,7 @@ private fun Herrin(startup: StartupPresentation) {
                     // Direct My/recent playback still returns to this film's
                     // details first; Back from details restores the original rail.
                     returnScreen = playbackReturn.screen
-                    if (playbackReturn.screen == "browse") tmdbBrowseReturn = playbackReturn
+                    if (playbackReturn.screen == "browse" && tmdbBrowseReturn == null) tmdbBrowseReturn = playbackReturn
                     if (playbackReturn.screen == "search") tmdbState.searchReturnFocus = playbackReturn.focus
                 }
                 focusId = when (playbackReturn.focus) {
@@ -3348,6 +3348,7 @@ private fun Herrin(startup: StartupPresentation) {
                 if (returnScreen == "browse") tmdbBrowseReturn?.let { origin ->
                     category = origin.category
                     focusId = origin.focus
+                    pendingToolbarFocus = origin.focus
                 }
                 tmdbBrowseReturn = null
                 screen = returnScreen
@@ -3990,7 +3991,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 resolvedSnapshot.values.filter { it.id in favorites }
                             HerrinMyLibrary.shelves(recentIndexFilms + myRecent, saved, myPersonal, favorites)
                         }
-                        PersonalLibraryShelves(shelves, reduceMotion, focusId, ::requester,
+                        PersonalLibraryShelves(shelves, reduceMotion, pendingToolbarFocus ?: focusId, ::requester,
                             focus = { item, tag -> focusId = tag; filmId = item.id },
                             open = { item, tag, resumePersonal ->
                                 focusId = tag
@@ -4004,6 +4005,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         if (item.playbackEpisodes.sumOf { it.lines.size } > 1) details(selected.film)
                                         else {
                                             DetailPlaybackMetrics.timeline.click()
+                                            tmdbBrowseReturn = PlaybackReturnContext("browse", category, tag, item.id)
                                             filmId = selected.film.id
                                             episode = selected.episode
                                             line = selected.line
@@ -4024,7 +4026,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 if (recent) playIntent(item) else openMovie(item)
                                 tmdbBrowseReturn = browseOrigin
                                 tmdbState.resumeSourceFilm = item.id.takeIf { recent }
-                            }, restoreFocus = focusId)
+                            }, restoreFocus = pendingToolbarFocus ?: focusId)
                     } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween) {
@@ -5369,7 +5371,8 @@ private fun Herrin(startup: StartupPresentation) {
                                         tmdbState.automaticResume?.takeIf { it.film == film.id && it.episode == episode && it.line == line }?.position
                                 ), modifier = Modifier.testTag("detail-play-cta").focusRequester(requester("detail-play-cta"))
                                     .focusProperties { right = requester("detail-favorite") },
-                                    selected = true, reduced = reduceMotion, onFocus = { focusId = "detail-play-cta" }) {
+                                    selected = true, reduced = reduceMotion,
+                                    onFocus = { if (screen == "detail") focusId = "detail-play-cta" }) {
                                     DetailPlaybackMetrics.timeline.click()
                                     if (readyHit != null) {
                                         val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
@@ -5410,7 +5413,7 @@ private fun Herrin(startup: StartupPresentation) {
                                     .onGloballyPositioned { detailFavoriteAttached = true }
                                     .onFocusChanged {
                                         detailFavoriteFocused = it.isFocused
-                                        if (it.isFocused) {
+                                        if (it.isFocused && screen == "detail") {
                                             focusId = "detail-favorite"
                                             restorePlaybackDetailFocus = false
                                         }
@@ -5492,7 +5495,7 @@ private fun Herrin(startup: StartupPresentation) {
                                     onDown = ::enterDetailEpisodes, selectedLine = detailLine ?: line,
                                     selectedHit = cacheSelection,
                                     nodeFocus = requester("detail-source-node"),
-                                    onNodeFocus = { focusId = "detail-source-node" },
+                                    onNodeFocus = { if (screen == "detail") focusId = "detail-source-node" },
                                     onNodeUp = { moveDetailFocus(if (canPlayDetail) "detail-play-cta" else "detail-favorite", false) },
                                     onLineUp = { moveDetailFocus("detail-source-node", false) },
                                     onRouteDown = { hit, route ->
