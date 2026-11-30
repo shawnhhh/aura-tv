@@ -42,8 +42,11 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
         tmdbPlaybackRoutes.forget(id)
     }
     data class DiscoveryPlay(val film: String, val hit: String, val epoch: Int, val episode: Int?, val line: String?)
-    private var discoveryPlayRequest: DiscoveryPlay? = null
+    private var discoveryPlayRequest by mutableStateOf<DiscoveryPlay?>(null)
+    var discoveryPlayFailure by mutableStateOf<String?>(null)
+    fun discoveryPlayPending(film: String): Boolean = discoveryPlayRequest?.film == film
     fun requestDiscoveryPlay(film: String, hit: String, episode: Int? = null, line: String? = null) {
+        discoveryPlayFailure = null
         discoveryPlayRequest = DiscoveryPlay(film, hit, discoverySelectionEpoch, episode, line)
     }
     fun discoveryPlay(film: String, hit: String, epoch: Int): DiscoveryPlay? =
@@ -61,6 +64,9 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
     }
     fun discardDiscoveryPlay(film: String, hit: String, epoch: Int) {
         consumeDiscoveryPlay(film, hit, epoch)
+    }
+    fun failDiscoveryPlay(film: String, hit: String, epoch: Int) {
+        if (consumeDiscoveryPlay(film, hit, epoch)) discoveryPlayFailure = film
     }
     var discoverySelectionEpoch by mutableIntStateOf(0)
     fun discoveryFor(id: String): HerrinSourceDiscovery {

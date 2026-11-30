@@ -50,7 +50,9 @@ internal object PersonalFilename {
         val explicitSeason = cnSeason.find(stripped)
         if (explicitSeason != null) stripped = stripped.replaceRange(explicitSeason.range, " ")
         if (marker != null) stripped = stripped.replace(Regex("""^\[[^]]{1,80}]\s*"""), "")
-        val cleaned = clean(stripped).replace(Regex("""^\[[^]]{1,80}]\s*(?=\d{1,3}(?:v\d)?$)"""), "")
+        val numberedRelease = Regex("""^\[[^]]{1,80}]\s+(.+)$""").matchEntire(stripped)
+            ?.groupValues?.get(1)?.let(::clean)?.takeIf(numeric::matches)
+        val cleaned = numberedRelease ?: clean(stripped)
         val numberedFile = numeric.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()
         val episode = when (marker) {
             paired -> paired?.groupValues?.get(2)?.toIntOrNull()

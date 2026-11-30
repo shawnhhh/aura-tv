@@ -11,7 +11,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 
 /** The PlayerView's own subtitle output remains the single cue renderer. */
-@OptIn(UnstableApi::class)
+@OptIn(markerClass = [UnstableApi::class])
 internal object PlaybackSubtitlePresentation {
     val style = CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
         CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null)

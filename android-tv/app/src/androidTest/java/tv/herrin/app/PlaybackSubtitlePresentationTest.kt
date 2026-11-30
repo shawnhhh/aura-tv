@@ -11,7 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class PlaybackSubtitlePresentationTest {
     @Test fun transparentPlayerCaptionsKeepAuthoredTopAndBottomCuesInTheSameFrame() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

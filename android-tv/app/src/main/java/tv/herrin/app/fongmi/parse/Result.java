@@ -30,9 +30,9 @@ public final class Result {
             // must never become the input to a configured web parser.
             for (JsonElement entry : urls.getAsJsonArray()) {
                 if (!entry.isJsonPrimitive()) continue;
-                String value = entry.getAsString();
-                if (value.regionMatches(true, 0, "https://", 0, 8) || value.regionMatches(true, 0, "http://", 0, 7)) {
-                    result.url = value;
+                String candidate = entry.getAsString();
+                if (candidate.regionMatches(true, 0, "https://", 0, 8) || candidate.regionMatches(true, 0, "http://", 0, 7)) {
+                    result.url = candidate;
                     break;
                 }
             }

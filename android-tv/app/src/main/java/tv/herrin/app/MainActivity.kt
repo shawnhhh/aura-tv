@@ -1524,7 +1524,7 @@ private fun Herrin(startup: StartupPresentation) {
                 tmdbState.sourceDiscoveries[targetFilmId]?.invalidateLayout(snapshot.revision, hit.key)?.let { tmdbState.discoveredSources[targetFilmId] = it }
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
+                tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 continueDirectDiscovery(detailOutcome in setOf(SourceSearchOutcome.AUTH_REQUIRED, SourceSearchOutcome.RATE_LIMITED))
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_DETAIL_FAILED")
                 return@LaunchedEffect
@@ -1536,7 +1536,7 @@ private fun Herrin(startup: StartupPresentation) {
                 tmdbState.sourceDiscoveries[targetFilmId]?.retainEpisodes(snapshot.revision, hit.key, detailed)?.let { tmdbState.discoveredSources[targetFilmId] = it }
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
+                tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 tmdbState.tmdbSourceStatus = "该线路已变化，请重新选择片源"
                 continueDirectDiscovery()
                 return@LaunchedEffect
@@ -1595,7 +1595,7 @@ private fun Herrin(startup: StartupPresentation) {
             }
             if (requestedNumber != null && (requestedEpisode == null || requestedLine == null ||
                     !hit.stillOwns(requestedNumber, requestedLine, detailed))) {
-                tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
+                tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_EPISODE_CHANGED")
             }
             if (requestedEpisode != null && requestedLine != null) { episode = requestedEpisode.number; line = requestedLine }
@@ -1627,7 +1627,7 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
             if (publicationAllowed()) tmdbState.tmdbSourceStatus = "该片源暂不可用，请选择其他线路或重试"
         } finally {
-            tmdbState.discardDiscoveryPlay(selection.first, hit.key, detailTicket)
+            tmdbState.failDiscoveryPlay(selection.first, hit.key, detailTicket)
             if (detailTicket == tmdbState.discoveryLoadingEpoch && tmdbState.discoveryLoadingFilm == targetFilmId)
                 tmdbState.discoveryLoadingFilm = null
         }
@@ -2839,6 +2839,12 @@ private fun Herrin(startup: StartupPresentation) {
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
     val settingsListState = rememberLazyListState()
+    LaunchedEffect(tmdbState.discoveryPlayFailure) {
+        if (tmdbState.discoveryPlayFailure != null) {
+            delay(2400)
+            tmdbState.discoveryPlayFailure = null
+        }
+    }
     var lastDetailLineFocus by remember { mutableStateOf("detail-first-line") }
     var restorePlaybackDetailFocus by remember { mutableStateOf(false) }
     var detailFavoriteAttached by remember { mutableStateOf(false) }
@@ -3143,14 +3149,14 @@ private fun Herrin(startup: StartupPresentation) {
         episode = entry.source.number
         line = entry.preferredLine(detailSeasonLines[seasonNumber]).id
     }
-    fun playDiscoveryEpisode(number: Int, lineId: String): Boolean {
+    fun playDiscoveryEpisode(number: Int, lineId: String, returnFocus: String = "detail-current-episode"): Boolean {
         val hitKey = tmdbState.requestedDiscoveryHits[film.id] ?: return false
         val hit = tmdbState.discoveredSources[film.id]?.hits?.firstOrNull { it.key == hitKey }
             ?: return false
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
         episode = number
         line = lineId
-        focusId = "detail-current-episode"
+        focusId = returnFocus
         tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id)) {
             screen = "player"
@@ -5367,7 +5373,8 @@ private fun Herrin(startup: StartupPresentation) {
                                     if (readyHit != null) {
                                         val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
                                         val chosenLine = chosen?.lines?.firstOrNull { it.id == detailLine }
-                                        if (chosen != null && chosenLine != null) playDiscoveryEpisode(chosen.number, chosenLine.id)
+                                        if (chosen != null && chosenLine != null)
+                                            playDiscoveryEpisode(chosen.number, chosenLine.id, "detail-play-cta")
                                     } else if (showGroup != null && groupResume != null)
                                         playGroupSource(groupResume.first)
                                     else if (showGroup != null && groupSection?.episodes?.isNotEmpty() == true)
@@ -5384,6 +5391,10 @@ private fun Herrin(startup: StartupPresentation) {
                                         playSeasonEpisode(detailSeasonSource ?: detailSeasonEntries.first())
                                     else screen = "player"
                                 }
+                            if (tmdbState.discoveryPlayPending(film.id))
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else if (tmdbState.discoveryPlayFailure == film.id)
+                                Text("暂时无法播放，请重试", fontSize = 14.sp)
                             if (screen == "detail") {
                             DisposableEffect(Unit) { onDispose {
                                 detailFavoriteAttached = false
