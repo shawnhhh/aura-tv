@@ -41,29 +41,27 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
         tmdbPersonalPlayback.remove(id)
         tmdbPlaybackRoutes.forget(id)
     }
-    private var discoveryPlayRequest: Triple<String, String, Int>? = null
-    var discoveryRequestedEpisode: Int? = null
-        private set
-    fun requestDiscoveryPlay(film: String, hit: String, episode: Int? = null) {
-        discoveryRequestedEpisode = episode
-        discoveryPlayRequest = Triple(film, hit, discoverySelectionEpoch)
+    data class DiscoveryPlay(val film: String, val hit: String, val epoch: Int, val episode: Int?, val line: String?)
+    private var discoveryPlayRequest: DiscoveryPlay? = null
+    fun requestDiscoveryPlay(film: String, hit: String, episode: Int? = null, line: String? = null) {
+        discoveryPlayRequest = DiscoveryPlay(film, hit, discoverySelectionEpoch, episode, line)
     }
+    fun discoveryPlay(film: String, hit: String, epoch: Int): DiscoveryPlay? =
+        discoveryPlayRequest?.takeIf { it.film == film && it.hit == hit && it.epoch == epoch }
     fun hasDiscoveryPlay(film: String, hit: String, epoch: Int): Boolean =
-        discoveryPlayRequest == Triple(film, hit, epoch)
+        discoveryPlay(film, hit, epoch) != null
 
     fun consumeDiscoveryPlay(film: String, hit: String, epoch: Int): Boolean {
-        if (discoveryPlayRequest != Triple(film, hit, epoch)) return false
+        if (!hasDiscoveryPlay(film, hit, epoch)) return false
         clearDiscoveryPlay()
         return true
     }
     fun clearDiscoveryPlay() {
         discoveryPlayRequest = null
-        discoveryRequestedEpisode = null
     }
     fun discardDiscoveryPlay(film: String, hit: String, epoch: Int) {
         consumeDiscoveryPlay(film, hit, epoch)
     }
-    var discoveryLine: String? by mutableStateOf(null)
     var discoverySelectionEpoch by mutableIntStateOf(0)
     fun discoveryFor(id: String): HerrinSourceDiscovery {
         sourceDiscoveries[id]?.let { return it }
@@ -115,11 +113,9 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
         sourceSearchJob = null
         discoverySelection = null
         discoveryPlayRequest = null
-        discoveryRequestedEpisode = null
         discoverySelectionEpoch++
         discoveryLoadingEpoch++
         discoveryLoadingFilm = null
-        discoveryLine = null
         discoveryRecovery = null
         directPlayFilm = null
         resumeSourceFilm = null

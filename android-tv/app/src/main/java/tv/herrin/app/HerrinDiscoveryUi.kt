@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.drawWithContent
@@ -13,6 +14,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 /** Show a node as soon as it has a confirmed route with an episode layout. */
 internal fun LazyListScope.herrinDiscoveryItems(
@@ -22,7 +24,12 @@ internal fun LazyListScope.herrinDiscoveryItems(
     resume: (String?) -> Unit, selectedNode: String?, onNode: (String) -> Unit,
     lineFocus: (Int) -> FocusRequester,
     onLineFocus: (Int) -> Unit, onDown: () -> Unit,
-    selectedLine: String? = null, selectedHit: String? = null
+    selectedLine: String? = null, selectedHit: String? = null,
+    nodeFocus: FocusRequester? = null,
+    onNodeFocus: () -> Unit = {},
+    onNodeUp: () -> Boolean = { false },
+    onLineUp: () -> Boolean = { false },
+    onRouteDown: ((HerrinSourceDiscovery.Hit, String) -> Unit)? = null
 ) {
     item(key = "source-region") {
         val groups = remember(snapshot.hits, snapshot.selectableNodeIds) {
@@ -33,6 +40,12 @@ internal fun LazyListScope.herrinDiscoveryItems(
         var expanded by remember(snapshot.revision) { mutableStateOf(false) }
         val current = selectedNode?.takeIf(groups::containsKey)
             ?: snapshot.readyRoutes.firstOrNull { it.nodeId in groups }?.nodeId
+        val routes = remember(snapshot.routes, snapshot.readyRoutes, current) {
+            val available = snapshot.readyRoutes.toHashSet()
+            snapshot.routes.filter { it.nodeId == current }.withIndex().filter { it.value in available }
+        }
+        val lines = rememberLazyListState()
+        val scope = rememberCoroutineScope()
         Column(
             Modifier.testTag("source-region").drawWithContent {
                 drawContent()
@@ -45,8 +58,24 @@ internal fun LazyListScope.herrinDiscoveryItems(
                 Box {
                     TvButton(
                         (current?.let(groups::get)?.firstOrNull()?.node?.name ?: "节点") + " ▾",
-                        modifier = Modifier.testTag(if (groups.isEmpty()) "source-node-wait" else "source-node-menu"),
-                        reduced = reduced
+                        modifier = Modifier.testTag(if (groups.isEmpty()) "source-node-wait" else "source-node-menu")
+                            .then(if (nodeFocus != null) Modifier.focusRequester(nodeFocus) else Modifier)
+                            .onPreviewKeyEvent { key ->
+                                if (key.type != KeyEventType.KeyDown) false
+                                else if (key.key == Key.DirectionUp) onNodeUp()
+                                else if (key.key == Key.DirectionDown && routes.isNotEmpty()) {
+                                    val index = routes.indexOfFirst {
+                                        it.value.hitKey == selectedHit && it.value.lineId == selectedLine
+                                    }.coerceAtLeast(0)
+                                    scope.launch {
+                                        if (lines.layoutInfo.visibleItemsInfo.none { it.index == index }) lines.scrollToItem(index)
+                                        withFrameNanos { }
+                                        runCatching { lineFocus(routes[index].index).requestFocus() }
+                                    }
+                                    true
+                                } else false
+                            },
+                        reduced = reduced, onFocus = onNodeFocus
                     ) {
                         if (groups.isNotEmpty()) expanded = true
                         else if (!running) resume(null)
@@ -76,16 +105,13 @@ internal fun LazyListScope.herrinDiscoveryItems(
                     Modifier.size(18.dp).testTag("source-spinner"), strokeWidth = 2.dp
                 )
             }
-            val available = snapshot.readyRoutes.toSet()
-            val routes = snapshot.routes.filter { it.nodeId == current }
-                .withIndex().filter { it.value in available }
             LazyRow(
                 modifier = Modifier.testTag("source-lines")
                     .drawWithContent {
                         drawContent()
                         if (routes.isNotEmpty()) DetailPlaybackMetrics.timeline.linesDrawn()
                     },
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp), state = lines
             ) {
                 items(routes, key = {
                     "${it.value.hitKey.length}:${it.value.hitKey}|${it.value.lineId.length}:${it.value.lineId}"
@@ -98,10 +124,15 @@ internal fun LazyListScope.herrinDiscoveryItems(
                             .testTag("source-line-${route.hitKey}-${route.lineId}")
                             .focusRequester(lineFocus(indexed.index))
                             .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                                    onDown()
-                                    true
-                                } else false
+                                if (event.type != KeyEventType.KeyDown) false
+                                else when (event.key) {
+                                    Key.DirectionUp -> onLineUp()
+                                    Key.DirectionDown -> {
+                                        if (onRouteDown == null) onDown() else onRouteDown(hit, route.lineId)
+                                        true
+                                    }
+                                    else -> false
+                                }
                             },
                         reduced = reduced,
                         selected = route.lineId == selectedLine && route.hitKey == selectedHit,

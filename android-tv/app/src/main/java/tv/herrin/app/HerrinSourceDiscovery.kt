@@ -109,11 +109,11 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
     @Volatile private var snapshot = Snapshot("", 0)
     private var durableWork: String? = null
     private data class CachedDetail(val revision: String, val expiresAt: Long, val value: Detail)
-    private val cmsDetails = linkedMapOf<String, CachedDetail>()
+    private val liveDetails = linkedMapOf<String, CachedDetail>()
 
-    suspend fun recentCmsDetail(revision: String, hit: Hit): Detail? = mutations.withLock {
-        if (hit.node.type != HerrinSourceType.TVBOX_CMS || snapshot.revision != revision) return@withLock null
-        cmsDetails[hit.key]?.takeIf { it.revision == revision && it.expiresAt >= System.nanoTime() }?.value
+    suspend fun recentDetail(revision: String, hit: Hit): Detail? = mutations.withLock {
+        if (snapshot.revision != revision) return@withLock null
+        liveDetails[hit.key]?.takeIf { it.revision == revision && it.expiresAt >= System.nanoTime() }?.value
     }
 
     /** Retain each provider's actual episode/line layout without caching media authorization.
@@ -143,7 +143,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
 
     suspend fun invalidateLayout(revision: String, key: String): Snapshot? = mutations.withLock {
         if (snapshot.revision != revision) return@withLock null
-        cmsDetails.remove(key)
+        liveDetails.remove(key)
         snapshot = snapshot.copy(hits = snapshot.hits.map { if (it.key == key) it.copy(episodes = emptyList(), previousLayout = false) else it },
             // A failed selection is terminal until its explicit node retry.
             // Lifecycle continuation must not silently prefetch it again.
@@ -157,7 +157,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val keys = snapshot.hits.filter { it.node.id == nodeId }.map { it.key }.toSet()
         val work = durableWork
         if (work != null) withContext(Dispatchers.IO) { cache?.remove(work, nodeId) }
-        keys.forEach(cmsDetails::remove)
+        keys.forEach(liveDetails::remove)
         snapshot = snapshot.copy(outcomes = snapshot.outcomes - nodeId,
             hits = snapshot.hits.filterNot { it.node.id == nodeId }, detailed = snapshot.detailed - keys, failedDetails = snapshot.failedDetails - keys)
         snapshot
@@ -168,7 +168,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             mutations.withLock {
                 if (snapshot.revision != revision) return@withLock
                 durableWork?.let { cache?.clear(it) }
-                cmsDetails.clear()
+                liveDetails.clear()
                 snapshot = Snapshot("", 0)
             }
         }
@@ -281,9 +281,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         retainEpisodes(revision, hit.key, detail.film, ticket)?.let {
                             mutations.withLock {
                                 if (snapshot.revision == revision && version.get() == ticket) {
-                                    if (node.type == HerrinSourceType.TVBOX_CMS && detail.film.playbackEpisodes.isNotEmpty()) {
-                                        if (cmsDetails.size >= 16) cmsDetails.remove(cmsDetails.keys.first())
-                                        cmsDetails[hit.key] = CachedDetail(revision, System.nanoTime() + 20_000_000_000L, detail)
+                                    if (node.type != HerrinSourceType.NAS && detail.film.playbackEpisodes.isNotEmpty()) {
+                                        if (liveDetails.size >= 16) liveDetails.remove(liveDetails.keys.first())
+                                        liveDetails[hit.key] = CachedDetail(revision, System.nanoTime() + 20_000_000_000L, detail)
                                     }
                                     deliver()
                                 }

@@ -1481,7 +1481,6 @@ private fun Herrin(startup: StartupPresentation) {
                 if (screen != "play-intent" || filmId != targetFilmId) return
                 val next = if (authFailure) null else tmdbState.nextDiscoveryHit(targetFilmId, hit.key)
                 if (next != null) {
-                    tmdbState.discoveryLine = null
                     tmdbState.requestedDiscoveryHits[targetFilmId] = next.key
                     tmdbState.discoverySelection = targetFilmId to next.key
                     tmdbState.discoverySelectionEpoch++
@@ -1500,10 +1499,13 @@ private fun Herrin(startup: StartupPresentation) {
                     withTimeoutOrNull(15_000) {
                         if (hit.node.type == HerrinSourceType.TVBOX_SPIDER) {
                             tmdbState.discoverySpiderLock.lock()
-                            try { hit.loadDetails() } finally { tmdbState.discoverySpiderLock.unlock() }
+                            try {
+                                tmdbState.sourceDiscoveries[targetFilmId]?.recentDetail(snapshot.revision, hit)
+                                    ?.takeIf { spiderBridge.isApprovedSourceFilm(it.film) } ?: hit.loadDetails()
+                            } finally { tmdbState.discoverySpiderLock.unlock() }
                         } else {
                             val prefetched = if (usePrefetched)
-                                tmdbState.sourceDiscoveries[targetFilmId]?.recentCmsDetail(snapshot.revision, hit)
+                                tmdbState.sourceDiscoveries[targetFilmId]?.recentDetail(snapshot.revision, hit)
                             else null
                             prefetched ?: hit.loadDetails()
                         }
@@ -1522,19 +1524,19 @@ private fun Herrin(startup: StartupPresentation) {
                 tmdbState.sourceDiscoveries[targetFilmId]?.invalidateLayout(snapshot.revision, hit.key)?.let { tmdbState.discoveredSources[targetFilmId] = it }
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                tmdbState.discoveryLine = null
+                tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 continueDirectDiscovery(detailOutcome in setOf(SourceSearchOutcome.AUTH_REQUIRED, SourceSearchOutcome.RATE_LIMITED))
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_DETAIL_FAILED")
                 return@LaunchedEffect
             }
             val detailed = loaded.film
-            val requestedOriginalLine = tmdbState.discoveryLine
+            val requestedOriginalLine = tmdbState.discoveryPlay(targetFilmId, hit.key, detailTicket)?.line
             if (requestedOriginalLine != null && detailed.playbackEpisodes.none { ep -> ep.lines.any { it.id == requestedOriginalLine } }) {
-                tmdbState.discoveryLine = null
                 tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
                 tmdbState.sourceDiscoveries[targetFilmId]?.retainEpisodes(snapshot.revision, hit.key, detailed)?.let { tmdbState.discoveredSources[targetFilmId] = it }
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
+                tmdbState.discardDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 tmdbState.tmdbSourceStatus = "该线路已变化，请重新选择片源"
                 continueDirectDiscovery()
                 return@LaunchedEffect
@@ -1585,11 +1587,9 @@ private fun Herrin(startup: StartupPresentation) {
                 }
             } else null
             if (!publicationAllowed()) return@LaunchedEffect
-            val requestedLine = tmdbState.discoveryLine
-            tmdbState.discoveryLine = null
-            val requestedNumber = tmdbState.discoveryRequestedEpisode.takeIf {
-                tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket)
-            }
+            val playRequest = tmdbState.discoveryPlay(targetFilmId, hit.key, detailTicket)
+            val requestedLine = playRequest?.line
+            val requestedNumber = playRequest?.episode
             val requestedEpisode = detailed.playbackEpisodes.firstOrNull { ep ->
                 (requestedNumber == null || ep.number == requestedNumber) && ep.lines.any { it.id == requestedLine }
             }
@@ -1886,7 +1886,6 @@ private fun Herrin(startup: StartupPresentation) {
                                 tmdbState.discoverySelection == null && tmdbState.discoveryLoadingFilm != targetId &&
                                 !tmdbState.sourceSelectionReady(targetId)) {
                                 tmdbState.nextDiscoveryHit(targetId)?.let { next ->
-                                    tmdbState.discoveryLine = null
                                     tmdbState.requestedDiscoveryHits[targetId] = next.key
                                     tmdbState.discoverySelection = targetId to next.key
                                     tmdbState.discoverySelectionEpoch++
@@ -2744,22 +2743,26 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val currentEpisode = film.playbackEpisodes.firstOrNull { it.number == episode }
     val currentLines = currentEpisode?.lines.orEmpty()
-    val projectedExternal = tmdbState.discoveredSources[film.id]?.hits?.any {
-        it.key == tmdbState.requestedDiscoveryHits[film.id] && it.node.type != HerrinSourceType.NAS
-    } == true
-    val externalLines = remember(film.cmsVodId, film.spiderVodId, film.playbackEpisodes, projectedExternal) {
-        if (film.cmsVodId == null && film.spiderVodId == null && !projectedExternal) emptyList()
-        else film.playbackEpisodes.flatMap { it.lines }.distinctBy { it.id }
-    }
+    val sourceLayout = tmdbState.discoveredSources[film.id]
     val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
-    val cacheRevision = tmdbState.discoveredSources[film.id]?.revision
+    val readyHit = sourceLayout?.hits?.firstOrNull {
+        it.key == cacheSelection && it.episodes.isNotEmpty() && it.node.id in sourceLayout.selectableNodeIds
+    }
+    val projectedEpisodes = remember(film.playbackEpisodes, readyHit?.episodes, screen) {
+        if (screen == "detail" && readyHit != null) readyHit.previewEpisodes() else film.playbackEpisodes
+    }
+    val externalLines = remember(film.cmsVodId, film.spiderVodId, projectedEpisodes, readyHit?.node?.type) {
+        if (film.cmsVodId == null && film.spiderVodId == null && readyHit == null) emptyList()
+        else projectedEpisodes.flatMap { it.lines }.distinctBy { it.id }
+    }
+    val cacheRevision = sourceLayout?.revision
     LaunchedEffect(film.id, cacheRevision, cacheSelection, line, episode) {
         if (cacheRevision != null && cacheSelection != null)
             tmdbState.sourceDiscoveries[film.id]?.select(cacheRevision, cacheSelection, line, episode)
     }
     val detailLine = externalLines.firstOrNull { it.id == line }?.id ?: externalLines.firstOrNull()?.id
-    val detailEpisodes = remember(film.playbackEpisodes, detailLine) {
-        detailLine?.let { film.playbackEpisodes.episodesOnLine(it) } ?: film.playbackEpisodes
+    val detailEpisodes = remember(projectedEpisodes, detailLine) {
+        detailLine?.let { projectedEpisodes.episodesOnLine(it) } ?: projectedEpisodes
     }
     val seasonLayout = remember(film.id, detailEpisodes) {
         SeasonEpisodes.fromFilm(film.copy(playbackEpisodes = detailEpisodes),
@@ -2854,20 +2857,19 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     val detailFocusJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
-    fun enterDetailEpisodes() {
+    fun moveDetailFocus(target: String, down: Boolean): Boolean {
         detailFocusJob[0]?.cancel()
         detailFocusJob[0] = uiScope.launch {
-            DetailRegionFocus.move(settingsListState, requester("detail-current-episode"), true)
-        }
-    }
-    LaunchedEffect(screen, film.id) { detailFocusJob[0]?.cancel(); if (screen == "detail") lastDetailLineFocus = "detail-first-line" }
-    fun returnDetailLine(): Boolean {
-        detailFocusJob[0]?.cancel()
-        detailFocusJob[0] = uiScope.launch {
-            DetailRegionFocus.move(settingsListState, requester(lastDetailLineFocus), false)
+            DetailRegionFocus.move(settingsListState, requester(target), down)
         }
         return true
     }
+    fun enterDetailEpisodes() { moveDetailFocus("detail-current-episode", true) }
+    val selectedSourceLineFocus = sourceLayout?.routes?.filter { it.nodeId == readyHit?.node?.id }
+        ?.indexOfFirst { it.hitKey == readyHit?.key && it.lineId == detailLine }
+        ?.takeIf { it >= 0 }?.let { if (it == 0) "detail-first-line" else "detail-line-$it" }
+    LaunchedEffect(screen, film.id) { detailFocusJob[0]?.cancel(); if (screen == "detail") lastDetailLineFocus = "detail-first-line" }
+    fun returnDetailLine(): Boolean = moveDetailFocus(selectedSourceLineFocus ?: lastDetailLineFocus, false)
     // Cast is the final offscreen LazyColumn item. Scroll it into composition
     // before requesting focus; native spatial search cannot reach detached rows.
     fun moveToDetailCast(): Boolean = screen == "detail" &&
@@ -3125,7 +3127,6 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.rejectedDiscoveryHits.clear()
         openMovie(item)
         tmdbState.directPlayFilm = item.id
-        tmdbState.discoveryLine = null
         tmdbState.loadedDiscoveryHits[item.id]?.let { tmdbState.requestedDiscoveryHits[item.id] = it }
             ?: tmdbState.requestedDiscoveryHits.remove(item.id)
         pendingHistoryFilm = item.id
@@ -3150,6 +3151,7 @@ private fun Herrin(startup: StartupPresentation) {
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
         episode = number
         line = lineId
+        focusId = "detail-current-episode"
         tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id)) {
             screen = "player"
@@ -3161,23 +3163,21 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.discoverySelection = film.id to hitKey
             tmdbState.discoverySelectionEpoch++
         }
-        tmdbState.discoveryLine = lineId
-        tmdbState.requestDiscoveryPlay(film.id, hitKey, number)
+        HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_EPISODE_REQUESTED")
+        tmdbState.requestDiscoveryPlay(film.id, hitKey, number, lineId)
         return true
     }
     fun playSeasonEpisode(entry: SeasonEpisode, preferredLineId: String? = detailSeasonLines[entry.season]) {
         DetailPlaybackMetrics.timeline.click()
         val chosen = entry.preferredLine(preferredLineId)
-        val request = SeasonPlayback.target(film, entry, chosen)
+        val request = SeasonPlayback.target(film.copy(playbackEpisodes = projectedEpisodes), entry, chosen)
         detailSelectedSeason = entry.season
         detailSeasonEpisodeNumbers[entry.season] = entry.source.number
         detailSeasonLines[entry.season] = chosen.id
         episode = request.episode
         line = request.line
         restoreSeasonFocus = true
-        if (film.id.startsWith("tmdb-") && !tmdbState.sourceSelectionReady(film.id)) {
-            playDiscoveryEpisode(request.episode, request.line)
-        } else if (!HerrinPlaybackEntry.unavailableTmdb(film)) screen = "player"
+        if (!playDiscoveryEpisode(request.episode, request.line) && chosen.uri.isNotBlank()) screen = "player"
     }
     fun selectGroupSeason(seasonNumber: Int) {
         if (groupLayout?.sections?.none { it.number == seasonNumber } != false) return
@@ -3328,8 +3328,11 @@ private fun Herrin(startup: StartupPresentation) {
                     if (playbackReturn.screen == "browse") tmdbBrowseReturn = playbackReturn
                     if (playbackReturn.screen == "search") tmdbState.searchReturnFocus = playbackReturn.focus
                 }
-                focusId = "detail-favorite"
-                restorePlaybackDetailFocus = !restoreGroupFocus && !restoreSeasonFocus
+                focusId = when (playbackReturn.focus) {
+                    "detail-current-episode", "detail-play-cta", "detail-source-node" -> playbackReturn.focus
+                    else -> "detail-favorite"
+                }
+                restorePlaybackDetailFocus = focusId == "detail-favorite" && !restoreGroupFocus && !restoreSeasonFocus
                 screen = "detail"
             }
             "live-player" -> { category = "首页"; focusId = "nav-首页"; screen = "browse" }
@@ -3404,8 +3407,13 @@ private fun Herrin(startup: StartupPresentation) {
             if (screen == "detail") {
                 // Detail owns its lazy/season focus. The generic screen-first
                 // request must not steal focus after playback has restored it.
-                if (!restoreGroupFocus && !restoreSeasonFocus)
-                    restorePlaybackDetailFocus = !detailFavoriteFocused
+                if (!restoreGroupFocus && !restoreSeasonFocus) {
+                    when (focusId) {
+                        "detail-current-episode" -> moveDetailFocus(focusId, true)
+                        "detail-play-cta", "detail-source-node" -> moveDetailFocus(focusId, false)
+                        else -> restorePlaybackDetailFocus = !detailFavoriteFocused
+                    }
+                }
                 return@LaunchedEffect
             }
             val id = when (screen) {
@@ -5340,8 +5348,45 @@ private fun Herrin(startup: StartupPresentation) {
                                     modifier = Modifier.testTag("detail-synopsis"), lineHeight = 26.sp,
                                     color = Color(0xFFE1E8F2))
                             } }
-                        // H-004: Favorite always sits between synopsis and node selector.
-                        if (screen == "detail") item(key = "detail-favorite") {
+                        val canPlayDetail = readyHit != null || (tmdbState.sourceSelectionReady(film.id) &&
+                            !HerrinPlaybackEntry.unavailableTmdb(film) && (providerFilms == null || film.id.startsWith("tmdb-")))
+                        if (screen != "player") item(key = "detail-favorite") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (canPlayDetail) TvButton(DetailPlayLabel.text(
+                                    season = groupResume?.first?.season ?: seasonResume?.entry?.season ?: detailSeason?.number ?:
+                                        SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.first ?:
+                                        SeasonEpisodes.explicitSeason(currentLines.firstOrNull { it.id == line }?.title.orEmpty()),
+                                    episode = groupResume?.first?.number ?: seasonResume?.entry?.number ?:
+                                        (detailSeasonSource ?: detailSeasonEntries.firstOrNull())?.number ?:
+                                        SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.second ?:
+                                        SeasonEpisodes.explicitNumber(currentEpisode?.title.orEmpty()),
+                                    positionMs = groupResume?.second?.positionMs ?: seasonResume?.position?.positionMs ?: resume?.positionMs ?:
+                                        tmdbState.automaticResume?.takeIf { it.film == film.id && it.episode == episode && it.line == line }?.position
+                                ), modifier = Modifier.testTag("detail-play-cta").focusRequester(requester("detail-play-cta"))
+                                    .focusProperties { right = requester("detail-favorite") },
+                                    selected = true, reduced = reduceMotion, onFocus = { focusId = "detail-play-cta" }) {
+                                    DetailPlaybackMetrics.timeline.click()
+                                    if (readyHit != null) {
+                                        val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
+                                        val chosenLine = chosen?.lines?.firstOrNull { it.id == detailLine }
+                                        if (chosen != null && chosenLine != null) playDiscoveryEpisode(chosen.number, chosenLine.id)
+                                    } else if (showGroup != null && groupResume != null)
+                                        playGroupSource(groupResume.first)
+                                    else if (showGroup != null && groupSection?.episodes?.isNotEmpty() == true)
+                                        playGroupEpisode(groupSection.episodes.first())
+                                    else if (showGroup != null)
+                                        groupDetailStatus = "还没有可播放选集；请等待详情返回或改选原始条目"
+                                    else if (spiderActive && film.playbackEpisodes.isEmpty())
+                                        spiderStatus = "Spider 尚未返回播放选集，请稍后重试或选择其他站点"
+                                    else if (providerFilms != null && film.playbackEpisodes.isEmpty())
+                                        cmsDetailStatus = "该影视点尚未返回可播放选集；请检查来源或更换站点"
+                                    else if (seasonResume != null)
+                                        playSeasonEpisode(seasonResume.entry, seasonResume.line.id)
+                                    else if (seasonLayout != null && detailSeasonEntries.isNotEmpty())
+                                        playSeasonEpisode(detailSeasonSource ?: detailSeasonEntries.first())
+                                    else screen = "player"
+                                }
+                            if (screen == "detail") {
                             DisposableEffect(Unit) { onDispose {
                                 detailFavoriteAttached = false
                                 detailFavoriteFocused = false
@@ -5351,6 +5396,7 @@ private fun Herrin(startup: StartupPresentation) {
                             TvButton(if (groupFavorited) "♥ 已收藏 · 取消" else "♡ 添加收藏",
                                 modifier = Modifier.testTag("detail-favorite")
                                     .focusRequester(requester("detail-favorite"))
+                                    .focusProperties { if (canPlayDetail) left = requester("detail-play-cta") }
                                     .onGloballyPositioned { detailFavoriteAttached = true }
                                     .onFocusChanged {
                                         detailFavoriteFocused = it.isFocused
@@ -5365,28 +5411,31 @@ private fun Herrin(startup: StartupPresentation) {
                                 else prefs.toggleFor(catalogScope, showGroup.representative.id)
                                 favorites = prefs.idsFor(catalogScope)
                             }
+                            }
+                            }
                         }
                         if(film.id.startsWith("tmdb-") && screen == "detail") {
                             val sourceSnapshot = tmdbState.discoveredSources[film.id] ?: HerrinSourceDiscovery.Snapshot("pending-" + film.id, 0)
                             sourceSnapshot.let { discovery ->
-                                herrinDiscoveryItems(discovery,
-                                    if (discovery.revision.startsWith("pending-")) tmdbState.tmdbSearchRunning else discovery.hasRemaining,
-                                    reduceMotion,
-                                    select = { hit, selectedLine ->
+                                fun selectLayout(hit: HerrinSourceDiscovery.Hit, selectedLine: String?, first: Boolean = false) {
                                         if (hit.node.id !in discovery.selectableNodeIds ||
-                                            hit.episodes.isEmpty()) return@herrinDiscoveryItems
+                                            hit.episodes.isEmpty()) return
                                         val same = tmdbState.loadedDiscoveryHits[film.id] == hit.key &&
                                             tmdbState.sourceSelectionReady(film.id)
                                         val preview = hit.previewEpisodes()
                                         val chosenLine = selectedLine ?: preview.firstOrNull()?.lines?.firstOrNull()?.id
-                                            ?: return@herrinDiscoveryItems
+                                            ?: return
                                         val choices = preview.episodesOnLine(chosenLine)
-                                        val chosen = choices.firstOrNull { it.number == episode && line == chosenLine }
-                                            ?: choices.firstOrNull() ?: return@herrinDiscoveryItems
+                                        val chosen = choices.firstOrNull { !first && it.number == episode && line == chosenLine }
+                                            ?: choices.firstOrNull() ?: return
+                                        if (first) detailSelectedSeason = 0
+                                        if (tmdbState.requestedDiscoveryHits[film.id] == hit.key && line == chosenLine) {
+                                            episode = chosen.number
+                                            return
+                                        }
                                         tmdbState.discoverySelection = null
                                         tmdbState.discoverySelectionEpoch++
                                         tmdbState.clearDiscoveryPlay()
-                                        tmdbState.discoveryLine = null
                                         tmdbState.discoveryRecovery = null
                                         tmdbState.rejectedDiscoveryHits.clear()
                                         pendingHistoryFilm = null
@@ -5401,7 +5450,12 @@ private fun Herrin(startup: StartupPresentation) {
                                         }
                                         episode = chosen.number
                                         line = chosenLine
-                                    }, resume = { failedNode ->
+                                }
+                                herrinDiscoveryItems(discovery,
+                                    if (discovery.revision.startsWith("pending-")) tmdbState.tmdbSearchRunning else discovery.hasRemaining,
+                                    reduceMotion,
+                                    select = { hit, chosen -> selectLayout(hit, chosen) },
+                                    resume = { failedNode ->
                                         tmdbState.discoverySelection = null
                                         val node = failedNode ?: tmdbState.selectedDiscoveryNode[film.id]
                                             ?.takeIf { discovery.selectableNodeIds.isNotEmpty() }
@@ -5425,8 +5479,16 @@ private fun Herrin(startup: StartupPresentation) {
                                         lastDetailLineFocus = if (index == 0)
                                             "detail-first-line" else "detail-line-$index"
                                     },
-                                    onDown = ::enterDetailEpisodes, selectedLine = line,
-                                    selectedHit = tmdbState.requestedDiscoveryHits[film.id])
+                                    onDown = ::enterDetailEpisodes, selectedLine = detailLine ?: line,
+                                    selectedHit = cacheSelection,
+                                    nodeFocus = requester("detail-source-node"),
+                                    onNodeFocus = { focusId = "detail-source-node" },
+                                    onNodeUp = { moveDetailFocus(if (canPlayDetail) "detail-play-cta" else "detail-favorite", false) },
+                                    onLineUp = { moveDetailFocus("detail-source-node", false) },
+                                    onRouteDown = { hit, route ->
+                                        selectLayout(hit, route, first = true)
+                                        enterDetailEpisodes()
+                                    })
                             }
                         }
                         if (showGroup != null && screen == "detail") item {
@@ -5467,37 +5529,6 @@ private fun Herrin(startup: StartupPresentation) {
                                 screen = "detail"
                             } }
                         } else {
-                            item { Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                if (tmdbState.sourceSelectionReady(film.id) && !HerrinPlaybackEntry.unavailableTmdb(film) && (providerFilms == null || film.id.startsWith("tmdb-"))) TvButton(DetailPlayLabel.text(
-                                    season = groupResume?.first?.season ?: seasonResume?.entry?.season ?: detailSeason?.number ?:
-                                        SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.first ?:
-                                        SeasonEpisodes.explicitSeason(currentLines.firstOrNull { it.id == line }?.title.orEmpty()),
-                                    episode = groupResume?.first?.number ?: seasonResume?.entry?.number ?:
-                                        (detailSeasonSource ?: detailSeasonEntries.firstOrNull())?.number ?:
-                                        SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.second ?:
-                                        SeasonEpisodes.explicitNumber(currentEpisode?.title.orEmpty()),
-                                    positionMs = groupResume?.second?.positionMs ?: seasonResume?.position?.positionMs ?: resume?.positionMs ?:
-                                        tmdbState.automaticResume?.takeIf { it.film == film.id && it.episode == episode && it.line == line }?.position
-                                ), modifier = Modifier.testTag("detail-play-cta"), selected = true, reduced = reduceMotion) {
-                                    DetailPlaybackMetrics.timeline.click()
-                                    if (showGroup != null && groupResume != null)
-                                        playGroupSource(groupResume.first)
-                                    else if (showGroup != null && groupSection?.episodes?.isNotEmpty() == true)
-                                        playGroupEpisode(groupSection.episodes.first())
-                                    else if (showGroup != null)
-                                        groupDetailStatus = "还没有可播放选集；请等待详情返回或改选原始条目"
-                                    else if (spiderActive && film.playbackEpisodes.isEmpty())
-                                        spiderStatus = "Spider 尚未返回播放选集，请稍后重试或选择其他站点"
-                                    else if (providerFilms != null && film.playbackEpisodes.isEmpty())
-                                        cmsDetailStatus = "该影视点尚未返回可播放选集；请检查来源或更换站点"
-                                    else if (seasonResume != null)
-                                        playSeasonEpisode(seasonResume.entry, seasonResume.line.id)
-                                    else if (seasonLayout != null && detailSeasonEntries.isNotEmpty())
-                                        playSeasonEpisode(detailSeasonSource ?: detailSeasonEntries.first())
-                                    else screen = "player"
-                                }
-
-                            } }
                             if (providerFilms == null && showGroup == null && resume != null && seasonLayout == null) {
                                 item { Text("继续播放 · 已观看 ${resume.positionMs / 1000} 秒 / ${resume.durationMs / 1000} 秒",
                                     fontSize = 17.sp, color = Color(0xFFD4E6FD)) }
@@ -5575,18 +5606,18 @@ private fun Herrin(startup: StartupPresentation) {
                                         },
                                         onMoveToCast = ::moveToDetailCast, entryFocus = requester("detail-current-episode"), onMoveToLines = ::returnDetailLine)
                                 }
-                            } else if (!film.id.startsWith("tmdb-") || film.playbackEpisodes.isNotEmpty()) {
-                                item { Text(if (providerFilms != null && film.playbackEpisodes.isEmpty())
+                            } else if (!film.id.startsWith("tmdb-") || detailEpisodes.isNotEmpty()) {
+                                item { Text(if (providerFilms != null && detailEpisodes.isEmpty())
                                     "原始条目 · 尚无可播放的真实选集"
-                                    else if (film.playbackEpisodes.isEmpty()) "集数" else "集数",
+                                    else if (detailEpisodes.isEmpty()) "集数" else "集数",
                                     fontSize = 20.sp) }
-                                if (providerFilms != null && film.playbackEpisodes.isEmpty()) item {
+                                if (providerFilms != null && detailEpisodes.isEmpty()) item {
                                     Text("当前影视点未返回有效的集数或线路；不会将演示集当作真实播放地址。",
                                         modifier = Modifier.testTag("source-no-playable-episodes"),
                                         color = Color(0xFFD9B78A), fontSize = 14.sp)
                                 } else item { Row(Modifier.fillMaxWidth().drawWithContent { drawContent(); DetailPlaybackMetrics.timeline.episodesDrawn() }.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (film.playbackEpisodes.isEmpty()) {
+                                    if (detailEpisodes.isEmpty()) {
                                         (1..film.episodes).forEach { n ->
                                             TvButton("第 $n 集", modifier = Modifier.testTag("episode-$n")
                                                 .then(if (n == episode) Modifier.focusRequester(requester("detail-current-episode")) else Modifier)
@@ -5626,16 +5657,10 @@ private fun Herrin(startup: StartupPresentation) {
                                                     },
                                                 reduced = reduceMotion, selected = episode == entry.number) {
                                                 DetailPlaybackMetrics.timeline.click()
-                                                if (film.id.startsWith("tmdb-") &&
-                                                    (!tmdbState.sourceSelectionReady(film.id) ||
-                                                        HerrinPlaybackEntry.unavailableTmdb(film))) {
-                                                    entry.lines.firstOrNull { it.id == line }?.id
-                                                        ?.let { playDiscoveryEpisode(entry.number, it) }
-                                                        ?: entry.lines.firstOrNull()?.id?.let { playDiscoveryEpisode(entry.number, it) }
-                                                } else {
+                                                val selected = entry.lines.firstOrNull { it.id == line } ?: entry.lines.firstOrNull()
+                                                if (selected != null && !playDiscoveryEpisode(entry.number, selected.id) && selected.uri.isNotBlank()) {
                                                     episode = entry.number
-                                                    line = entry.lines.firstOrNull { it.id == line }?.id
-                                                        ?: entry.lines.firstOrNull()?.id ?: line
+                                                    line = selected.id
                                                     screen = "player"
                                                 }
                                             }

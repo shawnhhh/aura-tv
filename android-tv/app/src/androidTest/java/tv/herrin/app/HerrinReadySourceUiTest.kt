@@ -38,7 +38,7 @@ class HerrinReadySourceUiTest {
         var snapshot by mutableStateOf(waiting)
         var currentNode by mutableStateOf<String?>(null)
         var focusedLine = -1
-        var selectedLine: String? = null
+        var selectedLine by mutableStateOf<String?>(null)
         val requesters = mutableMapOf<Int, FocusRequester>()
         val episodeFocus = FocusRequester()
         compose.setContent {
@@ -60,7 +60,8 @@ class HerrinReadySourceUiTest {
                         onLineFocus = { focusedLine = it },
                         onDown = { scope.launch {
                             DetailRegionFocus.move(list, episodeFocus, true)
-                        } }
+                        } },
+                        selectedLine = selectedLine, selectedHit = hit.key
                     )
                     item {
                         TvButton("第1集", Modifier.testTag("episode-1")
@@ -78,12 +79,22 @@ class HerrinReadySourceUiTest {
         }
         compose.onNodeWithTag("source-node-wait").assertDoesNotExist()
         compose.onNodeWithTag("source-line-cms:a-backup").assertExists()
+        fun nodeDown(expectedLine: String) {
+            val node = compose.onNodeWithTag("source-node-menu")
+            node.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            node.performKeyInput { pressKey(Key.DirectionDown) }
+            compose.waitUntil(5000) { runCatching {
+                compose.onNodeWithTag("source-line-cms:a-$expectedLine").assertIsFocused()
+            }.isSuccess }
+        }
+        nodeDown("primary")
         compose.onNodeWithTag("source-line-cms:a-backup")
             .performSemanticsAction(SemanticsActions.RequestFocus) { it() }
         compose.onNodeWithTag("source-line-cms:a-backup").assertIsFocused()
         assertEquals(1, focusedLine)
         compose.onNodeWithTag("source-line-cms:a-backup").performClick()
         assertEquals("backup", selectedLine)
+        nodeDown("backup")
         compose.onNodeWithTag("source-line-cms:a-backup")
             .performKeyInput { pressKey(Key.DirectionDown) }
         compose.waitUntil(5000) { runCatching {
