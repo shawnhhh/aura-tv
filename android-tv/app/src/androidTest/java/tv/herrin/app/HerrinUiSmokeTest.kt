@@ -392,7 +392,7 @@ class HerrinUiSmokeTest {
         compose.onNodeWithTag("my-library-heading").assertIsDisplayed()
         compose.onNodeWithTag("my-library-empty").assertDoesNotExist()
         compose.onNodeWithTag("card-orbit").assertIsDisplayed()
-        compose.onNodeWithText("继续观看与收藏 · 1 部").assertIsDisplayed()
+        compose.onNodeWithTag("my-shelf-favorites").assertTextEquals("我的收藏").assertIsDisplayed()
         focus("card-orbit")
         key(KeyEvent.KEYCODE_DPAD_UP)
         compose.onNodeWithTag("my-manage-personal-sources").assertIsFocused()

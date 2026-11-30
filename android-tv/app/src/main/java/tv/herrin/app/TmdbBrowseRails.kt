@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -81,14 +82,15 @@ private fun TmdbBrowsePageRails(
                 var requestedForFocus by remember { mutableStateOf<String?>(null) }
                 Text(spec?.title ?: "最近播放", color = Color.White, fontSize = 18.sp,
                     modifier = Modifier.testTag("tmdb-heading-$key"))
-                if (films.isEmpty()) Text(when {
-                    key == "recent" -> "暂无最近播放"
-                    status?.loading == true -> "正在加载…"
-                    status?.error == true -> "加载失败，保留已有缓存"
-                    else -> "暂无可确认已发行或已播出的内容"
-                }, color = Color(0xFFB8BEC8), fontSize = 14.sp)
-                if ((status?.unknown ?: 0) > 0) Text(if (spec?.kind == TmdbRailKind.HOT) "部分推荐的发行信息仍待核验" else "发行或播出信息未知：" + status!!.unknown + " 部，暂未推荐",
-                    color = Color(0xFFB8BEC8), fontSize = 12.sp, modifier = Modifier.testTag("tmdb-unknown-$key"))
+                if (films.isEmpty()) {
+                    if (status?.loading == true) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Text(if (key == "recent") "暂无最近播放" else "暂无影片",
+                        color = Color(0xFFB8BEC8), fontSize = 14.sp)
+                }
+                LaunchedEffect(status?.unknown) {
+                    val unknown = status?.unknown ?: 0
+                    if (unknown > 0) HerrinPlaybackDiagnosticJournal.record("CATALOG", "RAIL_RELEASE_UNKNOWN", "COUNT=$unknown")
+                }
                 LazyRow(state = rail, modifier = Modifier.testTag("tmdb-rail-$key"),
                     contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     itemsIndexed(films, key = { _, f -> f.id }) { index, film ->

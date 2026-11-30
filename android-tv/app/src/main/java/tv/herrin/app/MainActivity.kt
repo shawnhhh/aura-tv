@@ -3614,7 +3614,7 @@ private fun Herrin(startup: StartupPresentation) {
                         tmdbState.tmdbTop250Films.map { tmdbState.tmdbResolved[it.id] ?: it }.distinctBy(Film::id)
                     else if (category == "我的") {
                         HerrinMyLibrary.combine(recentIndexFilms + myRecent,
-                            showCatalog.favorites(favorites) + myPersonal)
+                            showCatalog.favorites(favorites) + tmdbState.tmdbResolved.values.filter { it.id in favorites } + myPersonal)
                     }
                     else showCatalog.collapse((catalogFilms + myPersonal.filter { it.metadataSource == "TMDB" }).filter {
                         category == "首页" || it.category == category ||
@@ -3795,7 +3795,9 @@ private fun Herrin(startup: StartupPresentation) {
                                 showSearchAdvancedFilters = !showSearchAdvancedFilters
                             }
                         }
-                        Text(tmdbState.globalSearch.status, Modifier.testTag("tmdb-online-search-status"))
+                        if (tmdbState.globalSearch.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else if (query.trim().length >= 2 && filtered.isEmpty())
+                            Text("无结果", Modifier.testTag("tmdb-online-search-status"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TvButton("重试", reduced = reduceMotion, quiet = true) { tmdbState.globalSearch.retry++ }
                             if (tmdbState.globalSearch.page < tmdbState.globalSearch.totalPages && tmdbState.globalSearch.lastLoadedPage == tmdbState.globalSearch.page && !tmdbState.globalSearch.loading)
@@ -3877,17 +3879,10 @@ private fun Herrin(startup: StartupPresentation) {
                             Text(displayFilm.synopsis, Modifier.widthIn(max = 600.dp), maxLines = 2,
                                 fontSize = 12.sp, lineHeight = 18.sp, color = Color(0xFFCDD8E6))
                         }
-                        Text(tmdbState.tmdbTop250Status.ifBlank {
-                            if (railFilms.isNotEmpty()) "已读取 ${railFilms.size} 部高分电影"
-                            else "正在等待 TMDB 高分榜数据…"
-                        }, fontSize = 14.sp, lineHeight = 21.sp,
-                            color = Color(0xFFD2DEEA),
-                            modifier = Modifier.testTag("top250-network-status"))
                         if (railFilms.isEmpty()) {
                             Spacer(Modifier.height(16.dp))
-                            Text("高分榜还没有加载结果；其他 TMDB 分类正常不代表此接口请求已成功。",
-                                color = Color(0xFFC4CEDD), fontSize = 15.sp,
-                                modifier = Modifier.testTag("top250-empty-title"))
+                            Text("暂无排行榜", modifier = Modifier.testTag("top250-network-status"),
+                                color = Color(0xFFC4CEDD), fontSize = 15.sp)
                             Spacer(Modifier.height(12.dp))
                             TvButton("重新加载 Top250",
                                 modifier = Modifier.testTag("top250-retry")
@@ -3943,25 +3938,15 @@ private fun Herrin(startup: StartupPresentation) {
                         Spacer(Modifier.height(24.dp))
                     } else {
                         val compactHero = LocalConfiguration.current.screenHeightDp < 620
-                        Spacer(Modifier.height(if (compactHero) 72.dp else 98.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Box(Modifier.width(13.dp).height(1.dp)
-                                .background(Color(0xB8DCE5F0)))
-                            Text(if (tmdbState.tmdbBrowseIndex.isNotEmpty()) "TMDB 精选"
-                                else if (providerFilms == null) "演示片库" else "我的媒体",
-                                fontSize = 11.sp, letterSpacing = 1.2.sp,
-                                fontWeight = FontWeight.Medium, color = Color(0xC2DDE6F0))
-                        }
-                        Spacer(Modifier.height(11.dp))
+                        Spacer(Modifier.height(if (compactHero) 66.dp else 88.dp))
                         if (tmdbPrimary && catalogFilms.isEmpty()) {
-                            Text(tmdbState.tmdbDiscoveryStatus.ifBlank { tmdbProbeMessage }, color = Color(0xFFBFC3CA))
+                            Text("暂无影片", color = Color(0xFFBFC3CA))
                             TvButton("重试 TMDB 首页", Modifier.testTag("tmdb-home-retry").focusRequester(requester("tmdb-home-retry"))) { tmdbProbeEpoch++ }
                         }
                         Text(displayFilm.title, modifier = Modifier.widthIn(max = 560.dp)
                             .testTag("hero-title-${displayFilm.id}"),
-                            fontSize = if (compactHero) 44.sp else 48.sp, fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.4.sp, color = Color(0xFFF5F7FA), lineHeight = 51.sp,
+                            fontSize = if (compactHero) 46.sp else 51.sp, fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.4.sp, color = Color(0xFFF5F7FA), lineHeight = if (compactHero) 50.sp else 56.sp,
                             maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (displayFilm.subtitle.isNotBlank()) {
                             Spacer(Modifier.height(5.dp))
@@ -3969,16 +3954,16 @@ private fun Herrin(startup: StartupPresentation) {
                                 fontSize = 13.sp, letterSpacing = 1.3.sp, color = Color(0xCADFE5EE),
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
-                        Spacer(Modifier.height(9.dp))
-                        Text("${displayFilm.year}   ·   ${displayFilm.category}",
-                            fontSize = 12.sp, color = Color(0xD3E6EBF2))
+                        Spacer(Modifier.height(8.dp))
+                        Text(listOf(displayFilm.year, displayFilm.category).filter(String::isNotBlank).joinToString(" · "),
+                            fontSize = 13.sp, color = Color(0xD3E6EBF2))
                         if (displayFilm.ratingValue != null || displayFilm.genres.isNotEmpty())
                             Text(listOfNotNull(FilmMetadataEnrichment.ratingLabel(displayFilm),
                                 displayFilm.genres.take(3).joinToString(" · ").takeIf { it.isNotBlank() })
                                 .joinToString("   ·   "), fontSize = 13.sp,
                                 color = Color(0xFFE8CDA0), modifier = Modifier.testTag("hero-metadata"))
-                        Text(displayFilm.synopsis, Modifier.widthIn(max = 495.dp).padding(top = 10.dp, bottom = 13.dp),
-                            fontSize = 12.sp, lineHeight = 19.sp, maxLines = 2,
+                        Text(displayFilm.synopsis, Modifier.widthIn(max = 518.dp).padding(top = 11.dp, bottom = 16.dp),
+                            fontSize = 13.sp, lineHeight = 20.sp, maxLines = 2,
                             color = Color(0xCCDCE5EE), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         // H-003: TMDB hero is presentation-only. A metadata hero
                         // must not offer direct play before source resolution.
@@ -3990,11 +3975,12 @@ private fun Herrin(startup: StartupPresentation) {
                                 .then(if (firstPosterTarget != null)
                                     Modifier.focusProperties { down = firstPosterTarget } else Modifier)
                                 .focusRequester(requester("details"))) { details(displayFilm) }
-                        Spacer(Modifier.height(22.dp))
+                        Spacer(Modifier.height(25.dp))
                     }
                     if (!isSearch && category == "我的") {
-                        val shelves = remember(recentIndexFilms, myRecent, favorites, films, myPersonal, showCatalog) {
-                            val saved = showCatalog.favorites(favorites) + films.filter { it.id in favorites }
+                        val shelves = remember(recentIndexFilms, myRecent, favorites, films, myPersonal, showCatalog, resolvedSnapshot) {
+                            val saved = showCatalog.favorites(favorites) + films.filter { it.id in favorites } +
+                                resolvedSnapshot.values.filter { it.id in favorites }
                             HerrinMyLibrary.shelves(recentIndexFilms + myRecent, saved, myPersonal, favorites)
                         }
                         PersonalLibraryShelves(shelves, reduceMotion, focusId, ::requester,
@@ -4015,6 +4001,7 @@ private fun Herrin(startup: StartupPresentation) {
                                             episode = selected.episode
                                             line = selected.line
                                             screen = "player"
+                                            HerrinPlaybackDiagnosticJournal.record("LOOKUP", "PERSONAL_PLAY_INTENT")
                                         }
                                     }
                                 } else if (resumePersonal) playIntent(item) else openMovie(item)
@@ -5323,7 +5310,7 @@ private fun Herrin(startup: StartupPresentation) {
                         item { Text(configStatus, fontSize = 13.sp, color = Color(0xFFBDC8D6)) }
                         item { Text("仅保存你有权访问的 HTTPS 目录。可切换、修改、二次确认删除、复制 JSON 备份或从 JSON 合并导入，最多 10 个。更换 URL 会变更收藏和续播作用域；删除目录不会删除其历史记录。不会抓取第三方影视站。", lineHeight = 22.sp) }
 
-                        item { Text("HERRIN M4.25 Alpha · 原生 Android TV\n影视播放源只提供播放线路，TMDB 独立补充海报、简介、评分、演职员头像、上映日期、片长与影片分类。\n影视首页右上角「筛选」可按 TMDB 评分、演员、导演、地区及年份组合筛选。\n当前影视点内，同一作品被拆成多个季条目时可整合为统一海报、季标签和16:9单集卡；原始来源和播放线路均保留。\n跨不同影视点的内容尚未统一扫描整合；缺乏可靠季集标签时可进入原始条目。\n详情页媒体规格严格区分影视源标称与播放器已识别格式，未知内容播放后再识别。\n在高级设置配置个人 TMDB API Token 后启用刮削；不采集未经授权的豆瓣评分。\n直播上下键换台，选频道即播；TVBox 网页解析/受保护线路尚未保证兼容。\n方向键移动 · 确定选择 · 返回上一级", lineHeight = 28.sp) }
+
                         }
                     
                     }
@@ -5503,9 +5490,6 @@ private fun Herrin(startup: StartupPresentation) {
                             }
                         }
                         if (showGroup != null && screen == "detail") item {
-                            Text("多季整合 · 当前目录 ${showGroup.members.size} 个原始条目 · 播放仍使用原影视点",
-                                modifier = Modifier.testTag("group-detail-members"),
-                                color = Color(0xFFBFD6EF), fontSize = 15.sp)
                             if (groupDetailStatus.isNotBlank()) Text(groupDetailStatus,
                                 modifier = Modifier.testTag("group-detail-status"),
                                 color = Color(0xFFE1C58C), fontSize = 14.sp)
