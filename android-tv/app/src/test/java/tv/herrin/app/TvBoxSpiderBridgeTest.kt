@@ -165,8 +165,10 @@ class TvBoxSpiderBridgeTest {
         assertEquals("https://video.example/stream", resolve("200p"))
         val result = org.json.JSONObject("""{"url":["200p","https://video.example/preview",
             "2160p","https://third.example/4k","1080p","https://video.example/full"]}""")
-        assertEquals("https://video.example/full",
-            SpiderVodCodec.parsedUrl(result.get("url"), "", allowHttp = false, hasHeaders = true))
+        assertEquals(listOf("https://video.example/full", "https://video.example/preview"),
+            SpiderVodCodec.parsedUrls(result.get("url"), "", allowHttp = false, hasHeaders = true))
+        assertEquals("https://video.example/preview",
+            tv.herrin.app.fongmi.parse.Result.fromObject(result).url.v())
     }
 
     @Test fun `source summaries remove literal HTML entities`() {

@@ -231,7 +231,12 @@ private fun AuthorizedPlaybackSession(
                             (0 until group.length).any { group.isTrackSelected(it) } })
                     uiEpoch++
                 }
-                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { uiEpoch++ }
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0)
+                        HerrinPlaybackDiagnosticJournal.record("MEDIA", "DECODED_VIDEO_SIZE",
+                            "WIDTH=${videoSize.width} HEIGHT=${videoSize.height}")
+                    uiEpoch++
+                }
                 override fun onRenderedFirstFrame() {
                     if (!playback.whole || kernelSelectedEpisode == media.kernelPlayback?.episode) {
                         frameSinceSelection = true

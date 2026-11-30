@@ -13,8 +13,10 @@ class SpiderAuthorizationProtocolTest {
         }
         assertEquals("请使用夸克 APP 扫码。", prompt("https://su.quark.cn/login?token=fixture", "请扫码（DNS/DoH）"))
         assertEquals("请使用百度网盘 APP 扫码。", prompt("https://pan.baidu.com/login", "请扫码"))
+        assertEquals("请使用UC浏览器 APP 扫码。", prompt("https://drive.uc.cn/login", "请扫码（网络设置（DoH））"))
         assertEquals("请使用阿里云盘 APP 扫码。", prompt("https://www.alipan.com/login", "请扫码"))
         assertEquals("请打开来源应用扫码。", prompt("https://su.quark.cn.example.org/scan", "请打开来源应用扫码（使用 DoH）"))
+        assertEquals("请打开来源应用扫码。", prompt("https://provider.example/scan", "请打开来源应用扫码（网络说明（DNS））"))
     }
 
     @Test fun originalSelectAndSourceValuesAreRetainedWithoutInventingAnAuthorizationResult() {

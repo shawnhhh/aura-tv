@@ -11,7 +11,8 @@ import java.util.function.Function
  */
 internal object SpiderAuthorizationProtocol {
     const val MAX_CHARS = 350_000
-    const val TIMEOUT_MS = 120_000L
+    const val TIMEOUT_MS = 300_000L
+    const val FOREGROUND_LIMIT_MS = 540_000L
     class Button(val id: String, val label: String, val close: Boolean, val enabled: Boolean,
                  val validate: Set<String>? = null) {
         val skipValidation: Boolean get() = validate?.isEmpty() == true

@@ -44,20 +44,26 @@ class SpiderRuntimeActivity : FragmentActivity() {
 
 /** Operation-scoped capability, never an Application cast or cross-process Activity object. */
 internal object SpiderRuntimeActivityHost {
-    private class Owner(val operation: Int, val request: (String) -> Unit, val cancel: () -> Unit) {
+    private class Owner(val operation: Int, val request: (String) -> Unit, val cancel: () -> Unit,
+                        val authorizationActive: (Boolean) -> Unit) {
         val started = android.os.SystemClock.elapsedRealtime()
         val ticket = UUID.randomUUID().toString()
         val result = CompletableFuture<Activity>()
         var requested = false
         var activity = WeakReference<Activity>(null)
-        val dialogs = java.util.concurrent.CopyOnWriteArrayList<CompletableFuture<String>>()
+        val dialogs = java.util.concurrent.CopyOnWriteArrayList<Authorization>()
+    }
+    private class Authorization(val result: CompletableFuture<String>) {
+        var window: tv.herrin.app.spiderdialog.SpiderDialog.Presentation? = null
+        lateinit var timeout: Runnable
     }
     private val lock = Any()
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var owner: Owner? = null
 
-    fun begin(operation: Int, request: (String) -> Unit, cancel: () -> Unit) {
-        val previous = synchronized(lock) { owner.also { owner = Owner(operation, request, cancel) } }
+    fun begin(operation: Int, request: (String) -> Unit, cancel: () -> Unit,
+              authorizationActive: (Boolean) -> Unit = {}) {
+        val previous = synchronized(lock) { owner.also { owner = Owner(operation, request, cancel, authorizationActive) } }
         previous?.let(::finish)
     }
     fun end(operation: Int? = null) {
@@ -67,7 +73,7 @@ internal object SpiderRuntimeActivityHost {
         previous?.let(::finish)
     }
     private fun finish(value: Owner) {
-        value.dialogs.forEach { it.cancel(true) }
+        value.dialogs.forEach { it.result.cancel(true) }
         value.result.completeExceptionally(IllegalStateException("Spider activity operation ended"))
         main.post { value.activity.get()?.takeUnless { it.isFinishing || it.isDestroyed }?.finish() }
     }
@@ -77,23 +83,34 @@ internal object SpiderRuntimeActivityHost {
     fun dialog(options: String, callback: java.util.function.Function<String, CompletableFuture<String>>?): CompletableFuture<String> {
         val current = synchronized(lock) { owner }
         val result = CompletableFuture<String>()
+        val entry = Authorization(result)
         if (current == null) {
             result.completeExceptionally(IllegalStateException("No active Spider operation"))
             return result
         }
         synchronized(lock) {
-            if (owner !== current || current.dialogs.isNotEmpty()) {
+            if (owner !== current || current.dialogs.size >= 3) {
                 result.completeExceptionally(IllegalStateException("Spider authorization window is unavailable"))
                 return result
             }
-            current.dialogs.add(result)
+            current.dialogs.add(entry)
+            current.authorizationActive(true)
         }
         val timeout = Runnable { abort(current, "AUTH_DIALOG_TIMEOUT") }
-        main.postDelayed(timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
+        entry.timeout = timeout
         result.whenComplete { _, _ ->
             main.removeCallbacks(timeout)
-            current.dialogs.remove(result)
-            if (result.isCancelled) abort(current, "AUTH_DIALOG_CANCELLED")
+            synchronized(lock) {
+                current.dialogs.remove(entry)
+                if (owner === current) current.authorizationActive(current.dialogs.isNotEmpty())
+            }
+            if (result.isCancelled) abort(current, "AUTH_DIALOG_CANCELLED") else main.post {
+                current.dialogs.lastOrNull()?.takeIf { it.window != null }?.let { remaining ->
+                    remaining.window?.setCovered(false)
+                    main.removeCallbacks(remaining.timeout)
+                    main.postDelayed(remaining.timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
+                }
+            }
         }
         CompletableFuture.runAsync {
             if (result.isDone) return@runAsync
@@ -107,14 +124,22 @@ internal object SpiderRuntimeActivityHost {
                     return@post
                 }
                 val guarded = callback?.let { action -> java.util.function.Function<String, CompletableFuture<String>> { event ->
-                    if (synchronized(lock) { owner !== current } || result.isDone)
-                        CompletableFuture<String>().apply { cancel(true) }
-                    else action.apply(event)
+                    CompletableFuture.supplyAsync {
+                        check(synchronized(lock) { owner === current } && !result.isDone)
+                        action.apply(event)
+                    }.thenCompose { it }
                 } }
-                val original = tv.herrin.app.spiderdialog.SpiderDialog.show(window as FragmentActivity, options, guarded) {
+                current.dialogs.filter { it !== entry && it.window != null }.forEach {
+                    main.removeCallbacks(it.timeout)
+                    it.window?.setCovered(true)
+                }
+                val presentation = tv.herrin.app.spiderdialog.SpiderDialog.present(window as FragmentActivity, options, guarded) {
+                    main.postDelayed(timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
                     val elapsed = android.os.SystemClock.elapsedRealtime() - current.started
                     android.util.Log.i("HerrinSpiderAuth", "event=AUTH_WINDOW_SHOWN operation_to_window_ms=$elapsed")
                 }
+                entry.window = presentation
+                val original = presentation.completion
                 result.whenComplete { _, _ -> if (!original.isDone) original.cancel(true) }
                 original.whenComplete { value, failure ->
                     when {

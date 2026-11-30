@@ -84,6 +84,10 @@ public final class SpiderDialog implements LifecycleEventObserver {
     private RequestManager images;
     private String qrValue;
     private String providerMessage = "";
+    private final android.os.Handler expiryHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable expireQr = this::expireQr;
+    private boolean covered;
+    private boolean attemptedRefresh;
 
     public static CompletableFuture<String> show(String options) {
         return show(options, null);
@@ -100,13 +104,38 @@ public final class SpiderDialog implements LifecycleEventObserver {
 
     public static CompletableFuture<String> show(FragmentActivity owner, String options,
             Function<String, CompletableFuture<String>> callback, Runnable onShown) {
+        return present(owner, options, callback, onShown).getCompletion();
+    }
+
+    public static final class Presentation {
+        private final SpiderDialog request;
+        private final CompletableFuture<String> completion;
+        private Presentation(SpiderDialog request, CompletableFuture<String> completion) {
+            this.request = request;
+            this.completion = completion;
+        }
+        public CompletableFuture<String> getCompletion() { return completion; }
+        public void setCovered(boolean covered) {
+            App.post(() -> {
+                request.covered = covered;
+                if (request.result.isDone() || request.dialog == null) return;
+                if (covered) {
+                    request.closePicker();
+                    request.dialog.hide();
+                } else if (!request.dialog.isShowing()) request.dialog.show();
+            });
+        }
+    }
+
+    public static Presentation present(FragmentActivity owner, String options,
+            Function<String, CompletableFuture<String>> callback, Runnable onShown) {
         SpiderDialog request = new SpiderDialog(callback, onShown);
         CompletableFuture<String> completion = request.result.whenCompleteAsync((value, error) -> request.close(), App::post);
         completion.whenComplete((value, error) -> {
             if (completion.isCancelled()) request.cancel();
         });
         App.post(() -> request.showDialog(owner, options));
-        return completion;
+        return new Presentation(request, completion);
     }
 
     private SpiderDialog(Function<String, CompletableFuture<String>> callback, Runnable onShown) {
@@ -127,10 +156,14 @@ public final class SpiderDialog implements LifecycleEventObserver {
             bindContent(builder, json);
             bindButtons(builder, json.has("buttons") ? json.getJSONArray("buttons") : null);
             dialog = builder.create();
-            dialog.setCancelable(flag(json, "cancelable", true));
+            dialog.setCancelable(true);
+            dialog.setCanceledOnTouchOutside(flag(json, "cancelable", true));
             dialog.setOnDismissListener(this::onDismiss);
             activity.getLifecycle().addObserver(this);
-            if (!result.isDone()) showDialog();
+            if (!result.isDone()) {
+                showDialog();
+                scheduleExpiry(json.optLong("expiresAt", 0L));
+            }
         } catch (JSONException | RuntimeException error) {
             result.completeExceptionally(error);
         }
@@ -142,6 +175,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
         App.post(onShown);
         for (Map.Entry<Integer, ButtonOptions> button : buttons.entrySet()) dialog.getButton(button.getKey()).setOnClickListener(view -> onButton(button.getKey(), button.getValue()));
         setEnabled(true);
+        if (covered) dialog.hide();
         dialog.getWindow().getDecorView().post(this::focusInput);
     }
 
@@ -149,10 +183,10 @@ public final class SpiderDialog implements LifecycleEventObserver {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(ResUtil.dp2px(24), ResUtil.dp2px(8), ResUtil.dp2px(24), ResUtil.dp2px(8));
-        bindMessage(content, flag(options, "copyable", false));
-        setMessage(options.optString("message"));
         qrcode = addImage(content);
         image = addImage(content);
+        bindMessage(content, flag(options, "copyable", false));
+        setMessage(options.optString("message", options.optString("instruction")));
         image.setContentDescription(activity.getString(R.string.dialog_image));
         if (options.has("qrcode")) setQRCode(options.get("qrcode"));
         if (options.has("image")) setImage(options.get("image"));
@@ -228,11 +262,35 @@ public final class SpiderDialog implements LifecycleEventObserver {
         if (value.length() > 4096) throw new IllegalArgumentException("Dialog QR payload too large");
         Bitmap bitmap = QRCode.getBitmap(value, 220, 4);
         if (bitmap == null) throw new IllegalArgumentException("Dialog qrcode cannot be encoded");
+        if (!value.equals(qrValue)) attemptedRefresh = false;
         qrValue = value;
         setMessage(providerMessage);
         qrcode.setImageBitmap(bitmap);
         qrcode.setContentDescription("授权二维码");
         qrcode.setVisibility(View.VISIBLE);
+    }
+
+    private void scheduleExpiry(long expiresAt) {
+        expiryHandler.removeCallbacks(expireQr);
+        // Only a source-supplied absolute expiry. The host timeout is not token validity.
+        if (qrValue != null && expiresAt >= 1_000_000_000_000L)
+            expiryHandler.postDelayed(expireQr, Math.max(0L, expiresAt - System.currentTimeMillis()));
+    }
+
+    private void expireQr() {
+        if (result.isDone() || qrcode == null) return;
+        qrcode.setVisibility(View.GONE);
+        message.setText("二维码已过期，请刷新或返回重试。");
+        message.setVisibility(View.VISIBLE);
+        if (attemptedRefresh || callback == null || action != null) return;
+        for (Map.Entry<Integer, ButtonOptions> control : buttons.entrySet()) {
+            ButtonOptions button = control.getValue();
+            if (button.enabled && !button.close && (button.id.equalsIgnoreCase("refresh") || button.label.equals("刷新"))) {
+                attemptedRefresh = true;
+                onButton(control.getKey(), button);
+                return;
+            }
+        }
     }
 
     private void setImage(Object source) {
@@ -593,6 +651,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
 
     private void applyUpdate(int which, ButtonOptions button, JSONObject patch) throws JSONException {
         if (patch.has("qrcode")) setQRCode(patch.get("qrcode"));
+        if (patch.has("qrcode") || patch.has("expiresAt")) scheduleExpiry(patch.optLong("expiresAt", 0L));
         if (patch.has("message")) setMessage(patch.getString("message"));
         if (patch.has("image")) setImage(patch.get("image"));
         applyValues(patch.has("values") ? patch.getJSONObject("values") : null);
@@ -656,7 +715,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
             Input input = inputs.get(name);
             if (input == null) throw new IllegalArgumentException("Unknown dialog input: " + name);
             String error = errors.isNull(name) ? null : errors.getString(name);
-            input.layout.setError(error);
+            input.layout.setError(error == null || error.isEmpty() ? null : "请检查输入内容");
             if (error != null && !error.isEmpty()) {
                 invalid = true;
                 if (input.enabled && first == null) first = input;
@@ -681,6 +740,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
     }
 
     private void close() {
+        expiryHandler.removeCallbacks(expireQr);
         if (action != null) action.cancel(true);
         closePicker();
         if (images != null) images.clear(image);

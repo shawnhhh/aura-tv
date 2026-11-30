@@ -186,12 +186,15 @@ internal object SpiderVodCodec {
         return if ((best.height ?: 0) > (preferred.height ?: 0)) best else preferred
     }
 
-    fun parsedUrl(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): String {
+    fun parsedUrls(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): List<String> {
         val options = playerUrls(container).mapNotNull { choice ->
             TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
-        }
-        val preferred = options.firstOrNull() ?: return fallback
-        return bestQuality(options, preferred, hasHeaders).uri
+        }.distinctBy(PlayerUrl::uri).take(8)
+        val preferred = options.firstOrNull() ?: return listOfNotNull(TvBoxUrl.normalize(fallback, allowHttp))
+        val best = bestQuality(options, preferred, hasHeaders)
+        SpiderPlaybackEvidence.quality(options.size, best.height)
+        return listOf(best.uri) + options.filter { it != best && (!hasHeaders || sameMediaOrigin(best.uri, it.uri)) }
+            .map(PlayerUrl::uri)
     }
     private val explicitHeight = Regex("""(?i)(?<!\d)(\d{3,4})p(?!\d)""")
     private fun quality(label: String): Int? =

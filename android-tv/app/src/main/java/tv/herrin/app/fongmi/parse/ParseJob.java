@@ -55,7 +55,9 @@ public class ParseJob implements ParseCallback {
         AutoCloseable startWeb(String key, String from, Map<String, String> headers,
             String url, String click, ParseCallback callback, boolean detect);
         default String convertUrl(String url) { return url; }
-        default String selectParsedUrl(String result, String fallback, Map<String, String> headers) { return fallback; }
+        default List<String> selectParsedUrls(String result, String fallback, Map<String, String> headers) {
+            return fallback.isEmpty() ? List.of() : List.of(fallback);
+        }
         default void onFailure(Throwable cause) {}
     }
 
@@ -175,10 +177,10 @@ public class ParseJob implements ParseCallback {
         JsonObject object = Json.parse(response.body().string()).getAsJsonObject();
         Map<String, String> resolvedHeaders = getHeader(object, headers);
         JsonObject data = object.has("data") && object.get("data").isJsonObject() ? object.getAsJsonObject("data") : null;
-        String url = host.selectParsedUrl(object.toString(), Json.safeString(object, "url"), resolvedHeaders);
-        if (url.isEmpty() && data != null)
-            url = host.selectParsedUrl(data.toString(), Json.safeString(data, "url"), resolvedHeaders);
-        checkResult(resolvedHeaders, url, item.getName(), fatal);
+        List<String> urls = host.selectParsedUrls(object.toString(), Json.safeString(object, "url"), resolvedHeaders);
+        if (urls.isEmpty() && data != null)
+            urls = host.selectParsedUrls(data.toString(), Json.safeString(data, "url"), resolvedHeaders);
+        checkResult(resolvedHeaders, urls, item.getName(), fatal);
     }
 
     private void jsonExtend(String webUrl) throws Throwable {
@@ -225,8 +227,8 @@ public class ParseJob implements ParseCallback {
         }
     }
 
-    private void checkResult(Map<String, String> headers, String url, String from, boolean fatal) {
-        if (!url.isEmpty()) onParseSuccess(headers, url, from);
+    private void checkResult(Map<String, String> headers, List<String> urls, String from, boolean fatal) {
+        if (!urls.isEmpty()) onParseSuccess(headers, urls.get(0), from, urls.subList(1, urls.size()));
         else if (fatal) onParseError();
     }
 
@@ -234,10 +236,10 @@ public class ParseJob implements ParseCallback {
         Result result = Result.fromObject(raw);
         result.setHeader(new HashMap<>(parseHeaders));
         String url = result.getUrl().v();
-        if (!result.needParse()) url = host.selectParsedUrl(raw, url, result.getHeader());
-        if (url.isEmpty()) onParseError();
-        else if (result.needParse()) startWeb(result.getHeader(), host.convertUrl(url));
-        else onParseSuccess(result.getHeader(), url, result.getJxFrom());
+        if (!result.needParse()) {
+            checkResult(result.getHeader(), host.selectParsedUrls(raw, url, result.getHeader()), result.getJxFrom(), true);
+        } else if (url.isEmpty()) onParseError();
+        else startWeb(result.getHeader(), host.convertUrl(url));
     }
 
     private void startWeb(String key, Parse item, String webUrl, ParseCallback callback) {
@@ -299,7 +301,12 @@ public class ParseJob implements ParseCallback {
 
     @Override
     public void onParseSuccess(Map<String, String> headers, String url, String from) {
-        complete(callback -> callback.onParseSuccess(headers, url, from));
+        onParseSuccess(headers, url, from, List.of());
+    }
+
+    @Override
+    public void onParseSuccess(Map<String, String> headers, String url, String from, List<String> alternates) {
+        complete(callback -> callback.onParseSuccess(headers, url, from, alternates));
     }
 
     @Override

@@ -320,6 +320,7 @@ class TvBoxSpiderService : Service() {
         val id = message.arg1
         val operation = message.what
         val payload = message.data.getString("payload").orEmpty()
+        val foregroundAuthorization = operation == SpiderIpc.PLAY && message.data.getBoolean("foregroundAuthorization")
         if (reply != null) {
             val operationBudget = message.data.getLong("operationBudgetMs", 150_000L).coerceIn(200,150_000)
             val task = scope.launch(PlaybackDiagnosticSession.context(message.data.getString("diagnosticSession").orEmpty()), start = CoroutineStart.LAZY) {
@@ -327,6 +328,24 @@ class TvBoxSpiderService : Service() {
                     if (retiring) return@withLock SpiderIpc.error("Spider 会话正在回收")
                     activeOperation = id
                     authCaller = reply to id
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    val expiryLock = Any()
+                    var finished = false
+                    var terminate: java.util.concurrent.ScheduledFuture<*>? = null
+                    fun armWatchdog(authorizing: Boolean) = synchronized(expiryLock) {
+                        if (finished) return@synchronized
+                        terminate?.cancel(false)
+                        val ordinary = if (operationBudget == 150_000L) 160_000L else operationBudget + 300
+                        val remaining = SpiderAuthorizationProtocol.FOREGROUND_LIMIT_MS -
+                            (android.os.SystemClock.elapsedRealtime() - started)
+                        val delay = if (!foregroundAuthorization) ordinary else
+                            minOf(remaining, if (authorizing) SpiderAuthorizationProtocol.TIMEOUT_MS + 15_000 else ordinary)
+                        terminate = watchdog.schedule({
+                            SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                        }, delay.coerceAtLeast(1), TimeUnit.MILLISECONDS)
+                    }
+                    armWatchdog(false)
                     SpiderRuntimeActivityHost.begin(id, { ticket ->
                         reply.send(Message.obtain(null, SpiderIpc.ACTIVITY_REQUEST).apply {
                             arg1 = id; replyTo = incoming
@@ -346,15 +365,7 @@ class TvBoxSpiderService : Service() {
                             watchdog.schedule({ android.os.Process.killProcess(android.os.Process.myPid()) },
                                 250, TimeUnit.MILLISECONDS)
                         }
-                    })
-                    // Cancellation cannot stop a JNI call that ignores interruption.
-                    // This watchdog belongs solely to the manifest's :spider process.
-                    val terminate = watchdog.schedule({
-                        // If this fires, it is a HOST watchdog timeout, not proof
-                        // of a native SIGSEGV. Persist only this fixed stage string.
-                        SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
-                        android.os.Process.killProcess(android.os.Process.myPid())
-                    }, if (operationBudget == 150_000L) 160_000L else operationBudget + 300, TimeUnit.MILLISECONDS)
+                    }, { waiting -> if (foregroundAuthorization) armWatchdog(waiting) })
                     try {
                         require(payload.length <= SpiderIpc.MAX_REQUEST_CHARS) { "Spider 请求超过进程通信限制" }
                         val request = JSONObject(payload)
@@ -463,7 +474,10 @@ class TvBoxSpiderService : Service() {
                         activeOperation = -1
                         authorization.cancel()
                         authCaller = null
-                        terminate.cancel(false)
+                        synchronized(expiryLock) {
+                            finished = true
+                            terminate?.cancel(false)
+                        }
                     }
                 }
                 val bounded = if (retiring) SpiderIpc.error("授权已取消，请重试。")
@@ -852,15 +866,26 @@ internal class TvBoxSpiderBridge(context: Context) {
             val deferred = CompletableDeferred<String>()
             val budget = kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget]?.milliseconds
                 ?.coerceIn(200,150_000) ?: 150_000L
+            val foregroundAuthorization = operation == SpiderIpc.PLAY && payload.optBoolean("foregroundPlayback")
             pending[id] = deferred
             if(kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget]!=null)searchRequests.add(id)
             try {
                 server.send(Message.obtain(null, operation).apply {
                     arg1 = id
                     replyTo = responses
-                    data = Bundle().apply { putString("payload", encoded); putLong("operationBudgetMs",budget); putString("diagnosticSession", PlaybackDiagnosticSession.id()) }
+                    data = Bundle().apply {
+                        putString("payload", encoded)
+                        putLong("operationBudgetMs", budget)
+                        putBoolean("foregroundAuthorization", foregroundAuthorization)
+                        putString("diagnosticSession", PlaybackDiagnosticSession.id())
+                    }
                 })
-                withTimeout(if (budget == 150_000L) 165_000L else budget + 800) { deferred.await() }
+                val responseMs = when {
+                    foregroundAuthorization -> SpiderAuthorizationProtocol.FOREGROUND_LIMIT_MS + 5_000
+                    budget == 150_000L -> 165_000L
+                    else -> budget + 800
+                }
+                withTimeout(responseMs) { deferred.await() }
             } catch (timeout: TimeoutCancellationException) {
                 retire(server,id)
                 retiredUntil = android.os.SystemClock.uptimeMillis() + 450
