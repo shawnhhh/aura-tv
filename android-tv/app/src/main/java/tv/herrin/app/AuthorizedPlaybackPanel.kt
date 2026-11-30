@@ -233,7 +233,7 @@ private fun AuthorizedPlaybackSession(
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0)
-                        HerrinPlaybackDiagnosticJournal.record("MEDIA", "DECODED_VIDEO_SIZE",
+                        HerrinPlaybackDiagnosticJournal.record("MEDIA3", "DECODED_VIDEO_SIZE",
                             "WIDTH=${videoSize.width} HEIGHT=${videoSize.height}")
                     uiEpoch++
                 }
@@ -314,6 +314,7 @@ private fun AuthorizedPlaybackSession(
                         pendingRecovery = recoveryScope.launch {
                             delay(plan.delayMs)
                             if (!recoverySession.isCurrent(plan) || isReleased) return@launch
+                            pendingRecovery = null
                             when (plan.action) {
                                 FongMiPlaybackRecovery.Action.REFRESH_SOURCE -> {
                                     latestProgressCallback(resumePosition,

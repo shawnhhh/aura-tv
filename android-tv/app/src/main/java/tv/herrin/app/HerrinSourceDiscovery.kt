@@ -225,6 +225,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         expand: (suspend (suspend (List<Node>) -> Unit) -> Int)? = null,
         work: String? = null, publish: suspend (Snapshot) -> Unit) {
         val ticket = version.incrementAndGet()
+        val startedAt = System.nanoTime()
         runs.withLock {
         if (version.get() != ticket) return@withLock
         val unique = nodes.distinctBy { it.id }
@@ -243,12 +244,15 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             detailed = snapshot.detailed.intersect(snapshot.hits.filter { it.node.id in known }.map { it.key }.toSet()))
         snapshot = snapshot.copy(expanding = expand != null, warehouseFailures = 0)
         }
-        val startedAt = System.nanoTime()
         var firstReady = false
         suspend fun deliver() {
             if (!firstReady && snapshot.selectableNodeIds.isNotEmpty()) {
                 firstReady = true
                 HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_FIRST_PLAYABLE_LAYOUT",
+                    "MS=${(System.nanoTime() - startedAt) / 1_000_000}")
+                val cachedLayout = snapshot.hits.any { it.restored && it.node.id in snapshot.selectableNodeIds }
+                HerrinPlaybackDiagnosticJournal.record("LOOKUP",
+                    if (cachedLayout) "DISCOVERY_CACHE_LAYOUT_READY" else "DISCOVERY_LIVE_LAYOUT_READY",
                     "MS=${(System.nanoTime() - startedAt) / 1_000_000}")
             }
             publish(snapshot)
@@ -345,9 +349,14 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         }
                         val replaced = outcome == Outcome.FOUND || outcome == Outcome.EMPTY
                         val previousKeys = if (replaced) previous.map { it.key }.toSet() else emptySet()
+                        val refreshedHits = if (!replaced) snapshot.hits else {
+                            val position = snapshot.hits.indexOfFirst { it.node.id == node.id }
+                            val retained = snapshot.hits.filterNot { it.node.id == node.id }
+                            val index = if (position < 0) retained.size else position
+                            (retained.take(index) + hits + retained.drop(index)).distinctBy { it.key }
+                        }
                         snapshot = snapshot.copy(outcomes = snapshot.outcomes + (node.id to outcome),
-                            hits = if (!replaced) snapshot.hits else
-                                (snapshot.hits.filterNot { it.node.id == node.id } + hits).distinctBy { it.key },
+                            hits = refreshedHits,
                             detailed = snapshot.detailed - previousKeys, failedDetails = snapshot.failedDetails - previousKeys,
                             routes = (snapshot.routes + hits.flatMap(::routesFor)).distinct())
                         // The initial plan already exposes pending work. Do not

@@ -3154,6 +3154,7 @@ private fun Herrin(startup: StartupPresentation) {
         val hit = tmdbState.discoveredSources[film.id]?.hits?.firstOrNull { it.key == hitKey }
             ?: return false
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
+        DetailPlaybackMetrics.timeline.requested()
         episode = number
         line = lineId
         focusId = returnFocus

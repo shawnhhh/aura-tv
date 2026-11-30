@@ -16,7 +16,14 @@ internal class DetailPlaybackTimeline(private val clock: () -> Long, private val
     @Synchronized fun details() = once("HIT_TO_DETAILS", hit)
     @Synchronized fun linesDrawn() = once("HIT_TO_LINE_CPU_DRAW", hit)
     @Synchronized fun episodesDrawn() = once("HIT_TO_EPISODE_CPU_DRAW", hit)
-    @Synchronized fun click() { generation++; click = clock(); recorded.remove("CLICK_TO_MEDIA_READY"); recorded.remove("CLICK_TO_FIRST_FRAME") }
+    @Synchronized fun click() {
+        generation++
+        click = clock()
+        recorded.remove("CLICK_TO_REQUEST")
+        recorded.remove("CLICK_TO_MEDIA_READY")
+        recorded.remove("CLICK_TO_FIRST_FRAME")
+    }
+    @Synchronized fun requested() = once("CLICK_TO_REQUEST", click)
     @Synchronized fun mediaReady(token: Long = generation) { if (token == generation) once("CLICK_TO_MEDIA_READY", click) }
     @Synchronized fun firstFrame(token: Long = generation) { if (token == generation) once("CLICK_TO_FIRST_FRAME", click) }
 }

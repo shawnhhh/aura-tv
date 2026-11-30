@@ -89,7 +89,7 @@ private fun TmdbBrowsePageRails(
                 }
                 LaunchedEffect(status?.unknown) {
                     val unknown = status?.unknown ?: 0
-                    if (unknown > 0) HerrinPlaybackDiagnosticJournal.record("CATALOG", "RAIL_RELEASE_UNKNOWN", "COUNT=$unknown")
+                    if (unknown > 0) HerrinPlaybackDiagnosticJournal.record("CONFIG", "RAIL_RELEASE_UNKNOWN", "COUNT=$unknown")
                 }
                 LazyRow(state = rail, modifier = Modifier.testTag("tmdb-rail-$key"),
                     contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
