@@ -2577,8 +2577,7 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     // One finite budget for the explicit selection; URL refreshes do not reset it.
-    val playbackRecovery = remember(catalogScope, film.id, episode, line, screen,
-        tmdbState.tmdbFallbackIndex.selected(film.id) ?: activeCmsSite?.key ?: spiderBridge.approvedActiveSiteKey()) {
+    val playbackRecovery = remember(catalogScope, film.id, screen == "player" || screen == "play-intent") {
         FongMiPlaybackRecovery.Session()
     }
     // Freshness is checked at an explicit playback/episode/retry entry, never used to stop an ongoing movie.
@@ -2735,7 +2734,7 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     LaunchedEffect(screen, film.id) {
-        if (screen != "player" || tmdbState.automaticSearch?.film?.let { it != film.id } == true) {
+        if (screen !in setOf("player", "play-intent") || tmdbState.automaticSearch?.film?.let { it != film.id } == true) {
             tmdbState.automaticSearch = null
             tmdbState.automaticResume = null
             tmdbState.automaticPlayback.clear()
@@ -4456,12 +4455,14 @@ private fun Herrin(startup: StartupPresentation) {
                         HerrinAutomaticPlayback.Key(catalogScope, film.id, coordinate), selectedSource,
                         film, episode, line, tryOtherTmdbSource != null, failure)) {
                         is HerrinAutomaticPlayback.Next.Line -> {
+                            if (!playbackRecovery.replaceMedia()) return@recover false
                             tmdbState.automaticResume = HerrinAutomaticPlayback.Resume(film.id, episode, next.id, position)
                             line = next.id
                             HerrinPlaybackDiagnosticJournal.record("RECOVERY", "NEXT_AUTHORIZED_LINE")
                             true
                         }
                         HerrinAutomaticPlayback.Next.Source -> {
+                            if (!playbackRecovery.replaceMedia()) return@recover false
                             val known = tmdbState.discoveredSources[film.id]
                             if (known?.hits?.isNotEmpty() == true) {
                                 tmdbState.loadedDiscoveryHits[film.id]?.let { tmdbState.rejectedDiscoveryHits += it }
@@ -4571,6 +4572,7 @@ private fun Herrin(startup: StartupPresentation) {
                     fun changeEpisode(delta: Int) {
                         if (screen != "player" || episode != historyEpisode || line != historyLine) return
                         val next = SeasonPlayback.adjacent(film, historyEpisode, historyLine, delta) ?: return
+                        playbackRecovery.userRetry()
                         tmdbState.automaticPlayback.clear()
                         tmdbState.automaticResume = null
                         episode = next.episode
@@ -4616,6 +4618,7 @@ private fun Herrin(startup: StartupPresentation) {
                     if (playbackPicker != null) PlaybackSelectionDialog(
                         film, episode, line, playbackPicker == "lines", reduced = reduceMotion,
                         onSelect = { selectedEpisode, selectedLine ->
+                            playbackRecovery.userRetry()
                             if (selectedEpisode == episode && selectedLine != line) {
                                 watchHistory.load(catalogScope, film.id, episode, line)?.let { saved ->
                                     watchHistory.update(catalogScope, film.id, episode, selectedLine,
@@ -4676,6 +4679,8 @@ private fun Herrin(startup: StartupPresentation) {
                             else -> null
                         },
                         onRetry = {
+                            playbackRecovery.userRetry()
+                            tmdbState.automaticPlayback.clear()
                             if (cmsFailed) {
                                 cmsPlaybackFailedId = null
                                 cmsPlaybackPendingId = film.id

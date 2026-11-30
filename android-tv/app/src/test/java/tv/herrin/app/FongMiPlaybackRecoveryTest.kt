@@ -8,6 +8,18 @@ import java.net.SocketTimeoutException
 import javax.net.ssl.SSLHandshakeException
 
 class FongMiPlaybackRecoveryTest {
+    @Test fun replacementsRemainBoundedWhenAPlayerIsRebuiltAndUserCanRetry() {
+        val session = FongMiPlaybackRecovery.Session()
+        repeat(6) {
+            assertTrue(session.replaceMedia())
+            session.cancelPending()
+        }
+        assertFalse(session.replaceMedia())
+        session.userRetry()
+        assertTrue(session.replaceMedia())
+        assertEquals(FongMiPlaybackRecovery.Kind.AUTHENTICATION,
+            HerrinAutomaticPlayback.resolutionFailure("授权未完成，请重试。").kind)
+    }
     private val remote = "https://private.invalid/media?token=NEVER_LOG"
     private val proxy = "http://127.0.0.1:32100/proxy?session=NEVER_LOG"
     private fun failure(code: String = "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", status: Int? = null,

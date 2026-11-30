@@ -255,6 +255,7 @@ private fun AuthorizedPlaybackSession(
                     uiEpoch++
                 }
                 override fun onPlayerError(error: PlaybackException) {
+                    if (isReleased || pendingRecovery?.isActive == true) return
                     if (playback.whole) {
                         errorMessage = "原版内核播放失败；可重新解析、切集或返回详情"
                         return
@@ -293,7 +294,7 @@ private fun AuthorizedPlaybackSession(
                         FongMiPlaybackRecovery.preferAuthorizedAlternate(
                             httpStatus, retries.current.candidateIndex < candidates.lastIndex))
                         retries.next(error.errorCode, httpStatus) else null
-                    if (failover != null) {
+                    if (failover != null && recoverySession.replaceMedia()) {
                         val resume = currentPosition.coerceAtLeast(0L)
                         activeVariant = failover.candidateIndex
                         journey.begin(failover.candidateIndex, candidates.size,
@@ -341,7 +342,7 @@ private fun AuthorizedPlaybackSession(
                             FongMiPlaybackRecovery.Kind.NETWORK_POLICY,
                             FongMiPlaybackRecovery.Kind.PROXY_CONNECTION))
                         retries.next(error.errorCode, httpStatus) else null
-                    if (next != null) {
+                    if (next != null && recoverySession.replaceMedia()) {
                         // Retry only the exact provider-supplied URLs. The session owns
                         // both the per-address MIME and a finite monotonic retry budget.
                         val recoveryPositionMs = currentPosition.coerceAtLeast(0L)
@@ -750,7 +751,7 @@ private fun AuthorizedPlaybackSession(
                 }
             }
         } else if ((testDiagnostics && showVerification) || errorMessage != null ||
-            (controlsVisible && activeVariant > 0 && playbackState != Player.STATE_READY) ||
+            (testDiagnostics && controlsVisible && activeVariant > 0 && playbackState != Player.STATE_READY) ||
             (controlsVisible && playbackState == Player.STATE_ENDED))
             // No permanent top-left text or buttons over the video.
             // Diagnostics appear only when deliberately opened from the
@@ -822,7 +823,7 @@ private fun AuthorizedPlaybackSession(
                         }
                     }
                 }
-            } else if (activeVariant > 0 && playbackState != Player.STATE_READY) {
+            } else if (testDiagnostics && activeVariant > 0 && playbackState != Player.STATE_READY) {
                 Text("正在尝试备用播放地址 ${activeVariant + 1} / ${candidates.size}",
                     color = Color(0xFFCFD7E4), modifier = Modifier.testTag("player-fallback-status"))
 

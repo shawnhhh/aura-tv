@@ -627,9 +627,6 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             // Obtain an operation-owned real window in this same :spider process.
             // The foreground main Activity approves its launch; no Activity crosses Binder.
             Runtime.setActivity(SpiderRuntimeActivityHost::activity)
-            Runtime.setToast { text ->
-                SpiderNetworkTrace.event(if(listOf("登录","扫码","授权").any(text::contains)) "PLUGIN_AUTH_NOTIFICATION" else "PLUGIN_NOTIFICATION")
-            }
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.NATIVE)
             // Extract ABI-matched JNI only to the DEX search directory. FongMi's
             // JarLoader does NOT eagerly System.load() an arbitrary JAR asset;

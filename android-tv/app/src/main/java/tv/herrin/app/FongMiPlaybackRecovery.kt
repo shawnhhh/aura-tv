@@ -75,6 +75,7 @@ object FongMiPlaybackRecovery {
         private var transportAttempts = 0
         private var refreshAttempts = 0
         private var liveAttempts = 0
+        private var mediaReplacements = 0
         private var generation = 0L
 
         fun next(failure: Failure, canRefresh: Boolean, isLive: Boolean): Plan? {
@@ -102,6 +103,12 @@ object FongMiPlaybackRecovery {
         }
 
         fun isCurrent(plan: Plan): Boolean = plan.generation == generation
+        /** Sources, URLs and MIME fallbacks share this limit across player rebuilds. */
+        fun replaceMedia(): Boolean {
+            if (mediaReplacements >= 6) return false
+            mediaReplacements++
+            return true
+        }
         fun cancelPending() { generation++ }
         /** Only an explicit user retry resets budgets, never a parser or player callback. */
         fun userRetry() {
@@ -109,6 +116,7 @@ object FongMiPlaybackRecovery {
             transportAttempts = 0
             refreshAttempts = 0
             liveAttempts = 0
+            mediaReplacements = 0
         }
     }
 }
