@@ -30,6 +30,25 @@ internal object PersonalRemoteFiles {
             SmbAccess(HerrinSmbAccount(c.address(base), c.username, c.password, c.domain, c.encryption))
         } else null
 
+        suspend fun indexedFile(path: String): PersonalRemoteFile? = withContext(Dispatchers.IO) {
+            val clean = PersonalStoragePolicy.path(path)
+            require(PersonalStoragePolicy.contains(base, clean))
+            if (dav != null) {
+                dav.list(c.address(clean), includeSelf = true).firstOrNull { item ->
+                    !item.isCollection && URI(item.address).path.trim('/') ==
+                        listOf(c.basePath, clean).filter(String::isNotEmpty).joinToString("/")
+                }?.let { PersonalRemoteFile(clean, false, it.size, it.modified) }
+            } else runInterruptible {
+                val location = SmbLocation.parse(c.address(clean))
+                requireNotNull(smb).share().openFile(location.root, EnumSet.of(AccessMask.FILE_READ_ATTRIBUTES),
+                    EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL), SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)).use { file ->
+                    val info = file.fileInformation
+                    PersonalRemoteFile(clean, false, info.standardInformation.endOfFile, info.basicInformation.lastWriteTime.toString())
+                }
+            }
+        }
+
         suspend fun list(path: String): List<PersonalRemoteFile> = withContext(Dispatchers.IO) {
             val clean = PersonalStoragePolicy.path(path)
             require(PersonalStoragePolicy.contains(base, clean))

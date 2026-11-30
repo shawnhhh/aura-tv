@@ -10,13 +10,17 @@ internal object PersonalFilename {
     private val cnEpisode = Regex("""第\s*([0-9${HAN_DIGITS}]{1,6})\s*[集话話]""")
     private val cnSeason = Regex("""第\s*([0-9${HAN_DIGITS}]{1,4})\s*季""")
     private val seasonFolder = Regex("""(?i)(?:season[ ._-]*|s)(\d{1,2})""")
+    private val namedSeason = Regex("""(?i)(?:第?\s*([0-9$HAN_DIGITS]{1,4})\s*[季][ ._-]*|(?<![a-z0-9])(?:season[ ._-]*|s)(\d{1,2})(?![a-z0-9]))""")
     private val bracketEpisode = Regex("""(?i)(?:\[| - )(\d{2,3})(?:v\d)?(?=]|[ ._-]|$)""")
     private val special = Regex("""(?i)(?<![a-z0-9])(?:OVA|OAD|SP|Special)[ ._-]*(\d{1,3})(?!\d)""")
     private val year = Regex("""(?<![\p{L}\p{N}])((?:19|20)\d{2})(?![\p{L}\p{N}])""")
     private val disc = Regex("""(?i)(?:^|[ ._-])(?:CD|Disc|Disk)[ ._-]*(\d{1,2})$""")
     private val part = Regex("""(?i)(?:^|[ ._-])Part[ ._-]*(\d{1,2})$""")
     private val containers = Regex("""(?i)BDMV|STREAM|CERTIFICATE|VIDEO_TS|BD[ ._-]*\d+|Extras?|花絮|特典|SPs?|Specials?|OVA|OAD""")
-    private val generic = Regex("""(?i)Movies?|TV(?:[ ._-]*Shows?)?|Series|Anime|Videos?|Media|4K|UHD|1080p|电影|影片|电视剧|剧集|美剧|英剧|日剧|韩剧|港剧|國劇|国产剧|動漫|动漫|动画|動畫""")
+    private val generic = Regex("""(?i)MOV|Movies?|TV(?:[ ._-]*Shows?)?|Series|Anime|Videos?|Media|影视(?:资源)?|影視(?:資源)?|(?:欧美|歐美|国产|國產|华语|華語|高分)?电影|(?:高分)?美剧|影片|电视剧|剧集|英剧|日剧|韩剧|港剧|國劇|国产剧|動漫|动漫|动画|動畫|纪录片|綜藝|综艺""")
+    private val genericFile = Regex("""(?i)video|movie|feature|main|正片|影片|视频|影片文件""")
+    private val qualityFolder = Regex("""(?i)(?:[ ._-]*(?:4k|[0-9]{3,4}p|uhd|hdr10\+?|hdr|dv|杜比视界|杜比視界|高清|收藏版|原盘|原盤))+[ ._-]*""")
+    private val seasonRelease = Regex("""(?i)^[ ._-]*(?:合集|全集|完整版|高[清畫画]|收藏版|中文字幕|杜比[视視]界|[0-9]{3,4}p|4k|hdr10\+?|hdr|dv|bluray|remux|web[ ._-]?dl|[ ._-])*$""")
     private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi)(?![a-z0-9])""")
     private val bracketNoise = Regex("""(?i)\[[^]]*(?:字幕|sub|rip|web|x26|hevc|4k|1080|2160|[a-f0-9]{8})[^]]*]""")
     private val numeric = Regex("""(?i)(\d{1,3})(?:v\d)?""")
@@ -26,11 +30,14 @@ internal object PersonalFilename {
     fun parse(name: String, parentPath: String): PersonalStoragePolicy.Name {
         val raw = normalized(name.substringBeforeLast('.'))
         val parents = parentPath.split('/').map(::normalized).filter(String::isNotBlank)
-        val contextSeason = parents.asReversed().firstNotNullOfOrNull(::folderSeason)
+        val seasonIndex = parents.indexOfLast { folderSeason(it) != null || titledSeason(it) != null }
+        val explicitWork = parents.getOrNull(seasonIndex)?.let(::titledSeason)
+        val contextSeason = explicitWork?.first ?: parents.getOrNull(seasonIndex)?.let(::folderSeason)
         val parentIndex = parents.indexOfLast {
             folderSeason(it) == null && !containers.matches(it) && !generic.matches(it) && !releaseOnly.matches(it)
+                && !qualityFolder.matches(it) && !year.matches(it)
         }
-        val parent = parents.getOrNull(parentIndex).orEmpty()
+        val parent = explicitWork?.second ?: parents.getOrNull(parentIndex).orEmpty()
         val paired = pair.find(raw)
         val chinese = cnEpisode.find(raw)
         val english = ep.find(raw)
@@ -43,7 +50,7 @@ internal object PersonalFilename {
         val explicitSeason = cnSeason.find(stripped)
         if (explicitSeason != null) stripped = stripped.replaceRange(explicitSeason.range, " ")
         if (marker != null) stripped = stripped.replace(Regex("""^\[[^]]{1,80}]\s*"""), "")
-        val cleaned = clean(stripped)
+        val cleaned = clean(stripped).replace(Regex("""^\[[^]]{1,80}]\s*(?=\d{1,3}(?:v\d)?$)"""), "")
         val numberedFile = numeric.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()
         val episode = when (marker) {
             paired -> paired?.groupValues?.get(2)?.toIntOrNull()
@@ -59,14 +66,15 @@ internal object PersonalFilename {
         // A named season under a work directory gives numbered files and
         // translated release titles the same work context. A season folder
         // directly under a category has no such authority.
-        val seasonWork = episode != null && parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null &&
+        val seasonWork = episode != null && (explicitWork != null || parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null) &&
             parentTitle.any(Char::isLetter) &&
             (cleaned.isBlank() || numberedFile != null || ArtworkTitle.normalize(parentTitle) == ArtworkTitle.normalize(cleaned) ||
                 scripts(parentTitle).intersect(scripts(cleaned)).isEmpty()) &&
             (findYear(parent) == null || findYear(stripped) == null || findYear(parent) == findYear(stripped))
         val directoryEvidence = parentTitle.isNotBlank() && (seasonWork || episodeOnly ||
             episode != null && (contextSeason != null && numeric.matches(cleaned) || cleaned.isBlank()) ||
-            releaseOnly.matches(stripped) ||
+            releaseOnly.matches(stripped) || qualityFolder.matches(stripped) ||
+            genericFile.matches(cleaned) && episode == null ||
             parents.any { it.equals("BDMV", true) } && raw.matches(Regex("""\d{5}""")))
         val fileTitle = if (directoryEvidence) parentTitle else cleaned
         val segment = disc.find(fileTitle)
@@ -82,6 +90,7 @@ internal object PersonalFilename {
             .filter { it.length >= 2 && it.any(Char::isLetter) }
             .distinct().take(3)
         val releaseYear = findYear(if (directoryEvidence) parent else stripped) ?: findYear(parent)
+            ?: parents.lastOrNull { year.matches(it) }?.toIntOrNull()?.takeIf { directoryEvidence }
         val sameWorkDirectory = directoryEvidence || parentTitle.isNotBlank() &&
             ArtworkTitle.normalize(title) == ArtworkTitle.normalize(parentTitle) &&
             (episode != null || releaseYear != null)
@@ -91,14 +100,32 @@ internal object PersonalFilename {
         val imdb = tags.filter { it.groupValues[1].equals("imdb", true) }
             .map { it.groupValues[2].lowercase() }.filter { it.matches(Regex("""tt\d{7,10}""")) }
             .distinct().singleOrNull()
+        val workPath = when {
+            seasonWork -> parents.take(if (explicitWork != null) seasonIndex else parentIndex)
+                .plus(PersonalMediaMatching.canonical(parentTitle)).joinToString("/")
+            sameWorkDirectory -> parents.take(parentIndex + 1).joinToString("/")
+            episode != null && contextSeason == null && title.any(Char::isLetter) ->
+                parents.plus(PersonalMediaMatching.canonical(title)).joinToString("/")
+            else -> null
+        }
         return PersonalStoragePolicy.Name(title, releaseYear, season, episode?.takeIf { it in 1..999 },
             variants.filter { it != title }, suffix?.groupValues?.get(1)?.toIntOrNull(),
-            parents.take(parentIndex + 1).joinToString("/").takeIf { sameWorkDirectory },
+            workPath,
             tmdb, imdb)
     }
 
     private fun normalized(value: String): String =
-        Normalizer.normalize(value, Normalizer.Form.NFKC).replace(Regex("""\p{Cf}"""), "").trim()
+        Normalizer.normalize(value, Normalizer.Form.NFKC).replace(Regex("""[\p{Cf}\p{So}\uFE0F]"""), "").trim()
+
+    private fun titledSeason(value: String): Pair<Int, String>? {
+        val mark = namedSeason.find(value) ?: return null
+        if (!seasonRelease.matches(value.substring(mark.range.last + 1))) return null
+        val name = value.substring(0, mark.range.first).replace(Regex("""^\[[^]]{1,80}]\s*"""), "").trim()
+        if (name.none(Char::isLetter) || generic.matches(name)) return null
+        val season = (mark.groupValues[2].toIntOrNull() ?: number(mark.groupValues[1]))
+            ?.takeIf { it in 0..99 } ?: return null
+        return season to name
+    }
 
     private fun scripts(title: String): Set<Character.UnicodeScript> = title.asSequence()
         .filter(Char::isLetter).map { Character.UnicodeScript.of(it.code) }.toSet()
@@ -109,6 +136,7 @@ internal object PersonalFilename {
 
     private fun clean(value: String): String {
         val plain = value.replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
+            .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
         val release = year.findAll(plain).lastOrNull { it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) }
         // ArtworkTitle also handles isolated resolution/codec/language markers.
         return ArtworkTitle.searchQuery(release?.let { plain.replaceRange(it.range, " ") } ?: plain)

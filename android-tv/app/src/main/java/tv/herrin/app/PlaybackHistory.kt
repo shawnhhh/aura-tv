@@ -72,10 +72,19 @@ class PlaybackHistory(private val context: Context) {
 
     @Synchronized fun resolveIndexed(film: Film, scope: String, personalFileRoutes: Boolean = false): Pair<PlaybackRequest, Long>? {
         val rows = readIndex()
-        val row = (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull { it.optString("id") == film.id } ?: return null
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).joinToString("") { "%02x".format(it) }
+        val indexedPrivateLines = if (film.id.startsWith("personal-"))
+            film.playbackEpisodes.flatMap { it.lines }.mapNotNull { line ->
+                val id = line.id.removePrefix("personal-file:")
+                line.id.takeIf { id != line.id && line.uri == "personal-index:$id" }
+            }.toSet() else emptySet()
+        val row = (0 until rows.length()).asSequence().map { rows.getJSONObject(it) }.firstOrNull {
+            it.optString("id") == film.id || it.optString("scope") == hash &&
+                it.optString("id").startsWith("personal-") && it.optString("line") in indexedPrivateLines
+        } ?: return null
         val choices = film.playbackEpisodes.flatMap { ep -> ep.lines.map { ep to it } }.filter { (ep, line) ->
-            if (row.optBoolean("portable")) HerrinPlaybackCoordinate(row.optInt("season").takeIf { it > 0 }, row.optInt("logicalEpisode")).accepts(ep,line)
+            if (line.id in indexedPrivateLines) row.optString("scope") == hash && line.id == row.optString("line")
+            else if (row.optBoolean("portable")) HerrinPlaybackCoordinate(row.optInt("season").takeIf { it > 0 }, row.optInt("logicalEpisode")).accepts(ep,line)
             else row.optString("scope") == hash && line.id == row.optString("line") &&
                 (ep.number == row.optInt("episode") || personalFileRoutes && line.id.matches(Regex("personal-file-[a-f0-9]{32}")))
         }

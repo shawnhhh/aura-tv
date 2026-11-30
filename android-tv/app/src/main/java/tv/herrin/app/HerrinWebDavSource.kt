@@ -157,12 +157,12 @@ internal class HerrinWebDavSource(
     }.getOrDefault(false)
 
     /** Depth:1 with strict 4 MiB / 10,000 entry response limit, same-origin hrefs and no redirects. */
-    internal suspend fun list(directory: String): List<DavEntry> {
+    internal suspend fun list(directory: String, includeSelf: Boolean = false): List<DavEntry> {
         if (!sameOriginUnderRoot(directory) && directory != root.toString()) return emptyList()
         val xml = """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"""
         val request = Request.Builder().url(directory)
             .method("PROPFIND", xml.toRequestBody("application/xml".toMediaType()))
-            .header("Depth", "1")
+            .header("Depth", if (includeSelf) "0" else "1")
             .apply {
                 if ((account.username.isNotEmpty() || account.password.isNotEmpty()))
                     header("Authorization", Credentials.basic(account.username, account.password))
@@ -212,7 +212,7 @@ internal class HerrinWebDavSource(
                 val href = element.getElementsByTagNameNS("DAV:", "href").item(0)
                     ?.textContent?.trim() ?: return@mapNotNull null
                 val absolute = URI(directory).resolve(href).normalize().toString()
-                if (absolute == directory || !sameOriginUnderRoot(absolute)) return@mapNotNull null
+                if ((!includeSelf && absolute == directory) || !sameOriginUnderRoot(absolute)) return@mapNotNull null
                 val collection = element.getElementsByTagNameNS("DAV:", "collection").length > 0
                 DavEntry(absolute, collection, element.getElementsByTagNameNS("DAV:", "getcontentlength").item(0)?.textContent?.toLongOrNull() ?: 0L,
                     element.getElementsByTagNameNS("DAV:", "getlastmodified").item(0)?.textContent.orEmpty())

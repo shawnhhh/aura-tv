@@ -52,7 +52,7 @@ internal object PersonalStoragePolicy {
                     val aliases: List<String> = emptyList(), val part: Int? = null,
                     val workPath: String? = null, val tmdb: Int? = null, val imdb: String? = null) {
         fun workKey(type: String): String? = workPath?.let {
-            SourceHealthIndex.digest(listOf(it, ArtworkTitle.normalize(title), year, type).joinToString("\u0000"))
+            SourceHealthIndex.digest(listOf(it, ArtworkTitle.normalize(PersonalMediaMatching.canonical(title)), year, type).joinToString("\u0000"))
         }
     }
     fun parse(name: String, parentPath: String = ""): Name = PersonalFilename.parse(name, parentPath)

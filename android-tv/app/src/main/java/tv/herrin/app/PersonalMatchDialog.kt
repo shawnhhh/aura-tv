@@ -45,7 +45,9 @@ internal fun PersonalMatchDialog(film: Film, onDismiss: () -> Unit) {
                             try {
                                 withContext(Dispatchers.IO) {
                                     api.handle("/personal/match", JSONObject(choice.toString())
-                                        .put("id",film.id.removePrefix("personal-index:")))
+                                        .put("id",film.playbackEpisodes.firstNotNullOfOrNull {
+                                            it.lines.firstOrNull()?.uri?.removePrefix("personal-index:")
+                                        } ?: film.id.removePrefix("personal-index:")))
                                 }
                                 onDismiss()
                             } catch(cancel: CancellationException) { throw cancel }

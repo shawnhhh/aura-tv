@@ -4,7 +4,7 @@ package tv.herrin.app
 internal object PersonalMediaMatching {
     fun canonical(raw: String): String {
         val value = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
-            .replace(Regex("\\p{Cf}"), "")
+            .replace(Regex("[\\p{Cf}\\p{So}\\uFE0F]"), "")
         return if (android.os.Build.VERSION.SDK_INT >= 29) Simplified.convert(value) else value
     }
     @androidx.annotation.RequiresApi(29)
@@ -50,7 +50,7 @@ internal object PersonalMediaMatching {
         val approximate = byIdentity.mapNotNull { (_, entries) ->
             val dated = entries.firstOrNull { it.year.toIntOrNull() == year } ?: return@mapNotNull null
             dated.takeIf { entries.any { entry ->
-                filmNames(entry).any { actual -> expected.any { oneLatinEdit(it, actual) } }
+                filmNames(entry).any { actual -> expected.any { oneLatinEdit(it, actual) || oneHanEdit(it, actual) } }
             } }
         }
         return Decision(approximate.singleOrNull(), approximate.size > 1)
@@ -69,5 +69,20 @@ internal object PersonalMediaMatching {
         val first = shorter.indices.firstOrNull { shorter[it] != longer[it] } ?: return a.length != b.length
         return if (a.length == b.length) shorter.substring(first + 1) == longer.substring(first + 1)
             else shorter.substring(first) == longer.substring(first + 1)
+    }
+
+    private fun oneHanEdit(a: String, b: String): Boolean {
+        if (a.length != b.length || a.length < 4 || a.filter(Char::isDigit) != b.filter(Char::isDigit)) return false
+        val differences = a.indices.filter { a[it] != b[it] }
+        val index = differences.singleOrNull() ?: return false
+        if (a[index] !in '\u3400'..'\u9fff' || b[index] !in '\u3400'..'\u9fff') return false
+        return a.length >= 6 || (android.os.Build.VERSION.SDK_INT >= 29 &&
+            Pinyin.of(a[index]) == Pinyin.of(b[index]))
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private object Pinyin {
+        private val converter by lazy { android.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII") }
+        @Synchronized fun of(value: Char): String = converter.transliterate(value.toString())
     }
 }

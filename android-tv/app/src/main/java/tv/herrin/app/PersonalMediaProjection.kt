@@ -12,27 +12,31 @@ internal object PersonalMediaProjection {
         } }).put("actors", JSONArray(film.actors)).put("directors", JSONArray(film.directors))
         .put("rating", film.ratingValue).put("release", film.releaseDate).put("runtime", film.runtimeMinutes)
 
-    private fun groupKey(row: JSONObject): String {
+    private fun groupKey(row: JSONObject, preferLocal: Boolean = false): String {
         val identityType = runCatching { JSONObject(row.optString("metadata")).optString("identityType") }
             .getOrNull()?.takeIf { it in setOf("movie", "tv") } ?: row.optString("type")
         if (identityType == "tv" && row.optInt("episode") <= 0 && row.optInt("season", -1) >= 0)
             return row.getString("id")
-        val work = workIdentity(row) ?: return row.getString("id")
+        val work = workIdentity(row, preferLocal) ?: return row.getString("id")
         return if (identityType in setOf("tv", "anime")) "$work:S${row.optInt("season", -1)}" else work
     }
 
-    private fun workIdentity(row: JSONObject): String? {
+    private fun workIdentity(row: JSONObject, preferLocal: Boolean = false): String? {
+        val local = row.optString("work_key").takeIf(String::isNotBlank)?.let {
+            "indexed:${row.optString("folder")}:$it"
+        }
+        if (preferLocal && local != null) return local
         val id = row.optInt("tmdb")
         val type = runCatching { JSONObject(row.optString("metadata")).optString("identityType") }
             .getOrNull()?.takeIf { it in setOf("movie", "tv") } ?: row.optString("type")
         if (id > 0) return "$type:$id"
-        return row.optString("work_key").takeIf(String::isNotBlank)?.let {
-            "indexed:${row.optString("folder")}:$it"
-        }
+        return local
     }
 
-    fun films(rows: List<JSONObject>): List<Film> = rows.groupBy(::groupKey).values.map { versions ->
-        val row = versions.first()
+    fun films(rows: List<JSONObject>): List<Film> = rows.groupBy { groupKey(it) }.values.map(::project)
+
+    private fun project(versions: List<JSONObject>): Film {
+        val row = versions.maxByOrNull { score(it) } ?: error("Missing file for personal work")
         val meta = runCatching { JSONObject(row.optString("metadata")) }.getOrDefault(JSONObject())
         fun strings(key: String) = meta.optJSONArray(key)?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
         val people = meta.optJSONArray("people")?.let { entries ->
@@ -44,13 +48,20 @@ internal object PersonalMediaProjection {
             PlaybackEpisode(number, if (files.first().optInt("episode") > 0) "第${number}集" else "正片",
                 files.map { f -> PlaybackLine("personal-file:" + f.getString("id"), f.getString("name"), "personal-index:" + f.getString("id")) })
         }
-        Film("personal-index:" + row.getString("id"), row.optString("title").ifBlank { row.getString("name") },
-            row.optString("name"), when(row.optString("type")) {
-                "tv" -> "剧集"; "anime" -> "动漫"; "documentary" -> "纪录片"; "video" -> "其他"; else -> "电影"
+        val genres = strings("genres")
+        val type = row.optString("type")
+        return Film("personal-index:" + versions.first().getString("id"), row.optString("title").ifBlank { row.getString("name") },
+            row.optString("name"), when {
+                type == "anime" || genres.any { it.equals("Animation", true) || it == "动画" } -> "动漫"
+                type == "documentary" || genres.any { it.equals("Documentary", true) || it == "纪录片" } -> "纪录片"
+                type == "tv" && genres.any { it in setOf("真人秀", "脱口秀", "Reality", "Talk") } -> "综艺"
+                type == "tv" -> "剧集"
+                type == "video" -> "其他"
+                else -> "电影"
             }, row.optString("year"), row.optString("synopsis"), R.drawable.photofilm_orbit,
             episodes = episodes.size, playbackEpisodes = episodes,
             artworkUrl = row.optString("poster").takeIf(String::isNotBlank), backdropUrl = meta.optString("backdrop").takeIf(String::isNotBlank),
-            genres = strings("genres"), actors = strings("actors"), directors = strings("directors"),
+            genres = genres, actors = strings("actors"), directors = strings("directors"),
             ratingValue = meta.optDouble("rating").takeIf { it.isFinite() && it > 0 },
             ratingProvider = "TMDB".takeIf { row.optInt("tmdb") > 0 },
             metadataSource = "TMDB".takeIf { row.optInt("tmdb") > 0 },
@@ -61,10 +72,13 @@ internal object PersonalMediaProjection {
                 it > 0 && meta.optString("identityType", row.optString("type")) == "tv"
             })
     }
+    private fun score(row: JSONObject): Int = (if (row.optInt("manual") == 1) 8 else 0) +
+        (if (row.optInt("tmdb") > 0) 4 else 0) +
+        (if (row.optString("poster").isNotBlank()) 2 else 0) + (if (row.optString("synopsis").isNotBlank()) 1 else 0)
     /** Bounded input pages: retain one display record per work and actual playback lines,
      * rather than every file's duplicated cast/metadata JSON until the entire walk ends. */
     class Accumulator {
-        private class Group(val base: Film, val season: Int?, val work: String?) {
+        private class Group(var base: Film, var score: Int, val season: Int?, val work: String?) {
             val episodes = sortedMapOf<Int, Pair<String, MutableList<PlaybackLine>>>()
             fun add(film: Film) {
                 for (episode in film.playbackEpisodes) {
@@ -77,14 +91,20 @@ internal object PersonalMediaProjection {
         }
         private val groups = linkedMapOf<String, Group>()
         fun add(page: List<JSONObject>) {
-            for ((key, rows) in page.groupBy(::groupKey)) {
-                val film = PersonalMediaProjection.films(rows).single()
-                groups.getOrPut(key) {
+            for ((key, rows) in page.groupBy { groupKey(it, preferLocal = true) }) {
+                val film = project(rows)
+                val score = rows.maxOf(::score)
+                val group = groups.getOrPut(key) {
                     val first = rows.first()
-                    Group(film.copy(playbackEpisodes = emptyList()),
+                    Group(film.copy(playbackEpisodes = emptyList()), score,
                         first.optInt("season", -1).takeIf { it in 0..99 && first.optInt("episode") > 0 },
-                        workIdentity(first))
-                }.add(film)
+                        workIdentity(first, preferLocal = true))
+                }
+                if (score > group.score) {
+                    group.base = film.copy(id = group.base.id, playbackEpisodes = emptyList())
+                    group.score = score
+                }
+                group.add(film)
             }
         }
         fun films(): List<Film> = groups.values.map(Group::film)
@@ -95,7 +115,10 @@ internal object PersonalMediaProjection {
             val emitted = mutableSetOf<String>()
             return groups.values.mapNotNull { group ->
                 val series = group.work ?: return@mapNotNull group.film()
-                if (group.season == null) return@mapNotNull group.film()
+                val id = "personal-index:" + SourceHealthIndex.digest(series)
+                if (group.season == null) return@mapNotNull group.film().let {
+                    if (series.startsWith("indexed:")) it.copy(id = id) else it
+                }
                 val parts = seasons[series].orEmpty().sortedBy { it.season }
                 if (!emitted.add(series)) return@mapNotNull null
                 val episodes = buildList {
@@ -108,7 +131,7 @@ internal object PersonalMediaProjection {
                         }
                     }
                 }
-                parts.first().base.copy(episodes = episodes.size, playbackEpisodes = episodes)
+                parts.maxBy(Group::score).base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes)
             }
         }
     }

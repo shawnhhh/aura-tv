@@ -82,6 +82,13 @@ internal class PersonalLibrary(context: Context) {
                 queue.add(f.path to 0)
                 progress = "正在读取媒体目录…"
                 PersonalRemoteFiles.Session(c, f.path).use { remote ->
+                if (f.path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in PersonalStoragePolicy.extensions) {
+                    remote.indexedFile(f.path)?.let { item ->
+                        index.record(f, item, stamp)
+                        queue.clear()
+                        count++
+                    }
+                }
                 val nfoAfter = index.nfoCursor(f.id)
                 val sidecars = java.util.PriorityQueue<PersonalRemoteFile>(compareByDescending { it.path })
                 var moreSidecars = false

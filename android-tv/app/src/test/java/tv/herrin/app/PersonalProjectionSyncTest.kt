@@ -5,6 +5,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalProjectionSyncTest {
+    @Test fun folderEvidenceGroupsSeparateSeasonDirectoriesAndKeepsPartiallyMatchedWorkTogether() {
+        val first = PersonalStoragePolicy.parse("01.mkv", "影视/无职转生第一季合集")
+        val second = PersonalStoragePolicy.parse("01.mkv", "影视/无职转生第二季高清")
+        assertEquals("无职转生", first.title)
+        assertEquals(1, first.season)
+        assertEquals(2, second.season)
+        assertEquals(first.workKey("tv"), second.workKey("tv"))
+        fun row(id: String, name: PersonalStoragePolicy.Name) = JSONObject().put("id", id).put("name", "01.mkv")
+            .put("folder", "shared").put("type", "tv").put("title", name.title)
+            .put("season", name.season).put("episode", name.episode).put("work_key", name.workKey("tv"))
+        val result = PersonalMediaProjection.Accumulator().apply {
+            add(listOf(row("one", first)))
+            add(listOf(row("two", second).put("tmdb", 10).put("poster", "https://image.tmdb.org/t/p/w500/test.jpg")))
+        }.browseFilms().single()
+        assertEquals(listOf("S1E1", "S2E1"), result.playbackEpisodes.map(PlaybackEpisode::title))
+        assertNotNull(result.artworkUrl)
+        val shelves = HerrinMyLibrary.shelves(emptyList(), emptyList(), listOf(result), emptySet())
+        assertEquals(listOf("剧集"), shelves.map { it.title })
+        assertEquals("流浪地球2", PersonalStoragePolicy.parse("流🌊浪🌍地球2.mkv", "MOV").title)
+        assertEquals("沙丘第二部", PersonalStoragePolicy.parse("video.mkv", "影视资源/欧美电影/2024/沙丘第二部/4K杜比视界").title)
+        assertEquals(1, PersonalStoragePolicy.parse("[Group] 01 [1080P].mkv",
+            "影视/[字幕组] Mushoku Tensei S02").episode)
+    }
     @Test fun animatedMovieAndSeriesWithSameTmdbNumberCannotBecomeVersionsOfOneWork() {
         fun row(id: String, type: String) = JSONObject().put("id",id).put("name","$id.mkv")
             .put("title",id).put("tmdb",42).put("type","anime")

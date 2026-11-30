@@ -150,6 +150,12 @@ internal class PersonalMetadataScraper(
         val secondary = names.drop(1).firstOrNull() ?: primary
         collected += search(secondary, "en-US")
         collected += search(primary, "zh-TW")
+        if (year != null && type != null && primary.length in 4..24 && collected.isEmpty()) {
+            // Broaden the query only. Matching still requires the same release
+            // year, media type and full title evidence.
+            val prefix = primary.dropLast(1).trim()
+            if (prefix.length >= 3) collected += search(prefix, "zh-CN")
+        }
         return PersonalMediaMatching.decide(names, year, type, collected, discovery)
     }
 

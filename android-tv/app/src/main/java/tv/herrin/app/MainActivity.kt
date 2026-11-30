@@ -2765,7 +2765,7 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val seasonLayout = remember(film.id, detailEpisodes) {
         SeasonEpisodes.fromFilm(film.copy(playbackEpisodes = detailEpisodes),
-            allowSingleSeason = film.id.startsWith("personal-index:"))
+            allowSingleSeason = film.id.startsWith("personal-"))
     }
     val groupLayout = remember(showGroup) { showGroup?.let(GroupSeasonIndex::from) }
     val unmappedGroupMembers = showGroup?.members?.filter { member ->
@@ -3613,10 +3613,8 @@ private fun Herrin(startup: StartupPresentation) {
                         // metadata grouping is not allowed to hide its ranks.
                         tmdbState.tmdbTop250Films.map { tmdbState.tmdbResolved[it.id] ?: it }.distinctBy(Film::id)
                     else if (category == "我的") {
-                        val recent = (recentIndexFilms.map { cached -> films.firstOrNull { it.id == cached.id } ?: cached } +
-                            myRecent).distinctBy(Film::id)
-                        val saved = (showCatalog.favorites(favorites) + tmdbState.tmdbResolved.values.filter { it.id in favorites }).distinctBy(Film::id)
-                        showCatalog.collapse(HerrinMyLibrary.combine(recent + myPersonal, saved))
+                        HerrinMyLibrary.combine(recentIndexFilms + myRecent,
+                            showCatalog.favorites(favorites) + myPersonal)
                     }
                     else showCatalog.collapse((catalogFilms + myPersonal.filter { it.metadataSource == "TMDB" }).filter {
                         category == "首页" || it.category == category ||
@@ -3911,8 +3909,6 @@ private fun Herrin(startup: StartupPresentation) {
                         Spacer(Modifier.height(56.dp))
                         Text("我的", fontSize = 34.sp,
                             modifier = Modifier.testTag("my-library-heading"))
-                        Text("继续观看 · 我的收藏 · 当前影视资料库",
-                            fontSize = 14.sp, color = Color(0xFFD2DEEA))
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -3996,7 +3992,34 @@ private fun Herrin(startup: StartupPresentation) {
                                 .focusRequester(requester("details"))) { details(displayFilm) }
                         Spacer(Modifier.height(22.dp))
                     }
-                    if (independentPage != null) {
+                    if (!isSearch && category == "我的") {
+                        val shelves = remember(recentIndexFilms, myRecent, favorites, films, myPersonal, showCatalog) {
+                            val saved = showCatalog.favorites(favorites) + films.filter { it.id in favorites }
+                            HerrinMyLibrary.shelves(recentIndexFilms + myRecent, saved, myPersonal, favorites)
+                        }
+                        PersonalLibraryShelves(shelves, reduceMotion, focusId, ::requester,
+                            focus = { item, tag -> focusId = tag; filmId = item.id },
+                            open = { item, tag, resumePersonal ->
+                                focusId = tag
+                                if (item.id.startsWith("personal-index:")) {
+                                    val selected = PersonalMediaPlaybackEntry.from(item)
+                                    if (selected == null) personalOpenNotice = true
+                                    else {
+                                        tmdbState.selectPersonal(selected)
+                                        activeCmsSite = null
+                                        spiderActive = false
+                                        if (item.playbackEpisodes.sumOf { it.lines.size } > 1) details(selected.film)
+                                        else {
+                                            DetailPlaybackMetrics.timeline.click()
+                                            filmId = selected.film.id
+                                            episode = selected.episode
+                                            line = selected.line
+                                            screen = "player"
+                                        }
+                                    }
+                                } else if (resumePersonal) playIntent(item) else openMovie(item)
+                            }, correct = { personalMatch = it })
+                    } else if (independentPage != null) {
                         TmdbBrowseRails(tmdbBrowseState, independentPage,
                             if (independentPage == TmdbBrowsePage.HOME) railFilms else emptyList(), reduceMotion,
                             { id -> requester(id) },
@@ -4290,27 +4313,9 @@ private fun Herrin(startup: StartupPresentation) {
                                 }
                                 .focusRequester(requester("card-${displayKey(item)}")), reduceMotion,
                                 onFocus = { filmId = item.id; heroSelections[category] = item.id; focusId = "card-${displayKey(item)}" }, onClick = {
-                                    if (!isSearch && item.id.startsWith("personal-index:")) {
-                                        val selected = PersonalMediaPlaybackEntry.from(item)
-                                        if (selected == null) {
-                                            personalOpenNotice = true
-                                            HerrinPlaybackDiagnosticJournal.record("PERSONAL", "INDEX_ENTRY_INVALID")
-                                        } else {
-                                            // Commit only stable index coordinates synchronously.
-                                            // SelectedIndexedPersonalPlayback owns the IO/auth path.
-                                            DetailPlaybackMetrics.timeline.click()
-                                            tmdbState.selectPersonal(selected)
-                                            activeCmsSite = null; spiderActive = false
-                                            filmId = selected.film.id
-                                            episode = selected.episode; line = selected.line
-                                            screen = "player"
-                                            HerrinPlaybackDiagnosticJournal.record("LOOKUP", "PERSONAL_PLAY_INTENT")
-                                        }
-                                    } else {
-                                        val recent = !isSearch && category in setOf("首页", "我的") && (recentIndexFilms + myRecent).any { it.id == item.id }
-                                        if (recent) playIntent(item) else openMovie(item)
-                                        tmdbState.resumeSourceFilm = item.id.takeIf { recent }
-                                    }
+                                    val recent = !isSearch && category == "首页" && recentIndexFilms.any { it.id == item.id }
+                                    if (recent) playIntent(item) else openMovie(item)
+                                    tmdbState.resumeSourceFilm = item.id.takeIf { recent }
                                 },
                                 progress = if (!isSearch && category == "首页") {
                                     remember(item.id, showCatalog, catalogScope, screen) {
@@ -5354,7 +5359,8 @@ private fun Herrin(startup: StartupPresentation) {
                                     color = Color(0xFFE1E8F2))
                             } }
                         val canPlayDetail = readyHit != null || (tmdbState.sourceSelectionReady(film.id) &&
-                            !HerrinPlaybackEntry.unavailableTmdb(film) && (providerFilms == null || film.id.startsWith("tmdb-")))
+                            !HerrinPlaybackEntry.unavailableTmdb(film) &&
+                            (providerFilms == null || film.id.startsWith("tmdb-") || film.id.startsWith("personal-")))
                         if (screen != "player") item(key = "detail-favorite") {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (canPlayDetail) TvButton(DetailPlayLabel.text(
