@@ -11,8 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,18 +35,22 @@ internal fun openLanConfigServer(context: Context, applied: (String) -> Unit): L
         ?: throw NoLanAddress()
     return LanConfigServer(context, host, applied)
 }
-internal fun configurationQr(value: String): Bitmap {
-    val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 480, 480)
-    val colors = IntArray(480*480) { i -> if (matrix[i%480,i/480]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
-    return Bitmap.createBitmap(colors,480,480,Bitmap.Config.ARGB_8888)
+internal fun configurationQr(value: String, pixels: Int = 480): Bitmap {
+    val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, pixels, pixels)
+    val colors = IntArray(matrix.width * matrix.height) { i ->
+        if (matrix[i % matrix.width, i / matrix.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+    }
+    return Bitmap.createBitmap(colors, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
 }
 
 /** Separate modal window: QR and controls never live inside the settings LazyColumn. */
 @Composable
 internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     serverFactory: (Context, (String) -> Unit) -> LanConfigServer = ::openLanConfigServer,
-    qrFactory: (String) -> Bitmap = ::configurationQr) {
+    qrFactory: ((String) -> Bitmap)? = null) {
     val context = LocalContext.current
+    val qrSize = 232.dp
+    val qrPixels = with(LocalDensity.current) { qrSize.roundToPx() }
     val callback by rememberUpdatedState(onApplied)
     var server by remember { mutableStateOf<LanConfigServer?>(null) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -71,10 +77,12 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
             HerrinPlaybackDiagnosticJournal.record("CONFIG", "HTTPS_LISTENING",
                 "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
             server = started
-            bitmap = withContext(Dispatchers.Default) { qrFactory(started.qr) }
+            bitmap = withContext(Dispatchers.Default) {
+                qrFactory?.invoke(started.qr) ?: configurationQr(started.qr, qrPixels)
+            }
             HerrinPlaybackDiagnosticJournal.record("CONFIG", "QR_VISIBLE",
                 "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
-            message = "配对 3 分钟有效；服务最长 30 分钟，退出或转入后台立即关闭。"
+            message = "请用手机扫码，再在电视上确认配对。"
             while (!started.pairing.expired()) {
                 pending = started.pairing.pending()
                 delay(350)
@@ -110,9 +118,10 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
             Column(Modifier.padding(26.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("手机扫码配置", fontSize = 26.sp, color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(232.dp).background(Color.White), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(qrSize).background(Color.White), contentAlignment = Alignment.Center) {
                         val qr = bitmap
-                        if (qr != null) Image(qr.asImageBitmap(), "手机扫码配置二维码", Modifier.fillMaxSize().testTag("phone-config-qr"))
+                        if (qr != null) Image(qr.asImageBitmap(), "手机扫码配置二维码",
+                            Modifier.fillMaxSize().testTag("phone-config-qr"), filterQuality = FilterQuality.None)
                         else Text(if (failed) "二维码不可用" else "正在准备二维码…", color = Color.Black)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -121,7 +130,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                             Text(current.origin, fontSize = 17.sp, color = Color.White, modifier = Modifier.testTag("phone-config-address"))
                             Text("证书 SHA-256：\n${current.fingerprint}", fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFFD4D4D6))
                         }
-                        Text("设备会安全保留自签名证书；IP 变化或到期时更新。固定指纹不代表 Safari 自动信任，请核对证书；不能核对时使用遥控器。无警告访问需要系统信任且地址匹配的证书，不能关闭 TLS 校验。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
+                        Text("核对证书指纹后继续连接。无法核对时，请用遥控器配置。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
                         Text(message, fontSize = 14.sp, lineHeight = 20.sp, color = Color.White, modifier = Modifier.testTag("phone-config-status"))
                     }
                 }
