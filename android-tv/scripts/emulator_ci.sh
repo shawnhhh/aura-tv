@@ -29,6 +29,43 @@ collect() {
     exit "$code"
 }
 trap collect EXIT
+if [[ "${HERRIN_TV_MODE:-full}" == playback-focused ]]; then
+    gradle --max-workers=2 :app:testDebugUnitTest \
+        --tests tv.herrin.app.SpiderAuthorizationProtocolTest \
+        --tests tv.herrin.app.TvBoxSpiderBridgeTest \
+        --tests tv.herrin.app.PlaybackBackGateTest \
+        --tests tv.herrin.app.M467ParseJobTest \
+        --tests tv.herrin.app.FongMiPlaybackRecoveryTest --stacktrace \
+        2>&1 | tee build/emulator-evidence/playback-jvm.log
+    test_classes=(
+        SpiderRuntimeActivityTest SpiderAuthorizationPlaybackTest SpiderAuthorizationInstrumentedTest SpiderLocalStorageTest
+        M467PlaybackRecoveryTest M457PlaybackFailureRecoveryTest AuthorizedPlaybackJourneyTest
+        PlayerHoldPreviewTest PlaybackSessionIsolationTest PlaybackSubtitlePresentationTest PlaybackButtonsTest
+        P0RecentPlaybackReturnTest M471WebDavRealPlaybackTest M454CmsOneTapRecoveryInstrumentedTest
+    )
+    classes=$(printf ',tv.herrin.app.%s' "${test_classes[@]}")
+    gradle --max-workers=2 :app:connectedDebugAndroidTest \
+        "-Pandroid.testInstrumentationRunnerArguments.class=${classes:1}" --stacktrace \
+        2>&1 | tee build/emulator-evidence/playback-tv.log
+    python3 - "${test_classes[@]}" <<'PYPLAYBACK'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+found = set()
+suites = sorted(Path("app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
+total = 0
+for suite in suites:
+    root = ET.parse(suite).getroot()
+    for case in root.iter("testcase"):
+        assert all(case.find(tag) is None for tag in ("failure", "error", "skipped")), case.attrib
+        found.add(case.attrib["classname"].rsplit(".", 1)[-1])
+        total += 1
+assert found == set(sys.argv[1:]), found ^ set(sys.argv[1:])
+print(f"HERRIN_PLAYBACK_FOCUSED_TV={total}")
+PYPLAYBACK
+    exit 0
+fi
 # Parse/report reliability must be tested before claiming an emulator pass.
 python3 -m unittest discover -s scripts -p 'test_remote_perf_report.py' -v
 python3 -m unittest discover -s scripts -p 'test_verify_full_tv_suite.py' -v

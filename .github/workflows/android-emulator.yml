@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   emulator:
-    name: ${{ inputs.tv_mode == 'recent-diagnostic' && 'Recent playback diagnostic (not full suite)' || 'TV full suite' }}
+    name: ${{ inputs.tv_mode == 'recent-diagnostic' && 'Recent playback diagnostic (not full suite)' || inputs.tv_mode == 'playback-focused' && 'Focused verification — authorization and playback' || 'TV full suite' }}
     env:
       HERRIN_TV_MODE: ${{ inputs.tv_mode || 'full' }}
     # P0 pushes use the serial caller, including when its PR becomes mergeable.
@@ -74,7 +74,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash android-tv/scripts/emulator_ci.sh
       - name: Bind the actual TV-tested diagnostic APK to source (not acceptance)
-        if: ${{ success() && (github.head_ref || github.ref_name) == 'codex/herrin-p0-live-playback-20261110' && inputs.tv_mode != 'recent-diagnostic' }}
+        if: ${{ success() && (github.head_ref || github.ref_name) == 'codex/herrin-p0-live-playback-20261110' && env.HERRIN_TV_MODE == 'full' }}
         run: |
           mkdir -p android-tv/build/tv-diagnostic
           cp android-tv/app/build/outputs/apk/debug/app-debug.apk android-tv/build/tv-diagnostic/
@@ -83,7 +83,7 @@ jobs:
           cat android-tv/build/tv-diagnostic/SOURCE_COMMIT.txt android-tv/build/tv-diagnostic/SHA256SUMS.txt
           echo 'Diagnostic only. Controlled emulator tests do not prove TCL or real-source acceptance.' > android-tv/build/tv-diagnostic/VERIFICATION_SCOPE.txt
       - name: Upload TV-tested diagnostic only (not formal acceptance)
-        if: ${{ success() && (github.head_ref || github.ref_name) == 'codex/herrin-p0-live-playback-20261110' && inputs.tv_mode != 'recent-diagnostic' }}
+        if: ${{ success() && (github.head_ref || github.ref_name) == 'codex/herrin-p0-live-playback-20261110' && env.HERRIN_TV_MODE == 'full' }}
         uses: actions/upload-artifact@v4
         with:
           name: HERRIN-TV-debug-diagnostic
