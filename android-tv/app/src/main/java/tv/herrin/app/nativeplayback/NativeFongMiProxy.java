@@ -42,6 +42,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     private final SpiderCallback siteProxy;
     private final SpiderCallback staticJarProxy;
     private volatile java.util.List<StaticOrigin> inheritedStaticOrigins = java.util.List.of();
+    // Init may cache a site-free URL before the first play. Its origin is
+    // evidence for reminting inside this exact approved JAR, not a valid
+    // HTTP capability after playback release.
+    private final StaticOrigin initialStaticOrigin;
 
     /** In-memory capabilities issued by this exact approved JAR/grant, never URLs from config. */
     public static final class StaticOrigin {
@@ -65,6 +69,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     boolean ownsRetiredStaticOrigin(int port, String supplied) {
         if (staticJarProxy == null || supplied == null) return false;
+        if (initialStaticOrigin != null && initialStaticOrigin.port == port && MessageDigest.isEqual(
+                initialStaticOrigin.token.getBytes(StandardCharsets.US_ASCII),
+                supplied.getBytes(StandardCharsets.US_ASCII))) return true;
         for (StaticOrigin origin : inheritedStaticOrigins) {
             if (origin.port == port && MessageDigest.isEqual(
                     origin.token.getBytes(StandardCharsets.US_ASCII),
@@ -83,6 +90,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         this.staticJarProxy = staticJarProxy;
         renewPlaybackCapability();
         start(SOCKET_READ_TIMEOUT, true);
+        initialStaticOrigin = staticJarProxy == null ? null : new StaticOrigin(port(), token);
     }
 
     public int port() { return getListeningPort(); }
