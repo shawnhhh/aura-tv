@@ -15,6 +15,7 @@ internal class PersonalMetadataScraper(
     private val publish: () -> Unit
 ) {
     private val searches = LinkedHashMap<Pair<String, String>, List<Film>>()
+    private val identityNames = linkedMapOf<Pair<String, Int>, List<String>>()
     private val details = LinkedHashMap<Pair<String, Int>, Film>()
     private val externalIds = LinkedHashMap<Pair<String, String?>, Pair<String, Int>?>()
     private val ticker = System::currentTimeMillis
@@ -150,13 +151,29 @@ internal class PersonalMetadataScraper(
         val secondary = names.drop(1).firstOrNull() ?: primary
         collected += search(secondary, "en-US")
         collected += search(primary, "zh-TW")
+        val words = primary.trim().split(Regex("""\s+"""))
+        if (words.size >= 3 && words.all { it.matches(Regex("[A-Za-z]+")) })
+            collected += search(words.dropLast(1).joinToString(" "), "en-US")
         if (year != null && type != null && primary.length in 4..24 && collected.isEmpty()) {
             // Broaden the query only. Matching still requires the same release
             // year, media type and full title evidence.
             val prefix = primary.dropLast(1).trim()
             if (prefix.length >= 3) collected += search(prefix, "zh-CN")
         }
-        return PersonalMediaMatching.decide(names, year, type, collected, discovery)
+        val exact = PersonalMediaMatching.decide(names, year, type, collected, discovery, allowApproximate = false)
+        if (exact.film != null || exact.ambiguous) return exact
+        val plausible = collected.distinctBy(discovery::identity).filter { film ->
+            (type == null || discovery.identity(film)?.first == type) &&
+                (year == null || film.year.toIntOrNull() == year)
+        }.take(4)
+        val aliases = plausible.mapNotNull { film ->
+            val key = discovery.identity(film) ?: return@mapNotNull null
+            key to (identityNames[key] ?: paced { discovery.identityNames(key.first, key.second, token) }.also {
+                if (identityNames.size >= 128) identityNames.remove(identityNames.keys.first())
+                identityNames[key] = it
+            })
+        }.toMap()
+        return PersonalMediaMatching.decide(names, year, type, collected, discovery, aliases = aliases)
     }
 
     private suspend fun search(query: String, language: String): List<Film> {

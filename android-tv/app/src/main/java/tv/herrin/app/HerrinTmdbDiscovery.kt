@@ -212,6 +212,26 @@ internal class HerrinTmdbDiscovery(
         applyDetailed(film, type, obj, json)
     }
 
+    /** Candidate-only alternate names. Keep the selected localized detail separate. */
+    suspend fun identityNames(type: String, id: Int, token: String): List<String> = withContext(Dispatchers.IO) {
+        require(type in setOf("movie", "tv") && id > 0)
+        val raw = kotlinx.coroutines.runInterruptible {
+            fetcher.load("$base/$type/$id?language=zh-CN&append_to_response=alternative_titles,translations", token)
+        } ?: return@withContext emptyList()
+        val root = JSONObject(raw)
+        if (root.optInt("id") != id) return@withContext emptyList()
+        val alternate = root.optJSONObject("alternative_titles")
+        val releases = alternate?.optJSONArray(if (type == "movie") "titles" else "results")
+        val localized = root.optJSONObject("translations")?.optJSONArray("translations")
+        buildList {
+            for (i in 0 until minOf(releases?.length() ?: 0, 100))
+                releases?.optJSONObject(i)?.optString("title")?.takeIf(String::isNotBlank)?.take(120)?.let(::add)
+            for (i in 0 until minOf(localized?.length() ?: 0, 150))
+                localized?.optJSONObject(i)?.optJSONObject("data")
+                    ?.optString(if (type == "movie") "title" else "name")?.takeIf(String::isNotBlank)?.take(120)?.let(::add)
+        }.distinct()
+    }
+
     suspend fun findImdb(id: String, type: String?, token: String): Pair<String, Int>? = withContext(Dispatchers.IO) {
         require(id.matches(Regex("""tt\d{7,10}""")) && (type == null || type in setOf("movie", "tv")))
         if (token.isBlank()) return@withContext null

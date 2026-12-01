@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** No credentials, request headers or authorized URLs enter this database. */
-internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 7) {
+internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders(id TEXT PRIMARY KEY, connection TEXT NOT NULL, path TEXT NOT NULL, type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending', scanned INTEGER NOT NULL DEFAULT 0, UNIQUE(connection,path))")
         db.execSQL("CREATE TABLE media(id TEXT PRIMARY KEY, connection TEXT NOT NULL, folder TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL, extension TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER, tmdb INTEGER, confidence REAL NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'available', scanned INTEGER NOT NULL, synopsis TEXT, poster TEXT)")
@@ -47,6 +47,12 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // Let already indexed files acquire the same work layout as new
             // scans. Keep manual and confirmed metadata, and retry old misses.
             db.execSQL("UPDATE folders SET scrape_after=''")
+        }
+        if (oldVersion < 8) {
+            db.execSQL("UPDATE folders SET scrape_after=''")
+            db.execSQL("""UPDATE media SET scrape_next=0, scrape_code=CASE WHEN tmdb>0 AND
+                (poster IS NULL OR poster='' OR synopsis IS NULL OR synopsis='') THEN 'DETAILS_PENDING' ELSE scrape_code END
+                WHERE manual=0""")
         }
     }
     data class Folder(val id: String, val connection: String, val path: String, val type: String, val enabled: Boolean, val state: String, val scanned: Long)
@@ -91,14 +97,14 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             it.bindLong(1, scan); it.bindString(2, id); it.bindLong(3, file.size); it.bindString(4, file.modified); it.executeUpdateDelete()
         }
         val parsed = PersonalStoragePolicy.parse(file.name, file.path.substringBeforeLast('/', ""))
-        val type = if(f.type == "auto") if(parsed.episode == null) "movie" else "tv" else f.type
+        val type = if(f.type == "auto") if(parsed.season == null && parsed.episode == null) "movie" else "tv" else f.type
         if(changed > 0) {
             // Old unmatched indexes need the improved parent/season parser
             // even when the remote file itself did not change. Proven matches
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision<3 THEN 0 ELSE scrape_next END,identity_revision=3
+                    scrape_next=CASE WHEN identity_revision<4 THEN 0 ELSE scrape_next END,identity_revision=4
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -108,7 +114,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 3)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 4)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -161,7 +167,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<3 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<4 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -169,9 +175,9 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         try {
             for (row in page) {
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
-                val type = if (folder.type == "auto") if (parsed.episode == null) "movie" else "tv" else folder.type
+                val type = if (folder.type == "auto") if (parsed.season == null && parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 3)
+                    put("identity_revision", 4)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
@@ -181,7 +187,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         put("season", parsed.season); put("episode", parsed.episode)
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision<3", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<4", arrayOf(row.getString("id")))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }

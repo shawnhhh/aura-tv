@@ -37,13 +37,16 @@ internal object PersonalMediaMatching {
     /** Exact normalized and original names outrank minor Latin typos. Fuzzy
      * claims require a year, known type and agreement on every title digit. */
     fun decide(names: List<String>, year: Int?, type: String?, candidates: List<Film>,
-               discovery: HerrinTmdbDiscovery, allowApproximate: Boolean = true): Decision {
+               discovery: HerrinTmdbDiscovery, allowApproximate: Boolean = true,
+               aliases: Map<Pair<String, Int>, List<String>> = emptyMap()): Decision {
         val expected = names.map { ArtworkTitle.normalize(canonical(it)) }.filter { it.isNotEmpty() }.distinct()
         val byIdentity = candidates.groupBy(discovery::identity).filterKeys { it != null && (type == null || it.first == type) }
+        fun namesOf(film: Film): List<String> = filmNames(film) +
+            aliases[discovery.identity(film)].orEmpty().map { ArtworkTitle.normalize(canonical(it)) }
         val exact = byIdentity.mapNotNull { (_, entries) ->
             val known = entries.firstOrNull { it.year.isNotBlank() } ?: entries.first()
             if (year != null && known.year.toIntOrNull() != year) return@mapNotNull null
-            known.takeIf { entries.any { candidate -> filmNames(candidate).any { it in expected } } }
+            known.takeIf { entries.any { candidate -> namesOf(candidate).any { it in expected } } }
         }
         if (exact.isNotEmpty()) return Decision(exact.singleOrNull(), exact.size > 1)
         if (!allowApproximate || year == null || type == null) return Decision(null)
