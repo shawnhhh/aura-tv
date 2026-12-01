@@ -125,8 +125,14 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
         }.focusable(), contentAlignment = Alignment.Center) {
         androidx.compose.foundation.Canvas(Modifier.width(widthDp.dp).height((widthDp*.25f).dp)
             .testTag("splash-wordmark").semantics { contentDescription="HERRIN" }) {
+            // Always observe Compose's frame state, including the first draw
+            // while the native overlay still owns the clock. Native time is a
+            // plain callback; short-circuiting the state read here could leave
+            // this Canvas without invalidations after the native handoff.
+            val frameElapsed = elapsed.floatValue
             renderer.draw(drawContext.canvas.nativeCanvas,size.width,size.height,
-                if(reduced ||skipped)WordmarkMotion.REVEAL_MS else nativeTime() ?: elapsed.floatValue)
+                if(reduced ||skipped) WordmarkMotion.REVEAL_MS
+                else maxOf(frameElapsed, nativeTime() ?: frameElapsed))
             if (!drawn[0]) {
                 drawn[0] = true
                 firstDrawn()
