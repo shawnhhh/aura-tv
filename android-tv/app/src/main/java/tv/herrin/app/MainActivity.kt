@@ -5290,6 +5290,9 @@ private fun Herrin(startup: StartupPresentation) {
                                     // Touch and accessibility activation can arrive without a focus event.
                                     // The return destination is the playback entry the user activated.
                                     focusId = "detail-play-cta"
+                                    // Playback can enter in this same snapshot, before the non-player
+                                    // SideEffect has a chance to publish another return context.
+                                    lastNonPlayback = PlaybackReturnContext("detail", category, focusId, film.id)
                                     DetailPlaybackMetrics.timeline.click()
                                     if (readyHit != null) {
                                         val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
