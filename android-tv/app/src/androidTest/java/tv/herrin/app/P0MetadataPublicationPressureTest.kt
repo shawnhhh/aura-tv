@@ -88,12 +88,13 @@ class P0MetadataPublicationPressureTest {
     @Test fun malformedDetailAndActivityRecreationRetainCachedHomeDuringNetworkLoss(){
         ready();compose.waitUntil(15000){cachedTmdbBrowseTestFilms(InstrumentationRegistry.getInstrumentation().targetContext, token).size>=100}
         compose.onNodeWithTag("nav-电影").performClick()
-        compose.onNodeWithTag("tmdb-rail-movie-hot").performScrollToIndex(0)
         val posters=compose.onAllNodes(SemanticsMatcher("source card"){it.config.getOrElse(SemanticsProperties.TestTag){""}.startsWith("card-tmdb-movie-")})
-        // A cached home no longer hydrates the movie rail at startup. Wait for
-        // the first actual movie card after entering the category; do not click
-        // an empty placeholder while the selected rail restores asynchronously.
+        // Wait for a real card before asking LazyRow to scroll to item zero.
+        // A visible but still empty rail has no legal index, and the previous
+        // scroll ran before the async cache restoration had published a row.
         compose.waitUntil(10000) { runCatching { posters.onFirst().assertExists() }.isSuccess }
+        compose.onNodeWithTag("tmdb-rail-movie-hot").performScrollToIndex(0)
+        posters.onFirst().assertExists()
         val previousSearch=SourceSearchDiagnostics.currentStart()
         posters.onFirst().performClick()
         compose.onNodeWithTag("film-detail-list").assertExists()
