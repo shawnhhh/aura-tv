@@ -34,6 +34,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -435,12 +436,21 @@ private fun AuthorizedPlaybackSession(
     // player. Never re-probe or change formats in the player error callback.
     LaunchedEffect(playback, player, lifecycle) {
         if (!playback.whole && needsInitialMimeProbe) {
-            initialMime = withContext(Dispatchers.IO) {
+            val resolvedMime = withContext(Dispatchers.IO) {
                 PlaybackFormatRetry.probeInitialMime(media.uri, media.headers)
             }
-            lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            if (!playback.isClosed) playback.start(media.uri, initialMime,
-                if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
+            // Compose's instrumentation continuation interceptor can resume
+            // an effect on the IO worker. Explicitly return to the player's
+            // application thread before touching lifecycle/UI/player state.
+            withContext(Dispatchers.Main.immediate) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!playback.isClosed) {
+                    initialMime = resolvedMime
+                    playback.start(media.uri, resolvedMime,
+                        if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
+                }
+            }
         }
     }
     // Publish the player from the committed composition, after remember/dispose
