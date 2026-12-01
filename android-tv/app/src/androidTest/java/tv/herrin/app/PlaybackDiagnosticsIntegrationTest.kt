@@ -443,12 +443,19 @@ class PlaybackDiagnosticsIntegrationTest {
         }
     }
 
-    @Test fun transientHlsServerErrorFallsBackToExtensionlessMp4WithoutInheritingManifestMime() {
+    @Test fun transientHlsServerErrorTerminatesWithoutRequestingBackup() {
         fixtures { server, requests ->
-            launch(server, "/transient.m3u8", "/mp4").use(::frames)
-            assertTrue(requests.contains("/transient.m3u8"))
-            assertTrue("Temporary 503 may move to the explicitly supplied backup",
-                requests.contains("/mp4"))
+            launch(server, "/transient.m3u8", "/mp4").use {
+                compose.waitUntil(30_000) {
+                    runCatching { compose.onNodeWithTag("player-error")
+                        .assertTextContains("HTTP 503", substring = true) }.isSuccess
+                }
+                compose.waitForIdle()
+                assertTrue(requests.contains("/transient.m3u8"))
+                assertFalse("H-023 forbids automatic backup after terminal HTTP 503",
+                    requests.contains("/mp4"))
+            }
+            assertFalse(requests.contains("/mp4"))
         }
     }
 
