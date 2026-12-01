@@ -17,6 +17,7 @@ internal class PersonalLibrary(context: Context) {
         object : HerrinPersonalSource {
             override val id = "personal:${c.id}"
             override val type = HerrinSourceType.NAS
+            override val displayName = c.name
             override val discoveryFingerprint = SourceHealthIndex.digest(listOf(c.id, c.endpoint, c.username,
                 c.domain, c.encryption, c.rootPath, c.basePath,
                 index.folders(c.id).filter { it.enabled }.map { it.id }.sorted()).joinToString("\u0000"))
@@ -47,7 +48,7 @@ internal class PersonalLibrary(context: Context) {
             playbackEpisodes = listOf(PlaybackEpisode(episode ?: 1, row.getString("name"),
                 listOf(PlaybackLine(sourceId, c.name, "personal:${row.getString("id")}")))))
         return HerrinSourceMovie(sourceId, HerrinSourceType.NAS, film, type,
-            season = row.optInt("season").takeIf { it > 0 }, episode = episode,
+            season = row.optInt("season", -1).takeIf { it >= 0 }, episode = episode,
             resolutionClaim = HerrinFilmIdentityMatch.resolutionClaim(row.getString("name")),
             hdrClaim = Regex("(?i)(?:^|[ ._-])(HDR|HDR10|DV)(?:$|[ ._-])").containsMatchIn(row.getString("name")))
     }

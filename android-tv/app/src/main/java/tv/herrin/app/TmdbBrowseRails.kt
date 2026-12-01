@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -93,7 +92,7 @@ private fun TmdbBrowsePageRails(
                 }
                 LazyRow(state = rail, modifier = Modifier.testTag("tmdb-rail-$key"),
                     contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    itemsIndexed(films, key = { _, f -> f.id }) { index, film ->
+                    items(films, key = { it.id }) { film ->
                         val tag = TmdbBrowseFocus.tag(page, key, film.id, hasRecent)
                         DisposableEffect(tag) {
                             onDispose { state.attachedPosters.remove(tag) }
@@ -145,7 +144,7 @@ private fun TmdbBrowsePageRails(
                                             currentCoroutineContext().ensureActive()
                                             val targetFilms = currentLists.firstOrNull { it.first == targetKey }?.second.orEmpty()
                                             if (targetFilms.isEmpty()) return@launch
-                                            val n = index.coerceAtMost(targetFilms.lastIndex)
+                                            val n = 0
                                             val id = targetFilms[n].id
                                             val targetTag = TmdbBrowseFocus.tag(page, targetKey, id,
                                                 page == TmdbBrowsePage.HOME &&
@@ -170,25 +169,23 @@ private fun TmdbBrowsePageRails(
                                 } else false
                             }, reduced, onFocus = { restorePending = null; requestedForFocus = null; focusedPoster = film.id; state.focus(key); onFocus(film, tag) }, onClick = { onOpen(film, tag) })
                     }
-                    if (spec != null && status != null && (status.error || status.unknown > 0)) item(key = "retry") {
-                        TvButton("重试此栏目", Modifier.testTag("tmdb-retry-$key"), reduced = reduced, onFocus = { focusedPoster = null }) {
-                            if (!status.loading) scope.launch { state.retry(spec) }
-                        }
-                    }
-                    if (spec != null && status != null && status.hasMore) item(key = "next") {
-                        TvButton(if (status.loading) "加载中…" else if (status.error) "重试此栏目" else "加载更多",
-                            Modifier.testTag("tmdb-more-$key"), reduced = reduced, onFocus = { focusedPoster = null }) {
-                            if (!status.loading) scope.launch { if (status.error) state.retry(spec) else state.more(spec) }
-                        }
+                    if (films.isNotEmpty() && status?.loading == true) item(key = "loading") {
+                        CircularProgressIndicator(Modifier.size(20.dp).testTag("tmdb-loading-$key"), strokeWidth = 2.dp)
                     }
                 }
-                if (spec != null) LaunchedEffect(key, films.size, status?.hasMore, status?.loading) {
-                    snapshotFlow { (rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to focusedPoster }.distinctUntilChanged().collect { (last, focused) ->
-                        if (films.size >= 6 && focused != null && requestedForFocus != focused && films.takeLast(2).any { it.id == focused } && last >= films.size - 2 && status?.hasMore == true && !status.loading && !status.error) {
+                if (spec != null) LaunchedEffect(spec, rail) {
+                    snapshotFlow {
+                        val current = state.row(spec)
+                        val last = rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        val focused = focusedPoster
+                        Triple(current, last, focused)
+                    }.collect { (current, last, focused) ->
+                        if (current.entries.isNotEmpty() && focused != null && requestedForFocus != focused &&
+                            current.entries.takeLast(3).any { it.film.id == focused } &&
+                            last >= (current.entries.size - 3).coerceAtLeast(0) &&
+                            current.hasMore && !current.loading && !current.error) {
                             requestedForFocus = focused
-                            // Loading changes this observer's keys. The request must outlive
-                            // that observer, and duplicate pages cannot retrigger it forever.
-                            scope.launch { state.more(spec) }
+                            state.more(spec)
                         }
                     }
                 }

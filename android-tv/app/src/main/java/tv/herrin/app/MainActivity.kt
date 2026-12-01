@@ -1854,9 +1854,15 @@ private fun Herrin(startup: StartupPresentation) {
                                             ep.number == saved.episode && ep.lines.any { it.first == saved.line }
                                         } }
                                 }
-                                val first = if (selection != null && snapshot.expanding) null else
-                                    snapshot.readyRoutes.firstOrNull { it.nodeId in snapshot.selectableNodeIds }
-                                        ?.let { route -> snapshot.hits.firstOrNull { it.key == route.hitKey } }
+                                val selectable = snapshot.hits.filter { it.node.id in snapshot.selectableNodeIds }
+                                val local = selectable.firstOrNull { it.node.bundledPersonalLayout }
+                                val awaitingLocal = rankedNodes.any { it.bundledPersonalLayout &&
+                                    (snapshot.outcomes[it.id] in setOf(null, HerrinSourceDiscovery.Outcome.SEARCHING) ||
+                                        snapshot.outcomes[it.id] == HerrinSourceDiscovery.Outcome.FOUND &&
+                                        snapshot.hits.any { hit -> hit.node.id == it.id && hit.key !in snapshot.detailed }) }
+                                val first = local ?: selectable.firstOrNull()?.takeUnless {
+                                    awaitingLocal || selection != null && snapshot.expanding
+                                }
                                 (restored ?: first)?.let { ready ->
                                     tmdbState.autoLayoutSelected[targetId] = planRevision
                                     tmdbState.selectedDiscoveryNode[targetId] = ready.node.id
@@ -2967,14 +2973,12 @@ private fun Herrin(startup: StartupPresentation) {
     DisposableEffect(screen, category) {
         onDispose { posterFocusJob[0]?.cancel(); posterFocusJob[0] = null }
     }
-    fun transferPosterFocus(from: LazyListState, to: LazyListState,
-                            fromIndex: Int, destination: List<Film>, prefix: String,
+    fun transferPosterFocus(to: LazyListState, destination: List<Film>, prefix: String,
                             vertical: androidx.compose.foundation.ScrollState, toBottom: Boolean) {
         if (destination.isEmpty()) return
         posterFocusJob[0]?.cancel()
-        val index = fromIndex.coerceIn(0, destination.lastIndex)
-        val sourceOffset = from.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.index == fromIndex }?.offset?.coerceAtLeast(0) ?: 0
+        val index = 0
+        val sourceOffset = 0
         val target = "$prefix${displayKey(destination[index])}"
         // Cancelled jobs do not hold a global boolean lock. Rapid alternating
         // UP/DOWN requests can supersede pending layout/focus restoration.
@@ -3110,6 +3114,24 @@ private fun Herrin(startup: StartupPresentation) {
         screen = "detail"
     }
     fun openMovie(item: Film) {
+        if (item.id.startsWith("personal-index:")) {
+            val canonical = item.indexedTmdbKey
+            if (canonical != null) {
+                val metadata = item.copy(id = canonical, playbackEpisodes = emptyList(), subtitle = "")
+                tmdbState.tmdbResolved.putIfAbsent(canonical, metadata)
+                openMovie(metadata)
+            } else {
+                val selection = PersonalMediaPlaybackEntry.from(item)
+                if (selection == null) personalOpenNotice = true
+                else {
+                    tmdbState.selectPersonal(selection)
+                    activeCmsSite = null
+                    spiderActive = false
+                    details(selection.film)
+                }
+            }
+            return
+        }
         if (screen == "search") tmdbState.searchReturnFocus = "card-${item.id}"
         // Index only the title actually selected by the user. Its original
         // source proof stays intact; normal detail/replay validation still owns it.
@@ -3686,7 +3708,7 @@ private fun Herrin(startup: StartupPresentation) {
                     isSearch -> "search-input"
                     category == "直播" -> if (liveChannels.isEmpty()) "live-config" else "live-group-all"
                     category == "我的" -> "my-manage-personal-sources"
-                    category == "Top 250" -> if (railFilms.isEmpty()) "top250-retry" else
+                    category == "Top 250" -> if (railFilms.isEmpty()) null else
                         "card-${displayKey(railFilms.getOrNull(railState.firstVisibleItemIndex) ?: railFilms.first())}"
                     tmdbPrimary && catalogFilms.isEmpty() -> "tmdb-home-retry"
                     sourceConfigured && catalogFilms.isEmpty() -> null
@@ -3881,8 +3903,6 @@ private fun Herrin(startup: StartupPresentation) {
                         Spacer(Modifier.height(24.dp))
                         Text("直播中心", fontSize = 34.sp, fontWeight = FontWeight.Bold,
                             color = Color.White)
-                        Text("你授权的频道 · HTTPS M3U · 可选 XMLTV / .xml.gz 节目预览",
-                            fontSize = 13.sp, color = Color(0xFFBDC8D6))
                         Spacer(Modifier.height(18.dp))
                     } else if (category == "Top 250") {
                         Spacer(Modifier.height(56.dp))
@@ -3902,14 +3922,6 @@ private fun Herrin(startup: StartupPresentation) {
                             Text("暂无排行榜", modifier = Modifier.testTag("top250-network-status"),
                                 color = Color(0xFFC4CEDD), fontSize = 15.sp)
                             Spacer(Modifier.height(12.dp))
-                            TvButton("重新加载 Top250",
-                                modifier = Modifier.testTag("top250-retry")
-                                    .focusRequester(requester("top250-retry")),
-                                reduced = reduceMotion) {
-                                if (tmdbConnectivity == TmdbProbeState.CONNECTED)
-                                    tmdbState.tmdbTop250RetryEpoch++
-                                else tmdbProbeEpoch++
-                            }
                             if (metadataToken.isBlank()) TvButton("配置 TMDB 令牌",
                                 modifier = Modifier.testTag("top250-token-settings"),
                                 reduced = reduceMotion) {
@@ -4005,25 +4017,8 @@ private fun Herrin(startup: StartupPresentation) {
                             focus = { item, tag -> focusId = tag; filmId = item.id },
                             open = { item, tag, resumePersonal ->
                                 focusId = tag
-                                if (item.id.startsWith("personal-index:")) {
-                                    val selected = PersonalMediaPlaybackEntry.from(item)
-                                    if (selected == null) personalOpenNotice = true
-                                    else {
-                                        tmdbState.selectPersonal(selected)
-                                        activeCmsSite = null
-                                        spiderActive = false
-                                        if (item.playbackEpisodes.sumOf { it.lines.size } > 1) details(selected.film)
-                                        else {
-                                            DetailPlaybackMetrics.timeline.click()
-                                            tmdbBrowseReturn = PlaybackReturnContext("browse", category, tag, item.id)
-                                            filmId = selected.film.id
-                                            episode = selected.episode
-                                            line = selected.line
-                                            screen = "player"
-                                            HerrinPlaybackDiagnosticJournal.record("LOOKUP", "PERSONAL_PLAY_INTENT")
-                                        }
-                                    }
-                                } else if (resumePersonal) playIntent(item) else openMovie(item)
+                                if (item.id.startsWith("personal-index:")) openMovie(item)
+                                else if (resumePersonal) playIntent(item) else openMovie(item)
                             }, correct = { personalMatch = it })
                     } else if (independentPage != null) {
                         TmdbBrowseRails(tmdbBrowseState, independentPage,
@@ -4033,7 +4028,7 @@ private fun Herrin(startup: StartupPresentation) {
                             onOpen = { item, tag ->
                                 val browseOrigin = PlaybackReturnContext("browse", category, tag, item.id)
                                 val recent = independentPage == TmdbBrowsePage.HOME && tag == "card-${item.id}" && railFilms.any { it.id == item.id }
-                                if (recent) playIntent(item) else openMovie(item)
+                                if (recent && !item.id.startsWith("personal-index:")) playIntent(item) else openMovie(item)
                                 tmdbBrowseReturn = browseOrigin
                                 tmdbState.resumeSourceFilm = item.id.takeIf { recent }
                             }, restoreFocus = pendingToolbarFocus ?: focusId)
@@ -4312,7 +4307,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         true
                                     } else if (homeRail && event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
-                                        transferPosterFocus(railState, recommendState, index,
+                                        transferPosterFocus(recommendState,
                                             recommendedFilms, "recommend-", browseScroll, true)
                                         true
                                     } else false
@@ -4320,8 +4315,8 @@ private fun Herrin(startup: StartupPresentation) {
                                 .focusRequester(requester("card-${displayKey(item)}")), reduceMotion,
                                 onFocus = { filmId = item.id; heroSelections[category] = item.id; focusId = "card-${displayKey(item)}" }, onClick = {
                                     val recent = !isSearch && category == "首页" && recentIndexFilms.any { it.id == item.id }
-                                    if (recent) playIntent(item) else openMovie(item)
-                                    tmdbState.resumeSourceFilm = item.id.takeIf { recent }
+                                    if (recent && !item.id.startsWith("personal-index:")) playIntent(item) else openMovie(item)
+                                    tmdbState.resumeSourceFilm = item.id.takeIf { recent && !item.id.startsWith("personal-index:") }
                                 },
                                 progress = if (!isSearch && category == "首页") {
                                     remember(item.id, showCatalog, catalogScope, screen) {
@@ -4357,7 +4352,7 @@ private fun Herrin(startup: StartupPresentation) {
                                                     withFrameNanos { }
                                                     runCatching { requester("details").requestFocus() }
                                                 }
-                                            } else transferPosterFocus(recommendState, railState, index,
+                                            } else transferPosterFocus(railState,
                                                 railFilms, "card-", browseScroll, false)
                                             true
                                         } else false
@@ -4834,7 +4829,7 @@ private fun Herrin(startup: StartupPresentation) {
                             item { Spacer(Modifier.height(0.dp)) }
                         }
                         if (settingsTvBoxOnly && settingsModule == "个人媒体库") {
-                            item { PersonalProtocolTabs(personalProtocol, reduceMotion, requester("personal-name")) { personalProtocol = it } }
+                            item { PersonalProtocolTabs(personalProtocol, reduceMotion) { personalProtocol = it } }
                             item {
                                 PersonalLibrarySettings(personalProtocol, nameFocus = requester("personal-name"),
                                     onChanged = { personalSourceConfigEpoch++ })

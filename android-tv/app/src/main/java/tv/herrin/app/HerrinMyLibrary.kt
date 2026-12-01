@@ -15,6 +15,10 @@ internal object HerrinMyLibrary {
         val aliases = buildMap {
             for (work in library) {
                 put(work.id, work)
+                work.indexedAliases.filter(String::isNotBlank).forEach { alias ->
+                    put(alias, work)
+                    if (alias.startsWith("personal-index:")) put(alias.replace("personal-index:", "personal-"), work)
+                }
                 put("personal-" + work.id.removePrefix("personal-index:"), work)
                 for (line in work.playbackEpisodes.flatMap { it.lines }) {
                     put(line.uri, work)

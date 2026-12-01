@@ -42,13 +42,20 @@ internal object PersonalMediaMatching {
         val expected = names.map { ArtworkTitle.normalize(canonical(it)) }.filter { it.isNotEmpty() }.distinct()
         val byIdentity = candidates.groupBy(discovery::identity).filterKeys { it != null && (type == null || it.first == type) }
         fun namesOf(film: Film): List<String> = filmNames(film) +
-            aliases[discovery.identity(film)].orEmpty().map { ArtworkTitle.normalize(canonical(it)) }
+            discovery.identity(film)?.let(aliases::get).orEmpty().map { ArtworkTitle.normalize(canonical(it)) }
         val exact = byIdentity.mapNotNull { (_, entries) ->
             val known = entries.firstOrNull { it.year.isNotBlank() } ?: entries.first()
             if (year != null && known.year.toIntOrNull() != year) return@mapNotNull null
             known.takeIf { entries.any { candidate -> namesOf(candidate).any { it in expected } } }
         }
         if (exact.isNotEmpty()) return Decision(exact.singleOrNull(), exact.size > 1)
+        val partial = byIdentity.mapNotNull { (identity, entries) ->
+            val lead = entries.firstOrNull() ?: return@mapNotNull null
+            if (year != null && lead.year.toIntOrNull() != year) return@mapNotNull null
+            val official = aliases[identity].orEmpty()
+            lead.takeIf { official.any { alias -> names.any { officialPrefix(it, alias) } } }
+        }
+        if (partial.isNotEmpty()) return Decision(partial.singleOrNull(), partial.size > 1)
         if (!allowApproximate || year == null || type == null) return Decision(null)
         val approximate = byIdentity.mapNotNull { (_, entries) ->
             val dated = entries.firstOrNull { it.year.toIntOrNull() == year } ?: return@mapNotNull null
@@ -57,6 +64,16 @@ internal object PersonalMediaMatching {
             } }
         }
         return Decision(approximate.singleOrNull(), approximate.size > 1)
+    }
+
+    private fun officialPrefix(partial: String, official: String): Boolean {
+        fun words(value: String) = Regex("[a-z]+|[0-9]+").findAll(value.lowercase(java.util.Locale.ROOT))
+            .map { it.value }.toList()
+        if (!partial.matches(Regex("[A-Za-z .:_'-]{15,100}"))) return false
+        val expected = words(partial)
+        val full = words(official)
+        return expected.size >= 3 && full.size > expected.size && full.take(expected.size) == expected &&
+            full.drop(expected.size).none { it.toIntOrNull() != null }
     }
 
     private fun filmNames(film: Film) = listOfNotNull(film.title, film.originalDisplay?.title,

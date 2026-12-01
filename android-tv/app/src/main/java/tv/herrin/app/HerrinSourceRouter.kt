@@ -56,6 +56,7 @@ internal interface HerrinFilmSource {
 
 /** Personal adapters share one source router, playlist builder and existing FongMi player. */
 internal interface HerrinPersonalSource:HerrinFilmSource {
+    val displayName: String get() = if (type == HerrinSourceType.NAS) "NAS" else "云盘"
     val discoveryFingerprint: String get() = SourceHealthIndex.digest(id)
     fun playback(offer:HerrinSourceMovie):PlaybackResult
 }

@@ -68,6 +68,10 @@ internal object PersonalMediaProjection {
             releaseDate = meta.optString("release").takeIf(String::isNotBlank),
             runtimeMinutes = meta.optInt("runtime").takeIf { it > 0 },
             people = people,
+            indexedTmdbKey = row.optInt("tmdb").takeIf { it > 0 }?.let { id ->
+                meta.optString("identityType", if (type in setOf("tv", "anime")) "tv" else "movie")
+                    .takeIf { it in setOf("movie", "tv") }?.let { "tmdb-$it-$id" }
+            },
             tmdbTvId = row.optInt("tmdb").takeIf {
                 it > 0 && meta.optString("identityType", row.optString("type")) == "tv"
             })
@@ -110,28 +114,27 @@ internal object PersonalMediaProjection {
         fun films(): List<Film> = groups.values.map(Group::film)
 
         fun browseFilms(): List<Film> {
-            val seasons = groups.values.filter { it.season != null && it.work != null }
-                .groupBy { it.work }
-            val emitted = mutableSetOf<String>()
-            return groups.values.mapNotNull { group ->
-                val series = group.work ?: return@mapNotNull group.film()
-                val id = "personal-index:" + SourceHealthIndex.digest(series)
-                if (group.season == null) return@mapNotNull group.film().let {
-                    if (series.startsWith("indexed:")) it.copy(id = id) else it
-                }
-                val parts = seasons[series].orEmpty().sortedBy { it.season }
-                if (!emitted.add(series)) return@mapNotNull null
-                val episodes = buildList {
-                    parts.groupBy { requireNotNull(it.season) }.forEach { (season, rows) ->
-                        val numbered = rows.flatMap { it.film().playbackEpisodes }.groupBy { it.number }.toSortedMap()
-                        numbered.forEach { (number, versions) ->
-                            val coordinate = if (season == 1) number else (season + 1) * 1_000 + number
-                            add(PlaybackEpisode(coordinate, "S${season}E$number",
-                                versions.flatMap { it.lines }.distinctBy { it.id }))
+            val grouped = groups.values.groupBy { it.base.indexedTmdbKey ?: it.work ?: it.base.id }
+            return grouped.map { (identity, parts) ->
+                val best = parts.maxBy(Group::score)
+                val legacyIds = parts.flatMap { part ->
+                    listOfNotNull(part.base.id, part.work?.let { "personal-index:" + SourceHealthIndex.digest(it) })
+                }.toSet()
+                val episodes = parts.flatMap { part ->
+                    part.film().playbackEpisodes.map { entry ->
+                        val season = part.season
+                        if (season == null) entry else {
+                            val coordinate = if (season == 1) entry.number else (season + 1) * 1_000 + entry.number
+                            entry.copy(number = coordinate, title = "S${season}E${entry.number}")
                         }
                     }
+                }.groupBy { it.number }.toSortedMap().values.map { versions ->
+                    versions.first().copy(lines = versions.flatMap { it.lines }.distinctBy { it.id })
                 }
-                parts.maxBy(Group::score).base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes)
+                val id = if (best.work != null && (best.season != null || best.work.startsWith("indexed:")))
+                    "personal-index:" + SourceHealthIndex.digest(best.work) else best.base.id
+                best.base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes,
+                    indexedAliases = legacyIds + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
             }
         }
     }

@@ -18,7 +18,7 @@ internal object HerrinDiscoveryNodes {
         val nodes = mutableListOf<HerrinSourceDiscovery.Node>()
         personals.forEach { source ->
             var offers = emptyList<HerrinSourceMovie>()
-            nodes += HerrinSourceDiscovery.Node(source.id, if(source.type == HerrinSourceType.NAS) "NAS" else "云盘", source.type,
+            nodes += HerrinSourceDiscovery.Node(source.id, source.displayName, source.type,
                 search = { source.search(identity).also { offers = it } },
                 details = { offer ->
                     if (offers.isEmpty()) offers = source.search(identity)
