@@ -95,14 +95,18 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
 
     suspend fun more(spec: TmdbRailSpec) {
         val current = row(spec)
-        if (!current.loading && current.hasMore) load(spec, (current.page + 1).coerceAtLeast(1), false)
+        // Do not append a newer page while a first-page refresh is deferred
+        // for the currently focused rail. That would publish part of the
+        // new ordering before the user's focus leaves the old ordering.
+        if (!current.loading && current.hasMore && spec.key !in pending)
+            load(spec, (current.page + 1).coerceAtLeast(1), false)
     }
     suspend fun retry(spec: TmdbRailSpec) = load(spec, failedPages[spec.key] ?: if (row(spec).page == 0) 1 else row(spec).page, true)
     private suspend fun load(spec: TmdbRailSpec, page: Int, force: Boolean) = loads.getOrPut(spec.key) { Mutex() }.withLock {
         // A replacement LaunchedEffect can start before the cancelled owner's
         // finally/catch finishes. Wait for that owner instead of dropping refresh.
         currentCoroutineContext().ensureActive()
-        if (page > 1 && !force && row(spec).page >= page) return@withLock
+        if (page > 1 && (spec.key in pending || (!force && row(spec).page >= page))) return@withLock
         rows[spec.key] = row(spec).copy(loading = true, error = false)
         val publisher = currentCoroutineContext()
         try {
