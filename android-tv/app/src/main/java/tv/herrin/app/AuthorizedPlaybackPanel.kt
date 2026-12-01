@@ -33,6 +33,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -199,7 +202,11 @@ private fun AuthorizedPlaybackSession(
     }
     val latestProgressCallback by rememberUpdatedState(onPlaybackProgress)
     val latestMediaSpecCallback by rememberUpdatedState(onMediaSpecDetected)
-    val initialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
+    val declaredInitialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
+    var initialMime by remember(media) { mutableStateOf(declaredInitialMime) }
+    val needsInitialMimeProbe = remember(media) {
+        declaredInitialMime == null && PlaybackFormatRetry.needsInitialMimeProbe(media.uri)
+    }
     val candidateCount = 1 + media.alternateUris.size
     val journey = remember(media) { PlaybackJourneyTrace() }
     val playback = remember(media.kernelPlayback?.session ?: media, context, lifecycle) {
@@ -412,7 +419,7 @@ private fun AuthorizedPlaybackSession(
         // Start only after this composition has committed and the outgoing
         // effect has released its session. Starting inside remember overlaps
         // prepare/play with the previous player's teardown during inline swaps.
-        if (!playback.whole) playback.start(media.uri, initialMime,
+        if (!playback.whole && !needsInitialMimeProbe) playback.start(media.uri, initialMime,
             if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
         onDispose {
             discardHoldSeek()
@@ -421,6 +428,19 @@ private fun AuthorizedPlaybackSession(
             session.release()
             if (currentMediaSession === session) currentMediaSession = null
             playback.close()
+        }
+    }
+    // Resolve the selected extensionless URL before its first prepare. The
+    // composition owns this job, so a Back/episode change cannot start an old
+    // player. Never re-probe or change formats in the player error callback.
+    LaunchedEffect(playback, player, lifecycle) {
+        if (!playback.whole && needsInitialMimeProbe) {
+            initialMime = withContext(Dispatchers.IO) {
+                PlaybackFormatRetry.probeInitialMime(media.uri, media.headers)
+            }
+            lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            if (!playback.isClosed) playback.start(media.uri, initialMime,
+                if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
         }
     }
     // Publish the player from the committed composition, after remember/dispose
