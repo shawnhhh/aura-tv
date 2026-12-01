@@ -121,6 +121,32 @@ class TmdbBrowseRepositoryTest {
         assertEquals(paged.size, paged.toSet().size)
     }
 
+    @Test fun focusedPaginationDoesNotPublishDeferredReplacementIdentities(): Unit = runBlocking {
+        val fixture = TmdbBrowseFixture()
+        val state = TmdbBrowseState(TmdbBrowseRepository(fixture), "fixture")
+        val spec = TmdbRailSpec(TmdbBrowsePage.HOME, TmdbRailKind.HOT)
+        state.refresh(TmdbBrowsePage.HOME)
+        val initial = state.row(spec).entries.map { it.film.id }
+        assertTrue(initial.contains("tmdb-movie-11"))
+        assertFalse(initial.contains("tmdb-movie-12"))
+        state.focus(spec.key)
+        fixture.variant = 1
+        state.refresh(TmdbBrowsePage.HOME, true)
+        state.more(spec)
+        val paged = state.row(spec).entries.map { it.film.id }
+        assertEquals(2, state.row(spec).page)
+        assertEquals(initial, paged.take(initial.size))
+        assertFalse("Deferred refresh must not leak through overlapping next page",
+            paged.contains("tmdb-movie-12"))
+        assertTrue("Real new page content must remain available", paged.size > initial.size)
+        state.focus(null)
+        val refreshed = state.row(spec).entries.map { it.film.id }
+        assertTrue(refreshed.contains("tmdb-movie-12"))
+        assertTrue(refreshed.containsAll(paged))
+        assertEquals(refreshed.size, refreshed.toSet().size)
+        assertEquals(2, state.row(spec).page)
+    }
+
     @Test fun failedNextPageRetryRequestsFailedPageAndRetainsContent(): Unit = runBlocking {
         val fixture = TmdbBrowseFixture()
         val state = TmdbBrowseState(TmdbBrowseRepository(fixture), "fixture")
