@@ -5287,6 +5287,9 @@ private fun Herrin(startup: StartupPresentation) {
                                     .focusProperties { right = requester("detail-favorite") },
                                     selected = true, reduced = reduceMotion,
                                     onFocus = { if (screen == "detail") focusId = "detail-play-cta" }) {
+                                    // Touch and accessibility activation can arrive without a focus event.
+                                    // The return destination is the playback entry the user activated.
+                                    focusId = "detail-play-cta"
                                     DetailPlaybackMetrics.timeline.click()
                                     if (readyHit != null) {
                                         val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
