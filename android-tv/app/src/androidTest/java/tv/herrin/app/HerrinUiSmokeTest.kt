@@ -511,14 +511,31 @@ class HerrinUiSmokeTest {
             capture("tvbox-applied-home")
         }
     }
+    private fun serveLiveFixture(server: MockWebServer, playlistPath: String, playlist: String): java.util.concurrent.atomic.AtomicInteger {
+        val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("synthetic.mp4")
+            .use { it.readBytes() }
+        val playlistReads = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path == playlistPath -> {
+                    playlistReads.incrementAndGet()
+                    MockResponse().setHeader("Content-Type", "audio/x-mpegurl").setBody(playlist)
+                }
+                request.path?.matches(Regex("/[a-z0-9-]+[.]mp4")) == true ->
+                    MockResponse().setHeader("Content-Type", "video/mp4").setBody(okio.Buffer().write(bytes))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        return playlistReads
+    }
+
     @Test fun applyingLiveSourcePopulatesLiveTabWithoutHttpToggle() {
         MockWebServer().use { server ->
             server.start()
-            server.enqueue(MockResponse().setHeader("Content-Type", "audio/x-mpegurl")
-                .setBody("""#EXTM3U
+            val reads = serveLiveFixture(server, "/live.m3u", """#EXTM3U
 #EXTINF:-1 group-title="新闻",家庭新闻台
-http://example.org/live/channel.m3u8
-"""))
+${server.url("/news.mp4")}
+""")
             focus("settings"); key(KeyEvent.KEYCODE_DPAD_CENTER)
             val settings = compose.onNodeWithTag("settings-list")
             compose.onNodeWithTag("settings-module-直播源").performClick()
@@ -540,7 +557,8 @@ http://example.org/live/channel.m3u8
             key(KeyEvent.KEYCODE_DPAD_LEFT)
             compose.onNodeWithTag("live-channel-drawer").assertIsDisplayed()
             compose.onNodeWithTag("live-drawer-channel-0").assertTextContains("家庭新闻台")
-            assertEquals(1, server.requestCount)
+            assertEquals(1, reads.get())
+            assertTrue("Live playback requests the controlled channel", server.requestCount > 1)
         }
     }
     @Test fun spiderOnlySourceDoesNotSilentlyFallBackToDemoFilms() {
@@ -1158,16 +1176,15 @@ http://example.org/live/channel.m3u8
         val server = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
         val playlist = """#EXTM3U
             #EXTINF:-1 group-title="新闻",新闻一
-            https://licensed.example.org/news1.m3u8
+            ${server.url("/news1.mp4")}
             #EXTINF:-1 group-title="体育",体育一
-            https://licensed.example.org/sports.m3u8
+            ${server.url("/sports.mp4")}
             #EXTINF:-1 group-title="新闻",新闻二
-            https://licensed.example.org/news2.m3u8
+            ${server.url("/news2.mp4")}
             #EXTINF:-1,独立台
-            https://licensed.example.org/other.m3u8
+            ${server.url("/other.mp4")}
         """.trimIndent()
-        server.enqueue(MockResponse().setHeader("Content-Type", "audio/x-mpegurl")
-            .setBody(playlist))
+        val reads = serveLiveFixture(server, "/channels.m3u", playlist)
         try {
             HttpsURLConnection.setDefaultSSLSocketFactory(clientTls.sslSocketFactory())
             Preferences(compose.activity).livePlaylistUrl = server.url("/channels.m3u").toString()
@@ -1213,6 +1230,7 @@ http://example.org/live/channel.m3u8
             compose.onNodeWithTag("live-channel-drawer").assertIsDisplayed()
             compose.onNodeWithTag("live-drawer-all").assertExists()
             key(KeyEvent.KEYCODE_BACK)
+            assertEquals(1, reads.get())
             capture("live-fullscreen-left-drawer")
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previousTls)
@@ -1230,16 +1248,15 @@ http://example.org/live/channel.m3u8
         val server = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
         val playlist = """#EXTM3U
             #EXTINF:-1 tvg-id="news-main" group-title="新闻",新闻台
-            https://licensed.example.org/news.m3u8
+            ${server.url("/news.mp4")}
             #EXTINF:-1 tvg-id="SPORT-HD" group-title="体育",体育台
-            https://licensed.example.org/sport.m3u8
+            ${server.url("/sport.mp4")}
             #EXTINF:-1 tvg-id="music-1" group-title="音乐",音乐台
-            https://licensed.example.org/music.m3u8
+            ${server.url("/music.mp4")}
         """.trimIndent()
         try {
             HttpsURLConnection.setDefaultSSLSocketFactory(clientTls.sslSocketFactory())
-            server.enqueue(MockResponse().setHeader("Content-Type", "audio/x-mpegurl")
-                .setBody(playlist))
+            val reads = serveLiveFixture(server, "/licensed.m3u", playlist)
             Preferences(compose.activity).livePlaylistUrl = server.url("/licensed.m3u").toString()
             compose.activityRule.scenario.recreate()
             compose.waitUntil(10000) {
@@ -1261,7 +1278,7 @@ http://example.org/live/channel.m3u8
             query.performImeAction()
             compose.onNodeWithTag("live-drawer-channel-0").performClick()
             compose.onNodeWithTag("live-playing-name").assertTextEquals("体育台")
-            assertTrue("Live search must not request another playlist", server.requestCount == 1)
+            assertTrue("Live search must not request another playlist", reads.get() == 1)
             capture("live-drawer-search-and-switch")
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previousTls)
