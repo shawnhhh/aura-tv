@@ -351,19 +351,22 @@ class TvBoxSpiderService : Service() {
                             arg1 = id; replyTo = incoming
                             data = Bundle().apply { putString("ticket", ticket) }
                         })
-                    }, {
+                    }, { cancelled ->
                         if (activeOperation == id && operation != SpiderIpc.ACTIVITY_SELF_TEST) {
-                            retiring = true
+                            operations[id]?.cancel()
                             runCatching { reply.send(Message.obtain(null, operation).apply {
                                 arg1 = id
                                 data = Bundle().apply {
-                                    putString("payload", SpiderIpc.error("授权未完成，请重试。")
+                                    putString("payload", SpiderIpc.error(if (cancelled)
+                                        SpiderAuthorizationProtocol.CANCELLED_RESULT else "AUTH_WINDOW_FAILED")
                                         .put("authorizationEnded", true).toString())
                                 }
                             }) }
-                            operations[id]?.cancel()
-                            watchdog.schedule({ android.os.Process.killProcess(android.os.Process.myPid()) },
-                                250, TimeUnit.MILLISECONDS)
+                            watchdog.schedule({
+                                // A cooperative provider keeps its original signed-in Spider.
+                                // Only the exact operation still stuck in plugin code is killed.
+                                if (activeOperation == id) android.os.Process.killProcess(android.os.Process.myPid())
+                            }, 500, TimeUnit.MILLISECONDS)
                         }
                     }, { waiting -> if (foregroundAuthorization) armWatchdog(waiting) })
                     try {
@@ -838,7 +841,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                 if (startedGeneration == generation) return@withLock result
                 if (result is SpiderResult.Ready)
                     return@withLock SpiderResult.Failure("Spider 会话已变化，请重试")
-                if (attempt == 1 || lastTransportFault == null ||
+                if (operation == SpiderIpc.PLAY || attempt == 1 || lastTransportFault == null ||
                     kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget] != null)
                     return@withLock result
                 delay(400L) // Cancellation propagates; leaving playback never rebinds later.
@@ -891,13 +894,13 @@ internal class TvBoxSpiderBridge(context: Context) {
             } catch (timeout: TimeoutCancellationException) {
                 retire(server,id)
                 retiredUntil = android.os.SystemClock.uptimeMillis() + 450
-                sourceSession.revoke()
+                if (operation != SpiderIpc.PLAY) sourceSession.revoke()
                 invalidate("Spider 操作超时，请重新应用站点", TransportFault.TIMEOUT)
                 throw timeout
             } catch (cancel: CancellationException) {
                 retire(server,id)
                 retiredUntil = android.os.SystemClock.uptimeMillis() + 450
-                sourceSession.revoke()
+                if (operation != SpiderIpc.PLAY) sourceSession.revoke()
                 invalidate("Spider 旧请求已取消，正在回收执行会话")
                 throw cancel
             } catch (error: android.os.RemoteException) {
@@ -1049,50 +1052,22 @@ internal class TvBoxSpiderBridge(context: Context) {
                 val authorizedSiteKey = runCatching {
                     lastBrowse?.let { SpiderIpc.readSite(JSONObject(it).getJSONObject("site")).key }
                 }.getOrNull().orEmpty()
-                if (ready is PlaybackResult.Ready)
+                if (ready is PlaybackResult.Ready) {
                     HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_RETURNED")
+                    val headers = ready.media.headers.keys
+                    HerrinPlaybackDiagnosticJournal.record("SOURCE",
+                        if (NativeFongMiRoute.isNativeProxy(ready.media.uri)) "FINAL_PROXY_MEDIA" else "FINAL_REMOTE_MEDIA",
+                        "URL_COUNT=${1 + ready.media.alternateUris.size} " +
+                            "UA=${if (headers.any { it.equals("User-Agent", true) }) 1 else 0} " +
+                            "REFERER=${if (headers.any { it.equals("Referer", true) }) 1 else 0} " +
+                            "CREDENTIAL=${if (headers.any { it.equals("Cookie", true) || it.equals("Authorization", true) }) 1 else 0}")
+                }
                 if (ready is PlaybackResult.Ready &&
                     NativeFongMiRoute.isNativeProxy(ready.media.uri)) {
-                    val source = lastBrowse
-                    val responseGeneration = generation
                     val health = probePlayback(ready.media.uri, authorizedSiteKey, invocation)
                         ?: return PlaybackResult.Unavailable("Spider 会话已结束或变化，已取消健康检查结果")
-                    if (health != NativeFongMiRoute.Health.READY &&
-                        !FongMiPlaybackRecovery.canRebuildProxy(health.name)) {
-                        PlaybackResult.Unavailable("本机 Spider 代理健康检查失败（PROXY_${health.name}）")
-                    } else if (health != NativeFongMiRoute.Health.READY) {
-                        // The remote process can die between returning playerContent
-                        // and the Media3 connection. Explicitly invalidate its
-                        // bound session and retry at most once from the last
-                        // previously approved source, never an arbitrary URL.
-                        val rememberedSource = source
-                        val retired = withContext(Dispatchers.Main.immediate) {
-                            if (!sourceSession.isCurrent(invocation) || generation != responseGeneration ||
-                                lastBrowse != rememberedSource) false
-                            else { invalidate("Spider 播放代理连接失效"); true }
-                        }
-                        if (!retired) return PlaybackResult.Unavailable("Spider 会话已变化，已取消代理重建")
-                        delay(400L)
-                        if (rememberedSource == null || lastBrowse != rememberedSource)
-                            return PlaybackResult.Unavailable("Spider 会话已结束或变化，已取消恢复")
-                        when (val retried = request(SpiderIpc.PLAY, payload, invocation)) {
-                            is SpiderResult.Failure -> PlaybackResult.Unavailable(
-                                "本机 Spider 代理重连失败（PROXY_${health.name}）；" +
-                                    retried.message)
-                            is SpiderResult.Ready -> {
-                                val fixed = SpiderIpc.readPlayback(retried.value, allowHttp)
-                                if (fixed is PlaybackResult.Ready &&
-                                    NativeFongMiRoute.isNativeProxy(fixed.media.uri)) {
-                                    val retriedHealth = probePlayback(fixed.media.uri, authorizedSiteKey, invocation)
-                                        ?: return PlaybackResult.Unavailable("Spider 会话已结束或变化，已取消恢复结果")
-                                    if (retriedHealth != NativeFongMiRoute.Health.READY)
-                                        PlaybackResult.Unavailable(
-                                            "本机 Spider 播放代理无法启动（PROXY_${retriedHealth.name}），请重新应用影视站点")
-                                    else fixed
-                                } else fixed
-                            }
-                        }
-                    } else ready
+                    if (health == NativeFongMiRoute.Health.READY) ready
+                    else PlaybackResult.Unavailable("本机 Spider 代理健康检查失败（PROXY_${health.name}）")
                 } else ready
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -1140,20 +1115,9 @@ internal class TvBoxSpiderBridge(context: Context) {
         cleanupJob = cleanupScope.launch(start = CoroutineStart.UNDISPATCHED) {
             requests.withLock {
                 if (playbackLease.get() != selectedLease || generation != selectedGeneration || lastBrowse != selectedSource) return@withLock
-                if (remote == null && !bound) {
-                    invalidate("Spider 播放会话已结束")
-                    return@withLock
-                }
-                try {
-                    withTimeout(6_000L) {
-                        sendRequest(SpiderIpc.RELEASE_PLAYBACK, JSONObject())
-                    }
-                } catch (_: CancellationException) {
-                    // Explicit close cancels this cleanup. The finally fence
-                    // still releases registrations of this exact generation.
-                } finally {
-                    if (generation == selectedGeneration && lastBrowse == selectedSource)
-                        invalidate("Spider 播放会话已结束")
+                if (remote == null) return@withLock
+                withTimeoutOrNull(6_000L) {
+                    sendRequest(SpiderIpc.RELEASE_PLAYBACK, JSONObject())
                 }
             }
         }

@@ -11,6 +11,15 @@ import java.lang.reflect.InvocationTargetException
 class TvBoxSpiderBridgeTest {
     private val site = TvBoxSite("测试站", true, key = "video", spiderApi = "csp_Demo")
 
+    @Test fun usesHighestExplicitVariantWithPortableUserAgentOnly() {
+        val raw = """{"url":["260p","https://preview.example/v.mp4","4K","https://cdn.example/v.mp4"],"header":{"user-agent":"fixture"}}"""
+        val ready = SpiderVodCodec.player(raw, false) as PlaybackResult.Ready
+        assertEquals("https://cdn.example/v.mp4", ready.media.uri)
+        assertTrue(ready.media.headers.any { it.key.equals("User-Agent", true) && it.value == "fixture" })
+        val bounded = SpiderVodCodec.player(raw.replace("user-agent", "Cookie"), false) as PlaybackResult.Ready
+        assertEquals("https://preview.example/v.mp4", bounded.media.uri)
+    }
+
     @Test fun `reflection errors surface the actual failing Spider dependency`() {
         val nested = InvocationTargetException(IllegalStateException("guard initialization unavailable"))
         assertEquals("IllegalStateException：guard initialization unavailable",

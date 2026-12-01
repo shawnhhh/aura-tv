@@ -159,6 +159,14 @@ public final class SpiderDialog implements LifecycleEventObserver {
             dialog.setCancelable(true);
             dialog.setCanceledOnTouchOutside(flag(json, "cancelable", true));
             dialog.setOnDismissListener(this::onDismiss);
+            dialog.setOnKeyListener((source, code, event) -> {
+                if (code != KeyEvent.KEYCODE_BACK || picker != null && picker.isShowing()) return false;
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled() && !covered) {
+                    // Retire the authorization after this physical key has been consumed by its window.
+                    dialog.getWindow().getDecorView().post(() -> result.complete(null));
+                }
+                return true;
+            });
             activity.getLifecycle().addObserver(this);
             if (!result.isDone()) {
                 showDialog();
@@ -266,6 +274,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
         qrValue = value;
         setMessage(providerMessage);
         qrcode.setImageBitmap(bitmap);
+        qrcode.setAlpha(1f);
         qrcode.setContentDescription("授权二维码");
         qrcode.setVisibility(View.VISIBLE);
     }
@@ -279,18 +288,21 @@ public final class SpiderDialog implements LifecycleEventObserver {
 
     private void expireQr() {
         if (result.isDone() || qrcode == null) return;
-        qrcode.setVisibility(View.GONE);
-        message.setText("二维码已过期，请刷新或返回重试。");
-        message.setVisibility(View.VISIBLE);
-        if (attemptedRefresh || callback == null || action != null) return;
-        for (Map.Entry<Integer, ButtonOptions> control : buttons.entrySet()) {
-            ButtonOptions button = control.getValue();
-            if (button.enabled && !button.close && (button.id.equalsIgnoreCase("refresh") || button.label.equals("刷新"))) {
-                attemptedRefresh = true;
-                onButton(control.getKey(), button);
-                return;
+        if (!attemptedRefresh && callback != null && action == null) {
+            for (Map.Entry<Integer, ButtonOptions> control : buttons.entrySet()) {
+                ButtonOptions button = control.getValue();
+                if (button.enabled && !button.close && (button.id.equalsIgnoreCase("refresh") || button.label.equals("刷新"))) {
+                    attemptedRefresh = true;
+                    // Keep the image area and the window stable while the provider replaces the QR.
+                    qrcode.setAlpha(0.25f);
+                    onButton(control.getKey(), button);
+                    return;
+                }
             }
         }
+        qrcode.setAlpha(0f);
+        message.setText("二维码已过期，请刷新或返回重试。");
+        message.setVisibility(View.VISIBLE);
     }
 
     private void setImage(Object source) {
@@ -652,6 +664,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
     private void applyUpdate(int which, ButtonOptions button, JSONObject patch) throws JSONException {
         if (patch.has("qrcode")) setQRCode(patch.get("qrcode"));
         if (patch.has("qrcode") || patch.has("expiresAt")) scheduleExpiry(patch.optLong("expiresAt", 0L));
+        else if (qrcode != null && qrcode.getAlpha() == 0.25f && attemptedRefresh) expireQr();
         if (patch.has("message")) setMessage(patch.getString("message"));
         if (patch.has("image")) setImage(patch.get("image"));
         applyValues(patch.has("values") ? patch.getJSONObject("values") : null);

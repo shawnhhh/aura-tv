@@ -14,11 +14,20 @@ public final class AuthorizationPrompt {
 
     public static String instruction(String qr, String original) {
         String provider = provider(qr);
-        if (provider != null) return "请使用" + provider + " APP 扫码。";
+        if (provider != null) return "请使用" + provider + "扫码授权";
         if (original != null) {
             String text = original;
             for (int depth = 0; depth < 8 && ASIDE.matcher(text).find(); depth++)
                 text = ASIDE.matcher(text).replaceAll("");
+            if (qr != null && !qr.isBlank() && ACTION.matcher(text).find()) {
+                String matched = null;
+                for (String name : new String[] {"百度网盘", "夸克网盘", "阿里云盘", "115网盘", "UC浏览器"}) {
+                    if (!text.contains(name)) continue;
+                    if (matched != null) { matched = null; break; }
+                    matched = name;
+                }
+                if (matched != null) return "请使用" + matched + "扫码授权";
+            }
             for (String clause : text.split("[\\r\\n。；;，,]+")) {
                 String clean = clause.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
                 if (clean.length() <= 96 && ACTION.matcher(clean).find() && !PRIVATE.matcher(clean).find()
@@ -36,10 +45,11 @@ public final class AuthorizationPrompt {
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null || uri.getHost() == null)
                 return null;
             return switch (uri.getHost().toLowerCase(Locale.ROOT)) {
-                case "quark.cn", "pan.quark.cn", "su.quark.cn" -> "夸克";
+                case "quark.cn", "pan.quark.cn", "su.quark.cn" -> "夸克网盘";
                 case "pan.baidu.com", "passport.baidu.com" -> "百度网盘";
                 case "uc.cn", "drive.uc.cn", "fast.uc.cn", "api.open.uc.cn" -> "UC浏览器";
                 case "aliyundrive.com", "www.aliyundrive.com", "alipan.com", "www.alipan.com", "auth.alipan.com" -> "阿里云盘";
+                case "115.com", "passport.115.com", "qrcodeapi.115.com" -> "115网盘";
                 default -> null;
             };
         } catch (IllegalArgumentException invalidQr) {

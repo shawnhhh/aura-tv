@@ -1,8 +1,6 @@
 package tv.herrin.app
 
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -21,31 +19,31 @@ import org.junit.runner.RunWith
 class M467PlaybackRecoveryTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun goneResultRefreshesOnceAndBudgetSurvivesPlayerReplacement() {
+    @Test fun goneResultTerminatesOnceWithoutRefreshingOrChangingTheSelection() {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(410)
             }
             server.start()
-            val refreshEpoch = mutableIntStateOf(0)
-            val budget = FongMiPlaybackRecovery.Session()
+            val failures = java.util.concurrent.atomic.AtomicInteger()
+            val refreshes = java.util.concurrent.atomic.AtomicInteger()
+            val otherSources = java.util.concurrent.atomic.AtomicInteger()
             compose.setContent {
-                key(refreshEpoch.intValue) {
-                    AuthorizedPlaybackPanel(testDiagnostics = true,
-                        media = PlaybackMedia("http://127.0.0.1:${server.port}/expired.mp4"),
-                        recoverySession = budget,
-                        onRefreshSource = { refreshEpoch.intValue++ },
-                        onBack = {})
-                }
+                AuthorizedPlaybackPanel(testDiagnostics = true,
+                    media = PlaybackMedia("http://127.0.0.1:${server.port}/expired.mp4",
+                        alternateUris = listOf("http://127.0.0.1:${server.port}/lower-quality.mp4")),
+                    onRefreshSource = { refreshes.incrementAndGet() },
+                    onTryOtherSource = { otherSources.incrementAndGet() },
+                    onFailure = { failures.incrementAndGet() },
+                    onBack = {})
             }
-            compose.waitUntil(25_000) {
-                runCatching {
-                    compose.onNodeWithTag("player-error").assertTextContains("HTTP 410", substring = true)
-                }.isSuccess
-            }
-            compose.runOnIdle { assertEquals("Exactly one playerContent refresh", 1, refreshEpoch.intValue) }
-            // Both player generations sent a real request, then automatic recovery stopped.
-            org.junit.Assert.assertTrue(server.requestCount >= 2)
+            compose.waitUntil(25_000) { failures.get() == 1 }
+            compose.onNodeWithTag("player-error").assertTextContains("HTTP 410", substring = true)
+            assertEquals("/expired.mp4", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)?.path)
+            org.junit.Assert.assertNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(1, failures.get())
+            assertEquals(0, refreshes.get())
+            assertEquals(0, otherSources.get())
         }
     }
 

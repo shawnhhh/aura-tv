@@ -142,7 +142,7 @@ internal object FongMiParsePlayback {
                         override fun convertUrl(url: String): String = normalizeMedia?.invoke(url) ?: url
                         override fun selectParsedUrls(raw: String, fallback: String, headers: Map<String, String>): List<String> {
                             val variants = runCatching { JSONObject(raw).opt("url") }.getOrNull()
-                            return SpiderVodCodec.parsedUrls(variants, fallback, allowHttp, headers.isNotEmpty())
+                            return SpiderVodCodec.parsedUrls(variants, fallback, allowHttp, SpiderVodCodec.hasOriginBoundHeaders(headers))
                         }
                         override fun webSupported() = true
                         override fun post(task: Runnable) {

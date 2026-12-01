@@ -10,6 +10,7 @@ import java.util.function.Function
  * No URL polling, cookie/token extraction, browser injection or platform login bypass.
  */
 internal object SpiderAuthorizationProtocol {
+    const val CANCELLED_RESULT = "AUTH_USER_CANCELLED"
     const val MAX_CHARS = 350_000
     const val TIMEOUT_MS = 300_000L
     const val FOREGROUND_LIMIT_MS = 540_000L

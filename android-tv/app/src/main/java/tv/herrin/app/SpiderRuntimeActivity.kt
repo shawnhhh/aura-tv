@@ -31,10 +31,6 @@ class SpiderRuntimeActivity : FragmentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && window.decorView.windowToken != null) SpiderRuntimeActivityHost.ready(ticket, this)
     }
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) SpiderRuntimeActivityHost.cancel(ticket, this)
-    }
     override fun onDestroy() {
         SpiderRuntimeActivityHost.cancel(ticket, this)
         super.onDestroy()
@@ -44,7 +40,7 @@ class SpiderRuntimeActivity : FragmentActivity() {
 
 /** Operation-scoped capability, never an Application cast or cross-process Activity object. */
 internal object SpiderRuntimeActivityHost {
-    private class Owner(val operation: Int, val request: (String) -> Unit, val cancel: () -> Unit,
+    private class Owner(val operation: Int, val request: (String) -> Unit, val cancel: (Boolean) -> Unit,
                         val authorizationActive: (Boolean) -> Unit) {
         val started = android.os.SystemClock.elapsedRealtime()
         val ticket = UUID.randomUUID().toString()
@@ -61,7 +57,7 @@ internal object SpiderRuntimeActivityHost {
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var owner: Owner? = null
 
-    fun begin(operation: Int, request: (String) -> Unit, cancel: () -> Unit,
+    fun begin(operation: Int, request: (String) -> Unit, cancel: (Boolean) -> Unit,
               authorizationActive: (Boolean) -> Unit = {}) {
         val previous = synchronized(lock) { owner.also { owner = Owner(operation, request, cancel, authorizationActive) } }
         previous?.let(::finish)
@@ -104,13 +100,15 @@ internal object SpiderRuntimeActivityHost {
                 current.dialogs.remove(entry)
                 if (owner === current) current.authorizationActive(current.dialogs.isNotEmpty())
             }
-            if (result.isCancelled) abort(current, "AUTH_DIALOG_CANCELLED") else main.post {
-                current.dialogs.lastOrNull()?.takeIf { it.window != null }?.let { remaining ->
-                    remaining.window?.setCovered(false)
-                    main.removeCallbacks(remaining.timeout)
-                    main.postDelayed(remaining.timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
-                }
-            }
+            if (result.isCancelled) abort(current, "AUTH_DIALOG_CANCELLED", cancelled = true)
+            else main.postDelayed({
+                if (synchronized(lock) { owner === current })
+                    current.dialogs.lastOrNull()?.takeIf { it.window != null }?.let { remaining ->
+                        remaining.window?.setCovered(false)
+                        main.removeCallbacks(remaining.timeout)
+                        main.postDelayed(remaining.timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
+                    }
+            }, 180)
         }
         CompletableFuture.runAsync {
             if (result.isDone) return@runAsync
@@ -124,10 +122,27 @@ internal object SpiderRuntimeActivityHost {
                     return@post
                 }
                 val guarded = callback?.let { action -> java.util.function.Function<String, CompletableFuture<String>> { event ->
-                    CompletableFuture.supplyAsync {
-                        check(synchronized(lock) { owner === current } && !result.isDone)
-                        action.apply(event)
-                    }.thenCompose { it }
+                    val task = CompletableFuture<String>()
+                    val provider = java.util.concurrent.atomic.AtomicReference<CompletableFuture<String>>()
+                    result.whenComplete { _, _ ->
+                        task.cancel(true)
+                        provider.get()?.cancel(true)
+                    }
+                    CompletableFuture.runAsync {
+                        if (task.isDone || synchronized(lock) { owner !== current }) return@runAsync
+                        try {
+                            val callbackResult = action.apply(event)
+                            provider.set(callbackResult)
+                            if (task.isCancelled) callbackResult.cancel(true)
+                            else callbackResult.whenComplete { value, failure ->
+                                if (failure == null) task.complete(value)
+                                else task.completeExceptionally(failure)
+                            }
+                        } catch (failure: Exception) {
+                            task.completeExceptionally(failure)
+                        }
+                    }
+                    task
                 } }
                 current.dialogs.filter { it !== entry && it.window != null }.forEach {
                     main.removeCallbacks(it.timeout)
@@ -145,7 +160,7 @@ internal object SpiderRuntimeActivityHost {
                     when {
                         result.isDone -> Unit
                         failure != null -> abort(current, "AUTH_DIALOG_FAILED")
-                        value == null -> abort(current, "AUTH_DIALOG_DISMISSED")
+                        value == null -> abort(current, "AUTH_DIALOG_DISMISSED", cancelled = true)
                         else -> result.complete(value)
                     }
                 }
@@ -203,7 +218,7 @@ internal object SpiderRuntimeActivityHost {
             if (it.result.complete(activity)) SpiderNetworkTrace.event("ACTIVITY_REAL_WINDOW_READY")
         }
     }
-    private fun abort(current: Owner, reason: String) {
+    private fun abort(current: Owner, reason: String, cancelled: Boolean = false) {
         synchronized(lock) {
             if (owner !== current) return
             owner = null
@@ -211,7 +226,7 @@ internal object SpiderRuntimeActivityHost {
         SpiderNetworkTrace.event(reason)
         // Retire the operation before waking a provider waiting on its dialog.
         // A provider swallowing cancellation cannot return admitted media.
-        current.cancel()
+        current.cancel(cancelled)
         finish(current)
     }
 
@@ -219,6 +234,6 @@ internal object SpiderRuntimeActivityHost {
         val current = synchronized(lock) {
             owner?.takeIf { it.ticket == ticket && it.activity.get() === activity }
         } ?: return
-        abort(current, "ACTIVITY_AUTH_CANCELLED")
+        abort(current, "ACTIVITY_AUTH_CANCELLED", cancelled = true)
     }
 }

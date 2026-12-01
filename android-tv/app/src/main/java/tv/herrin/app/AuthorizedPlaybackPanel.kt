@@ -34,9 +34,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,7 +79,7 @@ fun AuthorizedPlaybackPanel(
     /** Re-run the source's playerContent; differs from replaying a stale signed URL. */
     onRefreshSource: (() -> Unit)? = null,
     onTryOtherSource: (() -> Unit)? = null,
-    onSourceExhausted: ((FongMiPlaybackRecovery.Failure, Long) -> Boolean)? = null,
+    onFailure: (() -> Unit)? = null,
     onBack: () -> Unit,
     /** Instrumentation-only diagnostics; never shown in the consumer player. */
     testDiagnostics: Boolean = false,
@@ -98,7 +96,7 @@ fun AuthorizedPlaybackPanel(
     key(media.kernelPlayback?.session ?: media) {
         AuthorizedPlaybackSession(media, onPlayer, startPositionMs, onPlaybackProgress,
             onMediaSpecDetected, isLive, onLiveMenu, focusRestoreEpoch,
-            onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onSourceExhausted, onBack,
+            onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onFailure, onBack,
             testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack)
     }
 }
@@ -118,7 +116,7 @@ private fun AuthorizedPlaybackSession(
     onEpisodeSelection: (() -> Unit)?,
     onRefreshSource: (() -> Unit)?,
     onTryOtherSource: (() -> Unit)?,
-    onSourceExhausted: ((FongMiPlaybackRecovery.Failure, Long) -> Boolean)?,
+    onFailure: (() -> Unit)?,
     onBack: () -> Unit,
     testDiagnostics: Boolean,
     recoverySession: FongMiPlaybackRecovery.Session,
@@ -138,7 +136,6 @@ private fun AuthorizedPlaybackSession(
     var frameSinceSelection by remember(media) { mutableStateOf(false) }
     var kernelSelectedEpisode by remember(media) { mutableStateOf<String?>(null) }
     val metricToken = remember(media) { DetailPlaybackMetrics.timeline.token() }
-    var activeVariant by remember(media) { mutableIntStateOf(0) }
     var shownPosition by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var shownDuration by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var showVerification by remember { mutableStateOf(false) }
@@ -196,18 +193,14 @@ private fun AuthorizedPlaybackSession(
     // Keep updates within one media session, while retaining the old session's
     // callbacks until its DisposableEffect has persisted and released its player.
     // A single shared State would route old onDispose progress into the new episode.
-    val recoveryScope = rememberCoroutineScope()
-    var pendingRecovery by remember { mutableStateOf<Job?>(null) }
-    val latestRefreshSource by rememberUpdatedState(onRefreshSource)
-    val latestSourceExhausted by rememberUpdatedState(onSourceExhausted)
+    val latestFailure by rememberUpdatedState(onFailure)
+    LaunchedEffect(errorMessage != null) {
+        if (errorMessage != null) latestFailure?.invoke()
+    }
     val latestProgressCallback by rememberUpdatedState(onPlaybackProgress)
     val latestMediaSpecCallback by rememberUpdatedState(onMediaSpecDetected)
-    val retries = remember(media, isLive) {
-        PlaybackFormatRetry.Session(media.uri, media.alternateUris, media.declaredMime,
-            allowNotFoundFallback = (isLive && media.headers.isEmpty()) ||
-                media.safeNotFoundFallback)
-    }
-    val candidates = retries.candidates
+    val initialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
+    val candidateCount = 1 + media.alternateUris.size
     val journey = remember(media) { PlaybackJourneyTrace() }
     val playback = remember(media.kernelPlayback?.session ?: media, context, lifecycle) {
         HerrinPlayerSession(context, media, persistTrackPreferences = !testDiagnostics)
@@ -215,9 +208,9 @@ private fun AuthorizedPlaybackSession(
     var kernelFirstFrame by remember(playback) { mutableStateOf(false) }
     val displayPlayer = remember(playback) { mutableStateOf(playback.player) }
     var currentMediaSession by remember(playback) { mutableStateOf<MediaSession?>(null) }
-    val decoderEvidence = remember(playback) { PlaybackDecoderEvidence() }
+    val decoderEvidence = remember(playback) { PlaybackDecoderEvidence(media.diagnosticSessionId) }
     val player = remember(playback, displayPlayer.value) {
-        journey.begin(0, candidates.size, android.os.SystemClock.elapsedRealtime())
+        journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime())
         displayPlayer.value.apply {
             val events = object : Player.Listener {
                 override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
@@ -229,12 +222,18 @@ private fun AuthorizedPlaybackSession(
                             (0 until group.length).any { group.isTrackSelected(it) } },
                         tracks.groups.any { group -> group.type == C.TRACK_TYPE_AUDIO &&
                             (0 until group.length).any { group.isTrackSelected(it) } })
+                    val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "VIDEO_TRACKS_AVAILABLE",
+                        "COUNT=${video.sumOf { it.length }} HEIGHT=${video.maxOfOrNull { group ->
+                            (0 until group.length).filter { group.isTrackSupported(it) }
+                                .maxOfOrNull { group.getTrackFormat(it).height.coerceAtLeast(0) } ?: 0
+                        } ?: 0}", media.diagnosticSessionId)
                     uiEpoch++
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0)
                         HerrinPlaybackDiagnosticJournal.record("MEDIA3", "DECODED_VIDEO_SIZE",
-                            "WIDTH=${videoSize.width} HEIGHT=${videoSize.height}")
+                            "WIDTH=${videoSize.width} HEIGHT=${videoSize.height}", media.diagnosticSessionId)
                     uiEpoch++
                 }
                 override fun onRenderedFirstFrame() {
@@ -255,114 +254,23 @@ private fun AuthorizedPlaybackSession(
                     uiEpoch++
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    if (isReleased || pendingRecovery?.isActive == true) return
-                    if (playback.whole) {
-                        errorMessage = "原版内核播放失败；可重新解析、切集或返回详情"
-                        return
-                    }
-                    pendingRecovery?.cancel()
-                    recoverySession.cancelPending()
+                    if (isReleased || errorMessage != null) return
                     val httpStatus = PlaybackFailureHints.safeHttpStatus(
                         PlaybackFailureHints.causes(error)
                             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                             .firstOrNull()?.responseCode)
                     journey.onFailure(PlaybackFailureHints.category(error.errorCodeName, httpStatus))
-                    val failedUrl = PlaybackFailureHints.causes(error)
-                        .filterIsInstance<HttpDataSource.HttpDataSourceException>()
-                        .firstOrNull()?.dataSpec?.uri?.toString() ?: retries.current.uri
-                    val failure = FongMiPlaybackRecovery.classify(error.errorCodeName,
-                        httpStatus, error, failedUrl)
                     val decoderDiagnostic = (this@apply as? ExoPlayer)?.let { decoderEvidence.report(it, error) }
                     if (decoderDiagnostic != null) android.util.Log.i("HerrinDecoderEvidence", decoderDiagnostic)
-                    val diagnostic = PlaybackErrorReport.media(error.errorCodeName,
-                        error.errorCode, httpStatus, error, failedUrl, activeVariant + 1, candidates.size) +
-                        (decoderDiagnostic?.let { "\n$it" } ?: "")
-                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR",
-                        "CODE=${error.errorCode}")
-                    // FongMi source fallback: a server-side 5xx on one explicitly
-                    // authorized URL need not consume two delayed retries while a
-                    // separately provided healthy media URL is available. Switch
-                    // synchronously before scheduling the per-source retry budget.
-                    // This is NEVER allowed for HTTP 401/403/429 denials.
-                    // A missing live M3U channel (404/410) is not a valid
-                    // reason to ignore a user-authorized TVBox backup. Only
-                    // header-free live choices may cross source origins; 401,
-                    // 403 and 429 still stop automatic retries.
-                    val liveNotFoundBackup = ((isLive && media.headers.isEmpty()) ||
-                        media.safeNotFoundFallback) && httpStatus in setOf(404, 410)
-                    val failover = if (liveNotFoundBackup ||
-                        FongMiPlaybackRecovery.preferAuthorizedAlternate(
-                            httpStatus, retries.current.candidateIndex < candidates.lastIndex))
-                        retries.next(error.errorCode, httpStatus) else null
-                    if (failover != null && recoverySession.replaceMedia()) {
-                        val resume = currentPosition.coerceAtLeast(0L)
-                        activeVariant = failover.candidateIndex
-                        journey.begin(failover.candidateIndex, candidates.size,
-                            android.os.SystemClock.elapsedRealtime(),
-                            videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-                        errorMessage = null
-                        android.util.Log.i("HerrinRecovery",
-                            "action=authorized-alternate http=5xx index=${failover.candidateIndex}")
-                        playback.start(failover.uri, failover.mime,
-                            if (!isLive && resume > 0L) resume else C.TIME_UNSET)
-                        return
-                    }
-                    val plan = recoverySession.next(failure, latestRefreshSource != null, isLive)
-                    if (plan != null) {
-                        pendingRecovery?.cancel()
-                        val resumePosition = currentPosition.coerceAtLeast(0L)
-                        pendingRecovery = recoveryScope.launch {
-                            delay(plan.delayMs)
-                            if (!recoverySession.isCurrent(plan) || isReleased) return@launch
-                            pendingRecovery = null
-                            when (plan.action) {
-                                FongMiPlaybackRecovery.Action.REFRESH_SOURCE -> {
-                                    latestProgressCallback(resumePosition,
-                                        duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
-                                    latestRefreshSource?.invoke()
-                                }
-                                FongMiPlaybackRecovery.Action.SEEK_LIVE -> {
-                                    playback.start(retries.current.uri, retries.current.mime)
-                                }
-                                FongMiPlaybackRecovery.Action.RETRY_MEDIA -> {
-                                    // After a fatal Media3 source error, prepare() alone
-                                    // may leave the failed period/loadable attached.
-                                    // Reinstall the SAME authorized media candidate and
-                                    // MIME before preparing so the next HTTP GET is real;
-                                    // retain the original per-source headers and seek.
-                                    val current = retries.current
-                                    playback.start(current.uri, current.mime,
-                                        if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
-                                }
-                            }
-                        }
-                        errorMessage = null
-                        return
-                    }
-                    val next = if (failure.kind !in setOf(FongMiPlaybackRecovery.Kind.AUTHENTICATION,
-                            FongMiPlaybackRecovery.Kind.NETWORK_POLICY,
-                            FongMiPlaybackRecovery.Kind.PROXY_CONNECTION))
-                        retries.next(error.errorCode, httpStatus) else null
-                    if (next != null && recoverySession.replaceMedia()) {
-                        // Retry only the exact provider-supplied URLs. The session owns
-                        // both the per-address MIME and a finite monotonic retry budget.
-                        val recoveryPositionMs = currentPosition.coerceAtLeast(0L)
-                        activeVariant = next.candidateIndex
-                        journey.begin(next.candidateIndex, candidates.size,
-                            android.os.SystemClock.elapsedRealtime(),
-                            videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-                        errorMessage = null
-                        playback.start(next.uri, next.mime,
-                            if (!isLive && recoveryPositionMs > 0L) recoveryPositionMs else C.TIME_UNSET)
-                    } else {
-                        val position = currentPosition.coerceAtLeast(0L)
-                        latestProgressCallback(position,
-                            duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L, false)
-                        if (!isLive && latestSourceExhausted?.invoke(failure, position) == true) {
-                            playback.manager.stop()
-                            errorMessage = null
-                        } else errorMessage = diagnostic
-                    }
+                    val failedUrl = PlaybackFailureHints.causes(error)
+                        .filterIsInstance<HttpDataSource.HttpDataSourceException>()
+                        .firstOrNull()?.dataSpec?.uri?.toString() ?: media.uri
+                    errorMessage = PlaybackErrorReport.media(error.errorCodeName, error.errorCode, httpStatus,
+                        error, failedUrl, 1, candidateCount) + (decoderDiagnostic?.let { "\n$it" } ?: "")
+                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}")
+                    latestProgressCallback(currentPosition.coerceAtLeast(0L),
+                        duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
+                    playback.manager.stop()
                 }
             }
             addListener(events)
@@ -389,23 +297,16 @@ private fun AuthorizedPlaybackSession(
         }
     }
     fun retryPlayback() {
-        pendingRecovery?.cancel()
-        recoverySession.userRetry()
-        if(onRetryMedia != null) {
-            reportProgress()
-            playback.manager.stop()
+        if (onRetryMedia != null) {
             onRetryMedia()
             return
         }
         val resumePosition = player.currentPosition.coerceAtLeast(0L)
-        val first = retries.restart()
         journey.clearPreviousFailure()
-        journey.begin(first.candidateIndex, candidates.size,
-            android.os.SystemClock.elapsedRealtime(),
+        journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime(),
             player.videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-        activeVariant = first.candidateIndex
         errorMessage = null
-        playback.start(first.uri, first.mime,
+        playback.start(media.uri, initialMime,
             if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
     }
     LaunchedEffect(player) {
@@ -503,8 +404,6 @@ private fun AuthorizedPlaybackSession(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 discardHoldSeek()
-                pendingRecovery?.cancel()
-                recoverySession.cancelPending()
                 reportProgress()
                 playback.pause()
             }
@@ -513,13 +412,10 @@ private fun AuthorizedPlaybackSession(
         // Start only after this composition has committed and the outgoing
         // effect has released its session. Starting inside remember overlaps
         // prepare/play with the previous player's teardown during inline swaps.
-        if (!playback.whole) playback.start(candidates.first(),
-            PlaybackFormatRetry.candidateMime(candidates.first(), 0, media.declaredMime),
+        if (!playback.whole) playback.start(media.uri, initialMime,
             if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
         onDispose {
             discardHoldSeek()
-            pendingRecovery?.cancel()
-            recoverySession.cancelPending()
             latestReportProgress()
             lifecycle.removeObserver(observer)
             session.release()
@@ -756,7 +652,6 @@ private fun AuthorizedPlaybackSession(
                 }
             }
         } else if ((testDiagnostics && showVerification) || errorMessage != null ||
-            (testDiagnostics && controlsVisible && activeVariant > 0 && playbackState != Player.STATE_READY) ||
             (controlsVisible && playbackState == Player.STATE_ENDED))
             // No permanent top-left text or buttons over the video.
             // Diagnostics appear only when deliberately opened from the
@@ -828,10 +723,6 @@ private fun AuthorizedPlaybackSession(
                         }
                     }
                 }
-            } else if (testDiagnostics && activeVariant > 0 && playbackState != Player.STATE_READY) {
-                Text("正在尝试备用播放地址 ${activeVariant + 1} / ${candidates.size}",
-                    color = Color(0xFFCFD7E4), modifier = Modifier.testTag("player-fallback-status"))
-
             } else if (playbackState == Player.STATE_ENDED) {
                 Text("播放结束 · 可返回详情选择其他集数", color = Color(0xFFCFD7E4))
             }

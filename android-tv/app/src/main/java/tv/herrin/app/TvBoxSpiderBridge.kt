@@ -142,7 +142,7 @@ internal object SpiderVodCodec {
         // the player result supplies no explicit headers. Avoid key-by-key
         // merging: it could accidentally forward stale authentication values.
         val headers = responseHeaders.ifEmpty { siteHeaders }
-        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, headers.isNotEmpty())
+        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, hasOriginBoundHeaders(headers))
         val uri = best.uri
         val alternatives = candidates.map(PlayerUrl::uri).filter { it != uri }
         SpiderPlaybackEvidence.quality(candidates.size, best.height)
@@ -185,6 +185,11 @@ internal object SpiderVodCodec {
         if (preferred.height == null && (best.height ?: 0) < 720) return preferred
         return if ((best.height ?: 0) > (preferred.height ?: 0)) best else preferred
     }
+
+    // Explicit variants may use different CDN origins. Only a neutral user
+    // agent is portable. Never forward cookies, Referer or custom auth headers.
+    fun hasOriginBoundHeaders(headers: Map<String, String>): Boolean =
+        headers.keys.any { !it.equals("User-Agent", ignoreCase = true) }
 
     fun parsedUrls(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): List<String> {
         val options = playerUrls(container).mapNotNull { choice ->
@@ -758,8 +763,11 @@ internal class TvBoxSpiderWorker(private val context: Context) {
      * runBlocking inside the Spider worker's interruptible thread: cancellation
      * must reach ParseJob.stop() and browser teardown when a line is switched.
      */
-    private suspend fun <T> attemptPlayback(block: suspend () -> T): SpiderResult<T> = try {
-        withTimeoutOrNull(150_000L) {
+    private suspend fun <T> attemptPlayback(foreground: Boolean, block: suspend () -> T): SpiderResult<T> = try {
+        // The foreground service supervises the parsing and authorization phases
+        // separately. An ordinary playback deadline must not revoke an active QR.
+        if (foreground) SpiderResult.Ready(withContext(Dispatchers.IO) { block() })
+        else withTimeoutOrNull(150_000L) {
             SpiderResult.Ready(withContext(Dispatchers.IO) { block() })
         } ?: run {
             close()
@@ -775,7 +783,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
 
     suspend fun play(film: Film, episode: Int, line: String, allowHttp: Boolean,
                      foregroundPlayback: Boolean = false): PlaybackResult {
-        val attemptResult = attemptPlayback {
+        val attemptResult = attemptPlayback(foregroundPlayback) {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.PLAYER)
             val spider = active ?: error("站点 Spider 尚未加载")
             val owner = activeAuthority ?: error("Spider 来源授权已失效")
@@ -846,12 +854,12 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         }
     }
 
-    /**
-     * The IPC host retains only its approved source descriptor. Leaving playback
-     * releases media and credential sessions; the next operation re-browses that
-     * descriptor to create a new Spider/proxy instead of reusing expired URLs.
-     */
-    fun releasePlayback() = close()
+    /** Revoke the outgoing media capability without disposing the authorized source. */
+    fun releasePlayback() = synchronized(lifecycle) {
+        activeNativeProxy?.let { proxy ->
+            CatVodProxy.set(proxy.port(), proxy.renewPlaybackCapability())
+        }
+    }
 
     fun close() = synchronized(lifecycle) {
         jarRuntime = null

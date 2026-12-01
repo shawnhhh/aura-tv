@@ -2,12 +2,20 @@ package tv.herrin.app
 
 import android.os.Build
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Format
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 
 /** Actual renderer observations. Never retain exception messages, URLs or format labels. */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-internal class PlaybackDecoderEvidence : AnalyticsListener {
+internal class PlaybackDecoderEvidence(private val session: String? = null) : AnalyticsListener {
+    override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format,
+        decoderReuseEvaluation: DecoderReuseEvaluation?) {
+        HerrinPlaybackDiagnosticJournal.record("MEDIA3", "VIDEO_DECODER_INPUT",
+            "WIDTH=${format.width.coerceAtLeast(0)} HEIGHT=${format.height.coerceAtLeast(0)} " +
+                "BITRATE=${format.bitrate.coerceAtLeast(0)}", session)
+    }
     private var videoDecoder: String? = null
     private var audioDecoder: String? = null
     override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
