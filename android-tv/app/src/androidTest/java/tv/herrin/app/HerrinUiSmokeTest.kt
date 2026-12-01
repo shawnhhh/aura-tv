@@ -406,7 +406,7 @@ class HerrinUiSmokeTest {
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithTag("top250-heading").assertIsDisplayed()
         compose.onNodeWithTag("top250-network-status").assertIsDisplayed()
-        compose.onNodeWithTag("top250-retry").assertIsDisplayed()
+        compose.onNodeWithTag("top250-retry").assertDoesNotExist()
         compose.onNodeWithTag("top250-token-settings").assertIsDisplayed()
         // The top-ranked grid must never silently fall back to demo films.
         compose.onNodeWithTag("card-orbit").assertDoesNotExist()

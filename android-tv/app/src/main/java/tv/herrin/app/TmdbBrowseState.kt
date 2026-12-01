@@ -84,6 +84,15 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         TmdbRailSpec.forPage(page).map { spec -> launch { load(spec, 1, force) } }.joinAll()
 
     }
+    /** One low-priority rail at a time. Foreground effects cancel this caller on navigation. */
+    suspend fun preload(page: TmdbBrowsePage) {
+        hydrate(page)
+        for (spec in TmdbRailSpec.forPage(page)) {
+            if (row(spec).page == 0 && !row(spec).error)
+                withTimeoutOrNull(14_000L) { load(spec, 1, false) }
+        }
+    }
+
     suspend fun more(spec: TmdbRailSpec) {
         val current = row(spec)
         if (!current.loading && current.hasMore) load(spec, (current.page + 1).coerceAtLeast(1), false)
@@ -97,7 +106,7 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         rows[spec.key] = row(spec).copy(loading = true, error = false)
         val publisher = currentCoroutineContext()
         try {
-            val batch = repository.load(spec, page, token, force) { preview ->
+            suspend fun request() = repository.load(spec, page, token, force) { preview ->
                 withContext(publisher) {
                     // Cached or focused content stays in place during refresh.
                     if (row(spec).entries.isEmpty()) {
@@ -105,6 +114,13 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
                         rows[spec.key] = row(spec).copy(loading = true)
                     }
                 }
+            }
+            val batch = try { request() }
+            catch (limit: ArtworkRateLimitFailure) { throw limit }
+            catch (failure: java.io.IOException) {
+                if (failure is ArtworkAuthenticationFailure) throw failure
+                delay(480)
+                request()
             }
             currentCoroutineContext().ensureActive()
             failedPages.remove(spec.key)

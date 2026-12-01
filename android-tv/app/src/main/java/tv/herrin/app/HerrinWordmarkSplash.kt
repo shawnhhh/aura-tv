@@ -55,7 +55,7 @@ internal object WordmarkMotion {
 @Composable
 internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible: () -> Unit = {}, widthDp: Float = 420f,
                                   surfaceReady: Boolean = true, allowSkip: Boolean = true,
-                                  initialElapsedMs: Float = 0f, firstDrawn: () -> Unit = {}) {
+                                  initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     val onDone by rememberUpdatedState(done)
     val visible by rememberUpdatedState(onVisible)
@@ -99,7 +99,7 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
             // The previous positive-time frame has now had a draw opportunity.
             // Mounting the large home before that frame can stall first reveal.
             if (reportedVisible) prepareOnce()
-            elapsed.floatValue = clock.frame(now, exposed && drawn[0])
+            elapsed.floatValue = nativeTime()?.let(clock::synchronize) ?: clock.frame(now, exposed && drawn[0])
             if (!reportedVisible && elapsed.floatValue >= WordmarkMotion.FIRST_GLYPHS_MS) {
                 reportedVisible = true
                 StartupTiming.wordmarkVisible()
@@ -126,7 +126,7 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
         androidx.compose.foundation.Canvas(Modifier.width(widthDp.dp).height((widthDp*.25f).dp)
             .testTag("splash-wordmark").semantics { contentDescription="HERRIN" }) {
             renderer.draw(drawContext.canvas.nativeCanvas,size.width,size.height,
-                if(reduced ||skipped)WordmarkMotion.REVEAL_MS else elapsed.floatValue)
+                if(reduced ||skipped)WordmarkMotion.REVEAL_MS else nativeTime() ?: elapsed.floatValue)
             if (!drawn[0]) {
                 drawn[0] = true
                 firstDrawn()
@@ -142,7 +142,7 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
                                onReady: () -> Unit, onFinished: () -> Unit,
                                homeReady: Boolean = true, onVisible: () -> Unit = {}, wordmarkWidthDp: Float = 420f,
                                surfaceReady: Boolean = true, allowSkip: Boolean = true,
-                               initialElapsedMs: Float = 0f, firstDrawn: () -> Unit = {}) {
+                               initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {}) {
     val opacity = remember { Animatable(1f) }
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(revealed, homeReady) {
@@ -158,7 +158,7 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }
         .testTag("splash-curtain")) {
         HerrinWordmarkSplash(reduced, done = { revealed = true }, onVisible = onVisible,widthDp=wordmarkWidthDp,
-            surfaceReady = surfaceReady, allowSkip = allowSkip, initialElapsedMs = initialElapsedMs,
+            surfaceReady = surfaceReady, allowSkip = allowSkip, initialElapsedMs = initialElapsedMs, nativeTime = nativeTime,
             firstDrawn = firstDrawn)
     }
 }

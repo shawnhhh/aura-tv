@@ -6,6 +6,12 @@ internal class WordmarkFrameClock(initialElapsedMs: Float = 0f) {
     var elapsedMs = initialElapsedMs
         private set
 
+    fun synchronize(nativeElapsedMs: Float): Float {
+        elapsedMs = maxOf(elapsedMs, nativeElapsedMs)
+        previous = null
+        return elapsedMs
+    }
+
     fun frame(now: Long, drawable: Boolean): Float {
         if (!drawable) { previous = null; return elapsedMs }
         val last = previous

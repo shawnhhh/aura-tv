@@ -59,7 +59,7 @@ class TmdbBrowsePageTest {
         android.util.Log.i("HerrinTmdbBrowse","five_cached_pages_ms=$duration physical_tcl=0")
         assertTrue("Cached five-page switching must stay bounded",duration<12000)
     }
-    @Test fun nativeDpadTraversesIndependentRowsAndReturnsToTheSameColumn() {
+    @Test fun nativeDpadTraversesIndependentRowsAtTheirFirstVisibleCard() {
         ready()
         compose.onNodeWithTag("nav-电影").performClick()
         val hot="card-tmdb-movie-11"
@@ -76,10 +76,8 @@ class TmdbBrowsePageTest {
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
         compose.waitUntil(5000){runCatching{compose.onNodeWithTag(hot).assertIsFocused().assertIsDisplayed()}.isSuccess}
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        // HOT has unknown release metadata, so retry precedes the pagination button.
-        compose.onNodeWithTag("tmdb-retry-movie-hot").assertIsFocused()
-        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithTag("tmdb-more-movie-hot").assertIsFocused()
+        compose.onNodeWithTag("tmdb-retry-movie-hot").assertDoesNotExist()
+        compose.onNodeWithTag("tmdb-more-movie-hot").assertDoesNotExist()
         compose.onNodeWithTag("nav-电影").performSemanticsAction(SemanticsActions.RequestFocus){it()}
         compose.onNodeWithTag("nav-电影").assertIsFocused()
     }

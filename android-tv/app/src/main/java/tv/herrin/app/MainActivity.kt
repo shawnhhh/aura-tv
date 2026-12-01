@@ -197,11 +197,13 @@ class MainActivity : ComponentActivity() {
         lateinit var nativeWordmark: StartupWordmarkView
         nativeWordmark = StartupWordmarkView(this) {
             if (isDestroyed || isFinishing) return@StartupWordmarkView
-            nativeWordmark.handOff()
+            startup.nativeAnimationTime = { nativeWordmark.elapsedMs }
             startup.nativeElapsedMs = nativeWordmark.elapsedMs
             startup.onComposeWordmarkDrawn = {
                 startup.onComposeWordmarkDrawn = null
                 startupRoot.post {
+                    nativeWordmark.handOff()
+                    startup.nativeAnimationTime = null
                     startupRoot.removeView(nativeWordmark)
                     startupWordmark = null
                 }
@@ -1427,6 +1429,37 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
+    LaunchedEffect(screen, category, metadataToken, tmdbConnectivity, startup.showing, tmdbState.cacheHydrated) {
+        if (screen != "browse" || startup.showing || !tmdbState.cacheHydrated ||
+            tmdbConnectivity != TmdbProbeState.CONNECTED || metadataToken.isBlank()) return@LaunchedEffect
+        delay(650)
+        val visible = TmdbBrowsePage.from(category)
+        if (visible != null) snapshotFlow {
+            TmdbRailSpec.forPage(visible).none { tmdbBrowseState.row(it).loading }
+        }.first { it }
+        if (category != "Top 250" && tmdbState.tmdbTop250Films.isEmpty()) {
+            withTimeoutOrNull(15_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
+                ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
+        }
+        val warmed = hashSetOf<String>()
+        for (page in TmdbBrowsePage.entries.filterNot { it == visible }) {
+            val started = SystemClock.elapsedRealtime()
+            val cached = tmdbBrowseState.films(page).isNotEmpty()
+            tmdbBrowseState.preload(page)
+            val filmsToWarm = tmdbBrowseState.films(page).take(4)
+            val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            withContext(Dispatchers.IO) {
+                val cache = AuthorizedPosterCache(context.applicationContext)
+                for (entry in filmsToWarm) {
+                    val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
+                    if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false })
+                }
+            }
+            HerrinPlaybackDiagnosticJournal.record("CONFIG", "BROWSE_PREFETCH_PAGE",
+                "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}")
+        }
+    }
+    var top250Loading by remember { mutableStateOf(false) }
     LaunchedEffect(category, metadataToken, tmdbConnectivity, tmdbState.tmdbTop250RetryEpoch, startup.networkReady) {
         if(!startup.networkReady)return@LaunchedEffect
         if (category != "Top 250") return@LaunchedEffect
@@ -1440,6 +1473,7 @@ private fun Herrin(startup: StartupPresentation) {
         }
         if (tmdbState.tmdbTop250Films.size >= 250) return@LaunchedEffect
         tmdbState.tmdbTop250Status = "正在载入 TMDB 高分榜，请稍候…"
+        top250Loading = true
         val shelf = try {
             tmdbDiscovery.loadTop250(metadataToken) { page ->
                 if (page.films.isNotEmpty()) {
@@ -1449,6 +1483,7 @@ private fun Herrin(startup: StartupPresentation) {
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
           catch (_: java.io.IOException) { null }
+          finally { top250Loading = false }
         if (shelf == null) {
             tmdbState.tmdbTop250Status = "TMDB 高分榜请求失败；检查电视网络、DNS 或访问限制后重试"
         } else {
@@ -1481,17 +1516,12 @@ private fun Herrin(startup: StartupPresentation) {
         try {
             tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
             val metadata = tmdbState.tmdbResolved[targetFilmId] ?: return@LaunchedEffect
-            fun continueDirectDiscovery(authFailure: Boolean = false) {
+            fun stopFailedPlayIntent() {
                 if (screen != "play-intent" || filmId != targetFilmId) return
-                val next = if (authFailure) null else tmdbState.nextDiscoveryHit(targetFilmId, hit.key)
-                if (next != null) {
-                    tmdbState.requestedDiscoveryHits[targetFilmId] = next.key
-                    tmdbState.discoverySelection = targetFilmId to next.key
-                    tmdbState.discoverySelectionEpoch++
-                } else if (authFailure || tmdbState.discoveredSources[targetFilmId]?.hasRemaining != true) {
-                    tmdbState.discoveryRecovery = null
-                    screen = "detail"
-                }
+                tmdbState.discoveryRecovery = null
+                tmdbState.resumeSourceFilm = null
+                showPlaybackFailure = true
+                screen = "detail"
             }
             tmdbState.tmdbSourceStatus = "正在读取 ${hit.node.name} 的真实选集…"
             val detailStarted = System.nanoTime()
@@ -1529,7 +1559,7 @@ private fun Herrin(startup: StartupPresentation) {
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
                 tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
-                continueDirectDiscovery(detailOutcome in setOf(SourceSearchOutcome.AUTH_REQUIRED, SourceSearchOutcome.RATE_LIMITED))
+                stopFailedPlayIntent()
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_DETAIL_FAILED")
                 return@LaunchedEffect
             }
@@ -1542,7 +1572,7 @@ private fun Herrin(startup: StartupPresentation) {
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
                 tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
                 tmdbState.tmdbSourceStatus = "该线路已变化，请重新选择片源"
-                continueDirectDiscovery()
+                stopFailedPlayIntent()
                 return@LaunchedEffect
             }
             val recovering = tmdbState.discoveryRecovery?.takeIf { it.film == targetFilmId }
@@ -1551,7 +1581,7 @@ private fun Herrin(startup: StartupPresentation) {
             }.firstOrNull() }
             if (recovering != null && sameEpisode == null) {
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                continueDirectDiscovery()
+                stopFailedPlayIntent()
                 return@LaunchedEffect
             }
             tmdbState.selectedDiscoveryNode[targetFilmId] = hit.node.id
@@ -2409,6 +2439,10 @@ private fun Herrin(startup: StartupPresentation) {
                 if (page == TmdbBrowsePage.HOME) listOf("recent") else emptyList()
             rows.forEach { resetRail(tmdbBrowseState.scrolls[it]) }
         }
+        withFrameNanos { }
+        HerrinPlaybackDiagnosticJournal.record("CONFIG", "MODULE_FIRST_LAYOUT",
+            "CACHE=${if (page != null && tmdbBrowseState.films(page).isNotEmpty()) 1 else 0} " +
+                "MEMORY=${AuthorizedPosterCache.memoryBytes}")
         if (moduleEntry == target) moduleEntry = null
     }
     val facetResultState = rememberLazyListState()
@@ -3919,7 +3953,8 @@ private fun Herrin(startup: StartupPresentation) {
                         }
                         if (railFilms.isEmpty()) {
                             Spacer(Modifier.height(16.dp))
-                            Text("暂无排行榜", modifier = Modifier.testTag("top250-network-status"),
+                            if (top250Loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else Text("暂无排行榜", modifier = Modifier.testTag("top250-network-status"),
                                 color = Color(0xFFC4CEDD), fontSize = 15.sp)
                             Spacer(Modifier.height(12.dp))
                             if (metadataToken.isBlank()) TvButton("配置 TMDB 令牌",

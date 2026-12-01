@@ -66,7 +66,7 @@ class TmdbBrowseLoadingNavigationTest {
             compose.waitUntil(5000) { !state.row(spec).loading }
             compose.onNodeWithTag("card-tmdb-movie-72").performKeyInput { pressKey(Key.DirectionDown) }
             compose.waitUntil(5000) { runCatching {
-                compose.onNodeWithTag("tmdb-movie-domestic-tmdb-movie-101").assertIsFocused()
+                compose.onNodeWithTag("tmdb-movie-domestic-tmdb-movie-100").assertIsFocused()
             }.isSuccess }
         } finally { release.countDown() }
     }
@@ -114,7 +114,8 @@ class TmdbBrowseLoadingNavigationTest {
             }
         } }
         try {
-            compose.onNodeWithTag("tmdb-more-movie-hot").performScrollTo().performClick()
+            compose.onNodeWithTag("card-tmdb-movie-11")
+                .performSemanticsAction(SemanticsActions.RequestFocus) { it() }
             assertTrue("next HTTP page must actually start", entered.await(5, TimeUnit.SECONDS))
             // Page 2 is intentionally held at the HTTP fixture. It must remain
             // loading while the existing first-page posters accept D-pad input.
@@ -167,7 +168,8 @@ class TmdbBrowseLoadingNavigationTest {
             }
         } }
         try {
-            compose.onNodeWithTag("tmdb-more-movie-hot").performScrollTo().performClick()
+            compose.onNodeWithTag("card-tmdb-movie-11")
+                .performSemanticsAction(SemanticsActions.RequestFocus) { it() }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             val card = compose.onNodeWithTag("card-tmdb-movie-11")
             card.performSemanticsAction(SemanticsActions.RequestFocus) { it() }

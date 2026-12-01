@@ -93,6 +93,9 @@ class PersonalLibraryDirectPlaybackTest {
         compose.waitUntil(10000) { runCatching { compose.onNodeWithTag(card).assertExists() }.isSuccess }
         val initialFrames = frameCount()
         compose.onNodeWithTag(card).performScrollTo().performClick()
+        compose.onNodeWithTag("film-detail-list").assertExists()
+        compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
+        compose.onNodeWithTag("detail-play-cta").performScrollTo().performClick()
         compose.waitUntil(30000) { frameCount() > initialFrames }
         compose.onNodeWithTag("player-root-focus").assertIsDisplayed()
         compose.onNodeWithTag("spider-authorization-dialog").assertDoesNotExist()
@@ -121,7 +124,7 @@ class PersonalLibraryDirectPlaybackTest {
         compose.waitUntil(10000) { runCatching {
             compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
             compose.onNodeWithTag("film-detail-list").assertExists()
-            compose.onNodeWithTag("detail-favorite").assertIsFocused()
+            compose.onNodeWithTag("detail-play-cta").assertIsFocused()
         }.isSuccess }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitUntil(10000) { runCatching {
@@ -134,6 +137,9 @@ class PersonalLibraryDirectPlaybackTest {
         val beforeReplay = frameCount()
         readAuth.clear()
         compose.onNodeWithTag(card).performScrollTo().performClick()
+        compose.onNodeWithTag("film-detail-list").assertExists()
+        compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
+        compose.onNodeWithTag("detail-play-cta").performScrollTo().performClick()
         compose.waitUntil(30000) { frameCount() > beforeReplay }
         compose.onNodeWithTag("spider-authorization-dialog").assertDoesNotExist()
         assertTrue(readAuth.isNotEmpty())

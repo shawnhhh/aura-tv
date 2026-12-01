@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalStoragePolicyTest {
+    @Test fun seasonDirectoryYearsDoNotBecomeTheSeriesPremiereYear() {
+        val season2 = PersonalStoragePolicy.parse("25 4K.mp4", "动漫/无职转生Ⅱ 到了异世界就拿出真本事 Part 2 (2024)")
+        val season3 = PersonalStoragePolicy.parse("03 2Audio BiVerse HDR10P H265.mkv", "动漫/无职转生：到了异世界就拿出真本事 第三季 (2026)")
+        assertEquals(2, season2.season)
+        assertEquals(25, season2.episode)
+        assertEquals(3, season3.season)
+        assertEquals(3, season3.episode)
+        assertNull(season2.seriesYear)
+        assertNull(season3.seriesYear)
+        assertNull(PersonalStoragePolicy.parse("25 4K.mp4", "电影").episode)
+        assertEquals("超級馬力歐銀河大電影",
+            PersonalStoragePolicy.parse("超z級z馬z力z歐z銀z河z大z電z影(2026) 4K HDR & Dv.mp4").title)
+    }
+
+    @Test fun onlyOfficialAliasesAdmitAnUnambiguousTruncatedForeignTitle() {
+        val discovery = HerrinTmdbDiscovery()
+        val film = Film("tmdb-tv-123", "无职转生", "", "动漫", "2021", "", 0)
+        val aliases = listOf("Mushoku Tensei Jobless Reincarnation", "Mushoku Tensei Isekai Ittara Honki Dasu")
+        for (query in listOf("Mushoku Tensei Jobless", "Mushoku Tensei Isekai")) {
+            val names = listOf(query)
+            assertNull(PersonalMediaMatching.decide(names, null, "tv", listOf(film), discovery).film)
+            assertEquals(film, PersonalMediaMatching.decide(names, null, "tv", listOf(film), discovery,
+                aliases = mapOf(("tv" to 123) to aliases)).film)
+        }
+    }
+
     @Test fun multilingualSeasonFilesShareWorkAndKeepLookupAlias() {
         val named = PersonalStoragePolicy.parse("Breaking.Bad.S01E02.1080p.mkv", "美剧/绝命毒师/Season 01")
         val numbered = PersonalStoragePolicy.parse("01.mkv", "美剧/绝命毒师/Season 02")

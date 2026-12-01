@@ -100,9 +100,9 @@ internal object PersonalFilename {
                     (season != null || scripts(parentTitle).intersect(scripts(title)).isEmpty()) }))
             .filter { it.length >= 2 && it.any(Char::isLetter) }
             .distinct().take(3)
-        val releaseYear = if (season != null) parents.take(parentIndex.coerceAtLeast(0))
-            .lastOrNull { clean(it) == title && titledSeason(it) == null }?.let(::findYear)
-        else findYear(if (directoryEvidence) parent else stripped) ?: findYear(parent)
+        val seriesYear = if (season != null) parents.take(parentIndex.coerceAtLeast(0))
+            .lastOrNull { clean(it) == title && titledSeason(it) == null }?.let(::findYear) else null
+        val releaseYear = findYear(if (directoryEvidence) parent else stripped) ?: findYear(parent)
             ?: parents.lastOrNull { year.matches(it) }?.toIntOrNull()?.takeIf { directoryEvidence }
         val sameWorkDirectory = directoryEvidence || parentTitle.isNotBlank() &&
             ArtworkTitle.normalize(title) == ArtworkTitle.normalize(parentTitle) &&
@@ -124,7 +124,7 @@ internal object PersonalFilename {
         return PersonalStoragePolicy.Name(title, releaseYear, season, episode?.takeIf { it in 1..999 },
             variants.filter { it != title }, suffix?.groupValues?.get(1)?.toIntOrNull(),
             workPath,
-            tmdb, imdb)
+            tmdb, imdb, seriesYear)
     }
 
     private fun normalized(value: String): String {
@@ -164,7 +164,7 @@ internal object PersonalFilename {
             ?: cnSeason.matchEntire(value)?.groupValues?.get(1)?.let(::number)
 
     private fun clean(value: String): String {
-        val plain = value.replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
+        val plain = value.replace(Regex("""(?i)\s+HDR10P?(?:\+)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
             .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
         val release = year.findAll(plain).lastOrNull { it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) }
         // ArtworkTitle also handles isolated resolution/codec/language markers.

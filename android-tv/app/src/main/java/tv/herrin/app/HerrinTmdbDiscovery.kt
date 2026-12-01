@@ -160,13 +160,13 @@ internal class HerrinTmdbDiscovery(
     }
     fun clearPersistent() { cache.clear(); cacheDir?.listFiles()?.forEach { it.delete() } }
 
-    /** Only call on opening Top250 rail: 13 pages, capped to EXACTLY 250. */
-    suspend fun loadTop250(token: String,
+    /** Cap background preloading to the first page; foreground may complete the list. */
+    suspend fun loadTop250(token: String, maxPages: Int = 13,
         onProgress: (HerrinTmdbShelf) -> Unit = {}): HerrinTmdbShelf {
         val section = sections.first { it.key == "top250" }
         val all = mutableListOf<Film>()
         var complete = true
-        for (page in 1..13) {
+        for (page in 1..maxPages.coerceIn(1, 13)) {
             val next = try { load(section, token, page) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { complete = false; break }

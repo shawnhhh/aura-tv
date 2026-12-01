@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 internal class StartupPresentation {
     var diagnostics = false
     var nativeElapsedMs = 0f
+    var nativeAnimationTime: (() -> Float)? = null
     var onComposeWordmarkDrawn: (() -> Unit)? = null
     // Activity owns this transient callback; no cache/network work on window focus.
     var restoreBrowseFocus:(()->Boolean)?=null
@@ -108,7 +109,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             }, homeReady = state.homeReady,
             onVisible = { state.prepareHome = true },wordmarkWidthDp=state.wordmarkWidthDp,
             surfaceReady = state.surfaceReady, allowSkip = state.allowSkip,
-            initialElapsedMs = state.nativeElapsedMs,
+            initialElapsedMs = state.nativeElapsedMs, nativeTime = { state.nativeAnimationTime?.invoke() },
             firstDrawn = { state.onComposeWordmarkDrawn?.invoke() })
     }
 }

@@ -44,7 +44,7 @@ class SettingsModulesTest {
         var protocol by mutableStateOf("WebDAV")
         compose.setContent { MaterialTheme { Column {
             val name = remember { androidx.compose.ui.focus.FocusRequester() }
-            PersonalProtocolTabs(protocol, true, name) { protocol = it }
+            PersonalProtocolTabs(protocol, true) { protocol = it }
             PersonalLibrarySettings(protocol, nameFocus = name, onChanged = {})
         } } }
         val tops = listOf("name","address","port","path","username","password").map { field ->
