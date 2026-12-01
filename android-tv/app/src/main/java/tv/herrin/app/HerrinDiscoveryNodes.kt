@@ -22,7 +22,7 @@ internal object HerrinDiscoveryNodes {
                 search = { source.search(identity).also { offers = it } },
                 details = { offer ->
                     if (offers.isEmpty()) offers = source.search(identity)
-                    val playlist = HerrinPersonalPlaylistBuilder.createStable(offers.ifEmpty { listOf(offer) }, source::playback)
+                    val playlist = HerrinPersonalPlaylistBuilder.createStable(offers.ifEmpty { listOf(offer) }, source::episodeMedia)
                     HerrinSourceDiscovery.Detail(offer.film.copy(playbackEpisodes = playlist.episodes,
                         episodes = playlist.episodes.size), playlist.mediaByLine)
                 }, timeoutMs = 1_500, identity = identity, bundledPersonalLayout = true,

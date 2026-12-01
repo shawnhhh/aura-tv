@@ -112,10 +112,16 @@ internal class PersonalMetadataScraper(
                     val names = (listOf(parsed.title) + parsed.aliases).map(PersonalMediaMatching::canonical)
                         .filter { it.isNotBlank() && !it.matches(Regex("[0-9]{1,3}")) }.distinct().take(3)
                     val year = if (type == "tv") parsed.seriesYear else row.optInt("year").takeIf { it > 0 }
-                    val result = match(names, year, type)
-                    if (result.ambiguous) return "SCRAPE_AMBIGUOUS"
-                    candidate = result.film ?: return "SCRAPE_NO_MATCH"
-                    discovery.identity(candidate) ?: return "SCRAPE_INVALID_ID"
+                    val cached = names.singleOrNull()?.let { name -> year?.let { index.verifiedIdentity(name, it, type) } }
+                    if (cached != null) {
+                        candidate = null
+                        cached
+                    } else {
+                        val result = match(names, year, type)
+                        if (result.ambiguous) return "SCRAPE_AMBIGUOUS"
+                        candidate = result.film ?: return "SCRAPE_NO_MATCH"
+                        discovery.identity(candidate) ?: return "SCRAPE_INVALID_ID"
+                    }
                 }
             }
         }
@@ -136,7 +142,10 @@ internal class PersonalMetadataScraper(
             val claim = if (pending) JSONObject(row.toString()).put("tmdb", identity.second) else row
             val needsArtwork = detail.artworkUrl == null || detail.synopsis.isBlank()
             if (index.acceptMatch(claim, detail, identity.second, identity.first,
-                    detailsPending = needsArtwork, retryAt = ticker() + DAY_MS)) publish()
+                    detailsPending = needsArtwork, retryAt = ticker() + DAY_MS)) {
+                index.rememberOfficialNames(detail, identity.first, identity.second)
+                publish()
+            }
         }
         return null
     }

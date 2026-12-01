@@ -4494,9 +4494,11 @@ private fun Herrin(startup: StartupPresentation) {
                 val personalMedia = if (screen == "player" && film.playbackEpisodes.any { ep ->
                     ep.number == episode && ep.lines.any { it.id == line } })
                     tmdbState.tmdbPersonalPlayback[film.id]?.get(line) else null
-                val indexedPersonalId = if (screen == "player" && personalRoute && film.id.startsWith("personal-"))
-                    line.takeIf { it.startsWith("personal-file:") }?.removePrefix("personal-file:")
-                        ?: film.id.removePrefix("personal-") else null
+                val indexedPersonalId = personalMedia?.uri?.takeIf { it.startsWith("personal-index:") }
+                    ?.removePrefix("personal-index:")
+                    ?: if (screen == "player" && personalRoute && film.id.startsWith("personal-"))
+                        line.takeIf { it.startsWith("personal-file:") }?.removePrefix("personal-file:")
+                            ?: film.id.removePrefix("personal-") else null
                 val personalPlayback = if (indexedPersonalId != null)
                     SelectedIndexedPersonalPlayback(indexedPersonalId, playerRetryEpoch, smbSessions)
                     else personalMedia?.let { SelectedPersonalPlayback(it,playerRetryEpoch) }

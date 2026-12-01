@@ -32,6 +32,11 @@ internal class PersonalLibrary(context: Context) {
                     else offer.takeIf { HerrinFilmIdentityMatch.matches(identity, it) }
                 }
             }
+            override fun episodeMedia(offer: HerrinSourceMovie): PlaybackResult =
+                if (offer.sourceId == id && offer.film.id.matches(Regex("[a-f0-9]{64}")))
+                    PlaybackResult.Ready(PlaybackMedia("personal-index:${offer.film.id}"))
+                else PlaybackResult.Unavailable("媒体索引已失效")
+
             override fun playback(offer: HerrinSourceMovie): PlaybackResult {
                 if(offer.sourceId != id) return PlaybackResult.Unavailable("媒体连接不匹配")
                 val row = index.find(offer.film.id) ?: return PlaybackResult.Unavailable("文件索引已失效")

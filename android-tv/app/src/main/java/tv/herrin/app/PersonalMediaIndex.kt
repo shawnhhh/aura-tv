@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** No credentials, request headers or authorized URLs enter this database. */
-internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 8) {
+internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders(id TEXT PRIMARY KEY, connection TEXT NOT NULL, path TEXT NOT NULL, type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending', scanned INTEGER NOT NULL DEFAULT 0, UNIQUE(connection,path))")
         db.execSQL("CREATE TABLE media(id TEXT PRIMARY KEY, connection TEXT NOT NULL, folder TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL, extension TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER, tmdb INTEGER, confidence REAL NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'available', scanned INTEGER NOT NULL, synopsis TEXT, poster TEXT)")
@@ -19,6 +19,13 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         addScrapeCursor(db)
         addMetadataQueue(db)
         addWorkLayout(db)
+        addVerifiedNames(db)
+    }
+
+    private fun addVerifiedNames(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE verified_names(title TEXT NOT NULL, year INTEGER NOT NULL,
+            type TEXT NOT NULL, tmdb INTEGER NOT NULL, verified INTEGER NOT NULL,
+            PRIMARY KEY(title,year,type,tmdb))""")
     }
     private fun addMetadataColumns(db: SQLiteDatabase) {
         db.execSQL("ALTER TABLE media ADD COLUMN metadata TEXT")
@@ -54,6 +61,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 (poster IS NULL OR poster='' OR synopsis IS NULL OR synopsis='') THEN 'DETAILS_PENDING' ELSE scrape_code END
                 WHERE manual=0""")
         }
+        if (oldVersion < 9) addVerifiedNames(db)
     }
     data class Folder(val id: String, val connection: String, val path: String, val type: String, val enabled: Boolean, val state: String, val scanned: Long)
     fun folders(connection: String? = null): List<Folder> = readableDatabase.query("folders", null,
@@ -192,6 +200,34 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         return page.size
+    }
+
+    fun verifiedIdentity(name: String, year: Int, type: String?): Pair<String, Int>? {
+        val normalized = ArtworkTitle.normalize(PersonalMediaMatching.canonical(name))
+        if (normalized.length < 3) return null
+        val clause = if (type == null) "" else " AND type=?"
+        val values = listOf(normalized, year.toString(), (System.currentTimeMillis() - 30L * 86400_000).toString()) +
+            listOfNotNull(type)
+        return rows("SELECT type,tmdb FROM verified_names WHERE title=? AND year=? AND verified>=?$clause LIMIT 2",
+            values.toTypedArray()).singleOrNull()?.let { it.getString("type") to it.getInt("tmdb") }
+    }
+
+    fun rememberOfficialNames(film: Film, type: String, tmdb: Int) {
+        val year = film.year.toIntOrNull() ?: return
+        val names = listOfNotNull(film.title, film.originalDisplay?.title, film.subtitle.takeIf(String::isNotBlank))
+            .map { ArtworkTitle.normalize(PersonalMediaMatching.canonical(it)) }
+            .filter { it.length >= 3 && it.any(Char::isLetter) }.distinct()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (name in names) db.insertWithOnConflict("verified_names", null, ContentValues().apply {
+                put("title", name); put("year", year); put("type", type); put("tmdb", tmdb)
+                put("verified", System.currentTimeMillis())
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.execSQL("""DELETE FROM verified_names WHERE rowid IN
+                (SELECT rowid FROM verified_names ORDER BY verified DESC LIMIT -1 OFFSET 4096)""")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun reuseWorkMetadata(row: JSONObject): Boolean {

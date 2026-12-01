@@ -68,9 +68,9 @@ internal object HerrinPersonalPlaylistBuilder {
                 val quality = offer.resolutionClaim?.let { if (it >= 2160) "4K" else it.toString() + "p" }
                     ?: "原画"
                 val hdr = if (offer.hdrClaim) " HDR（源标称）" else ""
-                PlaybackLine(id,
-                    "个人媒体" +
-                        " · " + quality + hdr, media.uri)
+                val display = if (media.uri.startsWith("personal-index:"))
+                    offer.film.subtitle.ifBlank { quality }.take(100) else "个人媒体 · " + quality + hdr
+                PlaybackLine(id, display, media.uri)
             }
             PlaybackEpisode(ordinal,
                 if (!tv) "正片" else if (coordinate.first > 0 && coordinate.second > 0)

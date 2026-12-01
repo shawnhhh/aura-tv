@@ -59,6 +59,7 @@ internal interface HerrinPersonalSource:HerrinFilmSource {
     val displayName: String get() = if (type == HerrinSourceType.NAS) "NAS" else "云盘"
     val discoveryFingerprint: String get() = SourceHealthIndex.digest(id)
     fun playback(offer:HerrinSourceMovie):PlaybackResult
+    fun episodeMedia(offer: HerrinSourceMovie): PlaybackResult = playback(offer)
 }
 
 internal data class HerrinFilmLookupResult(
