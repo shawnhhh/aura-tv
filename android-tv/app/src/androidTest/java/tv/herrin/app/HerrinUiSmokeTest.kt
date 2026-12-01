@@ -314,22 +314,25 @@ class HerrinUiSmokeTest {
             .onFirst().assertExists()
         capture("poster-fixed-size-focused")
     }
-    @Test fun homeDpadDownAndUpKeepTheSameColumnAcrossBothPosterShelves() {
+    @Test fun homeDpadDownAndUpResetBothPosterShelvesToFirstCard() {
         focus("card-orbit")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag("card-tide").assertIsFocused()
         key(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.waitUntil(10000) {
             runCatching { compose.onNodeWithTag("recommend-blue").assertIsFocused() }.isSuccess
         }
         compose.onNodeWithTag("recommend-blue").assertIsDisplayed()
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag("recommend-return").assertIsFocused()
         key(KeyEvent.KEYCODE_DPAD_UP)
         compose.waitUntil(10000) {
             runCatching { compose.onNodeWithTag("card-orbit").assertIsFocused() }.isSuccess
         }
         compose.onNodeWithTag("card-orbit").assertIsDisplayed()
-        focus("card-tide")
         key(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.waitUntil(10000) {
-            runCatching { compose.onNodeWithTag("recommend-return").assertIsFocused() }.isSuccess
+            runCatching { compose.onNodeWithTag("recommend-blue").assertIsFocused() }.isSuccess
         }
         capture("poster-cross-rail-vertical-focus")
     }
@@ -653,8 +656,14 @@ ${server.url("/news.mp4")}
         compose.onNodeWithTag("detail-play-cta").performScrollTo()
         focus("detail-play-cta")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
-        compose.onNodeWithText("播放演示").assertExists()
-        exitPlayer()
+        // No test stream is configured. H-023 returns from a terminal
+        // attempt instead of retaining a fake demo playback page.
+        compose.waitUntil(5000) {
+            runCatching {
+                compose.onNodeWithTag("playback-terminal-notice").assertExists()
+                compose.onNodeWithTag("film-detail-list").assertExists()
+            }.isSuccess
+        }
         compose.onNodeWithText("集数").assertExists()
         key(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("card-tide").assertIsFocused()
@@ -689,7 +698,13 @@ ${server.url("/news.mp4")}
         detail.assertExists()
         detail.performScrollToNode(hasTestTag("episode-4"))
         compose.onNodeWithTag("episode-4").performClick()
-        compose.onNodeWithText("播放演示").assertExists()
+        compose.waitUntil(5000) {
+            runCatching {
+                compose.onNodeWithTag("playback-terminal-notice").assertExists()
+                detail.assertExists()
+            }.isSuccess
+        }
+        compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
     }
     @Test fun tmdbDetailPrefetchIsMediaFreeAndReadyNodesPlayWithoutSecondTap() {
         MockWebServer().use { server ->
@@ -955,10 +970,17 @@ ${server.url("/news.mp4")}
                 compose.onNodeWithText("保存失败：链接必须是合法 HTTPS 地址").assertExists()
             }.isSuccess
         }
-        compose.onNodeWithTag("config-media-url").let {
-            compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("config-media-url"))
-            it.editRemoteText("https://media.example.org/authorized.mp4")
+        // Scroll only after the validation state has settled. A direct
+        // traversal of the detached editor during lazy layout can throw from
+        // Compose's off-thread diagnostic semantics tree.
+        compose.waitForIdle()
+        compose.waitUntil(8_000) {
+            runCatching {
+                compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("config-media-url"))
+                compose.onNodeWithTag("config-media-url").assertExists()
+            }.isSuccess
         }
+        compose.onNodeWithTag("config-media-url").editRemoteText("https://media.example.org/authorized.mp4")
         dismissEditorIme()
         compose.onNodeWithTag("settings-list").performScrollToNode(hasText("保存媒体配置"))
         compose.onNodeWithText("保存媒体配置").performClick()
