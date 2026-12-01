@@ -38,18 +38,32 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
             focused?.let { old -> pending.remove(old)?.let { batch ->
                 // A deferred first-page refresh must not erase pages loaded while focused.
                 val current = rows[old] ?: TmdbRailState()
-                publish(old, batch)
-                if (current.page > 1) rows[old] = rows.getValue(old).copy(
-                    entries = (batch.entries + current.entries).distinctBy { it.film.id },
-                    page = current.page, hasMore = current.hasMore, error = current.error, loading = current.loading)
+                if (current.page > 1) {
+                    // Commit one merged state instead of temporarily shrinking
+                    // the rail to page one before restoring its loaded pages.
+                    val refreshed = if (old.endsWith("-latest"))
+                        batch.entries.sortedByDescending { it.availability.date } else batch.entries
+                    rows[old] = current.copy(
+                        entries = (refreshed + current.entries).distinctBy { it.film.id },
+                        unknown = batch.unknown)
+                } else publish(old, batch)
             } }
             focused = key
         }
     }
     private fun publish(key: String, batch: TmdbBrowseBatch) {
         val old = rows[key] ?: TmdbRailState()
-        val combined = if (batch.page == 1) batch.entries else (old.entries + batch.entries).distinctBy { it.film.id }
-        val entries = if (key.endsWith("-latest")) combined.sortedByDescending { it.availability.date } else combined
+        // A later API page can repeat IDs from the deferred replacement
+        // first page. Keep those new identities deferred until focus leaves;
+        // other genuinely new page entries remain available immediately.
+        val deferredIds = if (batch.page > 1 && focused == key)
+            pending[key]?.entries?.map { it.film.id }?.toSet().orEmpty() else emptySet()
+        val additions = batch.entries.filterNot { it.film.id in deferredIds }
+        val combined = if (batch.page == 1) batch.entries
+            else (old.entries + additions).distinctBy { it.film.id }
+        // Do not reorder the visible prefix under a user's focused poster.
+        val entries = if (key.endsWith("-latest") && !(batch.page > 1 && focused == key))
+            combined.sortedByDescending { it.availability.date } else combined
         rows[key] = old.copy(entries = entries, page = batch.page, hasMore = batch.hasMore,
             unknown = batch.unknown, loading = false, error = false)
     }
@@ -95,10 +109,8 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
 
     suspend fun more(spec: TmdbRailSpec) {
         val current = row(spec)
-        // Do not append a newer page while a first-page refresh is deferred
-        // for the currently focused rail. That would publish part of the
-        // new ordering before the user's focus leaves the old ordering.
-        if (!current.loading && current.hasMore && spec.key !in pending)
+        // A deferred first-page refresh must not prevent browsing later pages.
+        if (!current.loading && current.hasMore)
             load(spec, (current.page + 1).coerceAtLeast(1), false)
     }
     suspend fun retry(spec: TmdbRailSpec) = load(spec, failedPages[spec.key] ?: if (row(spec).page == 0) 1 else row(spec).page, true)
@@ -106,7 +118,7 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         // A replacement LaunchedEffect can start before the cancelled owner's
         // finally/catch finishes. Wait for that owner instead of dropping refresh.
         currentCoroutineContext().ensureActive()
-        if (page > 1 && (spec.key in pending || (!force && row(spec).page >= page))) return@withLock
+        if (page > 1 && !force && row(spec).page >= page) return@withLock
         rows[spec.key] = row(spec).copy(loading = true, error = false)
         val publisher = currentCoroutineContext()
         try {
