@@ -3182,6 +3182,10 @@ private fun Herrin(startup: StartupPresentation) {
         details(tmdbState.tmdbResolved[item.id] ?: item)
     }
     fun playIntent(item: Film) {
+        if (personalBrowseFilms.any { it.indexedTmdbKey == item.id || item.id in it.indexedAliases }) {
+            openMovie(item)
+            return
+        }
         tmdbState.discoveryRecovery = null
         tmdbState.rejectedDiscoveryHits.clear()
         openMovie(item)

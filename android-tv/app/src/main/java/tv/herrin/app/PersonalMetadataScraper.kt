@@ -110,7 +110,7 @@ internal class PersonalMetadataScraper(
                         return null
                     }
                     val names = (listOf(parsed.title) + parsed.aliases).map(PersonalMediaMatching::canonical)
-                        .filter(String::isNotBlank).distinct().take(3)
+                        .filter { it.isNotBlank() && !it.matches(Regex("[0-9]{1,3}")) }.distinct().take(3)
                     val year = if (type == "tv") parsed.seriesYear else row.optInt("year").takeIf { it > 0 }
                     val result = match(names, year, type)
                     if (result.ambiguous) return "SCRAPE_AMBIGUOUS"

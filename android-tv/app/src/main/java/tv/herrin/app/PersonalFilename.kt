@@ -24,7 +24,7 @@ internal object PersonalFilename {
     private val genericFile = Regex("""(?i)video|movie|feature|main|正片|影片|视频|影片文件""")
     private val qualityFolder = Regex("""(?i)(?:[ ._-]*(?:4k|[0-9]{3,4}p|uhd|hdr10(?:p|\+)?|hdr|dv|杜比视界|杜比視界|高清|收藏版|原盘|原盤))+[ ._-]*""")
     private val seasonRelease = Regex("""(?i)^[ ._-]*(?:合集|全集|完整版|高[清畫画]|收藏版|中文字幕|杜比[视視]界|[0-9]{3,4}p|4k|hdr10(?:p|\+)?|hdr|dv|bluray|remux|web[ ._-]?dl|[ ._-])*$""")
-    private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse)(?![a-z0-9])""")
+    private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse|hdr10p)(?![a-z0-9])""")
     private val bracketNoise = Regex("""(?i)\[[^]]*(?:字幕|sub|rip|web|x26|hevc|4k|1080|2160|[a-f0-9]{8})[^]]*]""")
     private val numeric = Regex("""(?i)(\d{1,3})(?:v\d)?""")
     private val idTag = Regex("""(?i)[\[{](tmdb|imdb)(?:id)?[=:-]((?:tt)?\d{1,10})[\]}]""")
@@ -164,7 +164,7 @@ internal object PersonalFilename {
             ?: cnSeason.matchEntire(value)?.groupValues?.get(1)?.let(::number)
 
     private fun clean(value: String): String {
-        val plain = value.replace(Regex("""(?i)\s+HDR10P?(?:\+)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
+        val plain = value.replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
             .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
         val release = year.findAll(plain).lastOrNull { it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) }
         // ArtworkTitle also handles isolated resolution/codec/language markers.

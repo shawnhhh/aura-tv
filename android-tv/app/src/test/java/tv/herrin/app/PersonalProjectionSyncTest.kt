@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalProjectionSyncTest {
+    @Test fun confirmedWorksUnifyAcrossConnectionsButConflictingCorrectionsStaySeparate() {
+        fun row(id: String, folder: String, tmdb: Int) = JSONObject().put("id", id).put("name", "$id.mkv")
+            .put("title", "影视").put("folder", folder).put("type", "tv").put("season", 1).put("episode", 1)
+            .put("work_key", "named").put("tmdb", tmdb)
+        val result = PersonalMediaProjection.Accumulator().apply {
+            add(listOf(row("a", "nas", 91), row("b", "webdav", 91)))
+            add(listOf(row("c", "webdav", 92)))
+        }.browseFilms()
+        assertEquals(2, result.size)
+        assertEquals(setOf("personal-file:a", "personal-file:b"), result.single { it.indexedTmdbKey == "tmdb-tv-91" }
+            .playbackEpisodes.single().lines.map(PlaybackLine::id).toSet())
+    }
+
     @Test fun folderEvidenceGroupsSeparateSeasonDirectoriesAndKeepsPartiallyMatchedWorkTogether() {
         val first = PersonalStoragePolicy.parse("01.mkv", "影视/无职转生第一季合集")
         val second = PersonalStoragePolicy.parse("01.mkv", "影视/无职转生第二季高清")

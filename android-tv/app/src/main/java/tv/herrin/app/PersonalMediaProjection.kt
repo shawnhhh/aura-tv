@@ -95,7 +95,11 @@ internal object PersonalMediaProjection {
         }
         private val groups = linkedMapOf<String, Group>()
         fun add(page: List<JSONObject>) {
-            for ((key, rows) in page.groupBy { groupKey(it, preferLocal = true) }) {
+            for ((key, rows) in page.groupBy { row ->
+                val local = groupKey(row, preferLocal = true)
+                val trusted = row.optInt("tmdb").takeIf { it > 0 }?.let { workIdentity(row) }
+                if (local.startsWith("indexed:") && trusted != null) "$local|$trusted" else local
+            }) {
                 val film = project(rows)
                 val score = rows.maxOf(::score)
                 val group = groups.getOrPut(key) {
@@ -114,7 +118,11 @@ internal object PersonalMediaProjection {
         fun films(): List<Film> = groups.values.map(Group::film)
 
         fun browseFilms(): List<Film> {
-            val grouped = groups.values.groupBy { it.base.indexedTmdbKey ?: it.work ?: it.base.id }
+            val identifications = groups.values.filter { it.work != null && it.base.indexedTmdbKey != null }
+                .groupBy { it.work }.mapValues { (_, items) -> items.mapNotNull { it.base.indexedTmdbKey }.distinct() }
+            val grouped = groups.values.groupBy { part ->
+                part.base.indexedTmdbKey ?: identifications[part.work]?.singleOrNull() ?: part.work ?: part.base.id
+            }
             return grouped.map { (identity, parts) ->
                 val best = parts.maxBy(Group::score)
                 val legacyIds = parts.flatMap { part ->
@@ -131,8 +139,12 @@ internal object PersonalMediaProjection {
                 }.groupBy { it.number }.toSortedMap().values.map { versions ->
                     versions.first().copy(lines = versions.flatMap { it.lines }.distinctBy { it.id })
                 }
-                val id = if (best.work != null && (best.season != null || best.work.startsWith("indexed:")))
-                    "personal-index:" + SourceHealthIndex.digest(best.work) else best.base.id
+                val id = when {
+                    identifications[best.work].orEmpty().size > 1 -> "personal-index:" + SourceHealthIndex.digest(identity)
+                    best.work != null && (best.season != null || best.work.startsWith("indexed:")) ->
+                        "personal-index:" + SourceHealthIndex.digest(best.work)
+                    else -> best.base.id
+                }
                 best.base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes,
                     indexedAliases = legacyIds + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
             }
