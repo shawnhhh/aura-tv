@@ -25,4 +25,42 @@ class PersonalMediaMatchingTest {
         assertNull(PersonalMediaMatching.chooseUnclassified(unknown.copy(year = 2022), listOf(tv), discovery))
         assertNull(PersonalMediaMatching.chooseUnclassified(unknown, listOf(tv, tv.copy(id = "tmdb-tv-77")), discovery))
     }
+
+    @Test fun multipleTyposNeedIndependentContextAndMustNotEraseSequelDigits() {
+        val discovery = HerrinTmdbDiscovery(ArtworkJsonFetcher { _, _ -> null })
+        val film = discovery.parsePage("""{"results":[{"id":101,"title":"星际穿越特别版","original_title":"Interstellar Adventure","release_date":"2014-11-05"}]}""", "movie").single()
+        val wrongYear = film.copy(id = "tmdb-movie-102", year = "2020")
+        val wrongType = film.copy(id = "tmdb-tv-103")
+        val result = PersonalMediaMatching.decide(listOf("Interstillar Advanture"), 2014, "movie",
+            listOf(film, wrongYear, wrongType), discovery)
+        assertEquals(film, result.film)
+        assertEquals("FUZZY_CORROBORATED", result.reason)
+        assertTrue(result.evidence.any { it.id == 102 && it.reason == "YEAR_CONFLICT" })
+        assertTrue(result.evidence.any { it.id == 103 && it.reason == "TYPE_CONFLICT" })
+        assertNull(PersonalMediaMatching.decide(listOf("Interstillar Advanture"), null, null,
+            listOf(film), discovery).film)
+        assertEquals(0, PersonalMediaMatching.titleSimilarity("interstellar2adventure", "interstellar3adventure"))
+    }
+
+    @Test fun equallySupportedFuzzyIdentitiesAndUnknownYearExactRemakesRemainAmbiguous() {
+        val discovery = HerrinTmdbDiscovery(ArtworkJsonFetcher { _, _ -> null })
+        val film = discovery.parsePage("""{"results":[{"id":101,"title":"Interstellar Adventure","release_date":"2014-11-05"}]}""", "movie").single()
+        val other = film.copy(id = "tmdb-movie-102")
+        val result = PersonalMediaMatching.decide(listOf("Interstillar Advanture"), 2014, "movie",
+            listOf(film, other), discovery)
+        assertTrue(result.ambiguous)
+        assertNull(result.film)
+        val remake = other.copy(year = "2020")
+        val unknownYear = PersonalMediaMatching.decide(listOf("Interstellar Adventure"), null, "movie",
+            listOf(film, remake), discovery)
+        assertTrue(unknownYear.ambiguous)
+        assertNull(unknownYear.film)
+    }
+
+    @Test fun boundedTitleDistanceRejectsShortAndUnrelatedNames() {
+        assertTrue(PersonalMediaMatching.titleSimilarity("interstillaradvanture", "interstellaradventure") >= 85)
+        assertEquals(0, PersonalMediaMatching.titleSimilarity("cat", "car"))
+        assertEquals(0, PersonalMediaMatching.titleSimilarity("interstellaradventure", "completelyunrelated"))
+        assertEquals(0, PersonalMediaMatching.titleSimilarity("interstellaradventure", "星际穿越"))
+    }
 }
