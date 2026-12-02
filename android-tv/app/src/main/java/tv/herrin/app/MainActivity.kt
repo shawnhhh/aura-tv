@@ -1524,16 +1524,26 @@ private fun Herrin(startup: StartupPresentation) {
         fun publicationAllowed() = owner.accepts(filmId, screen, tmdbState.sourceForeground,
             tmdbState.discoverySelectionEpoch, personalSourceConfigEpoch,
             spiderBridge.configurationTicket(), tmdbState.discoveredSources[targetFilmId]?.revision)
+        fun stopFailedPlayIntent() {
+            if (screen != "play-intent" || filmId != targetFilmId) return
+            tmdbState.discoveryRecovery = null
+            tmdbState.resumeSourceFilm = null
+            showPlaybackFailure = true
+            screen = "detail"
+        }
+        suspend fun retireFailedPreparation() {
+            tmdbState.sourceDiscoveries[targetFilmId]?.discardLiveDetail(snapshot.revision, hit.key)
+            if (!publicationAllowed()) return
+            tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
+            tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
+            tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
+            RuntimeDiagnostics.record("DETAIL", "SOURCE_PREPARATION_RETIRED",
+                identity = hit.key, level = "WARN")
+            stopFailedPlayIntent()
+        }
         try {
             tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
             val metadata = tmdbState.tmdbResolved[targetFilmId] ?: return@LaunchedEffect
-            fun stopFailedPlayIntent() {
-                if (screen != "play-intent" || filmId != targetFilmId) return
-                tmdbState.discoveryRecovery = null
-                tmdbState.resumeSourceFilm = null
-                showPlaybackFailure = true
-                screen = "detail"
-            }
             tmdbState.tmdbSourceStatus = "正在读取 ${hit.node.name} 的真实选集…"
             val detailStarted = System.nanoTime()
             var detailStage = SourceSearchStage.DETAILS
@@ -1563,13 +1573,11 @@ private fun Herrin(startup: StartupPresentation) {
             DiscoveryProtocolTrace.phase(hit.node.id,detailStage,
                 if(loaded?.film?.playbackEpisodes?.isNotEmpty() == true) SourceSearchOutcome.VERIFIED else if(loaded != null) SourceSearchOutcome.NO_EPISODES else detailOutcome,
                 (System.nanoTime()-detailStarted)/1_000_000,loaded?.film?.playbackEpisodes?.size ?: 0)
-            if(loaded == null || loaded.film.playbackEpisodes.isEmpty()) {
+            if (loaded == null || loaded.film.playbackEpisodes.none { ep ->
+                    ep.lines.any { it.id.isNotBlank() && it.uri.isNotBlank() }
+                }) {
                 tmdbState.tmdbSourceStatus = "${hit.node.name} 已返回搜索条目 · ${detailStage.label()} · ${if(loaded != null) SourceSearchOutcome.NO_EPISODES.label() else detailOutcome.label()}；可重试或选择其他影视点"
-                tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
-                if (!publicationAllowed()) return@LaunchedEffect
-                tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
-                stopFailedPlayIntent()
+                retireFailedPreparation()
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_DETAIL_FAILED")
                 return@LaunchedEffect
             }
@@ -1668,9 +1676,9 @@ private fun Herrin(startup: StartupPresentation) {
         } catch (failure: Exception) {
             RuntimeDiagnostics.record("DETAIL", "SOURCE_PREPARE_FAILED", identity = hit.key, error = failure, level = "WARN")
             if (publicationAllowed()) {
-                tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
-                tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-                tmdbState.tmdbSourceStatus = "该片源暂不可用，请选择其他线路或重试"
+                retireFailedPreparation()
+                if (publicationAllowed())
+                    tmdbState.tmdbSourceStatus = "该片源暂不可用，请选择其他线路或重试"
             }
         } finally {
             if (publicationAllowed()) tmdbState.failDiscoveryPlay(selection.first, hit.key, detailTicket)
