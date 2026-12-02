@@ -35,6 +35,8 @@ internal class ConfigPairingSession(private val maxLifetimeMs: Long = Long.MAX_V
         lastUsed = clock()
         return true
     }
+    // Only the existing owned export may use this after ordinary management expiry.
+    @Synchronized fun ownsExport(value: String): Boolean = management?.let { equal(value, it) } == true
     private fun lifetimeExpired() = clock() - startedAt >= maxLifetimeMs
     @Synchronized fun expired(): Boolean = if (lifetimeExpired()) true else if (!consumed) clock() >= deadline
         else management == null || clock() - lastUsed >= 30 * 60_000

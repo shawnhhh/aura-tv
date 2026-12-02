@@ -21,12 +21,12 @@ function advanceModuleScope(ending=false){
  moduleEpoch++;sourcePoll++;
  for(const button of [...busyOwners.keys()])releaseBusy(button);
  for(const request of inFlightRequests){
-  if(request.path!=='/pair'&&request.path!=='/end'&&(ending||request.path!=='/personal/save'))request.controller.abort();
+  if(request.path!=='/pair'&&request.path!=='/end'&&(ending||request.path!=='/personal/save'&&!request.path.startsWith('/diagnostics/export')))request.controller.abort();
  }
 }
 async function call(path,data={}){
  const requestedSession=session,requestedModule=moduleEpoch;
- const stale=()=>path!=='/pair'&&(requestedSession!==session||(path!=='/personal/save'&&requestedModule!==moduleEpoch));
+ const stale=()=>path!=='/pair'&&(requestedSession!==session||(path!=='/personal/save'&&!path.startsWith('/diagnostics/export')&&requestedModule!==moduleEpoch));
  const request={path,controller:new AbortController()};inFlightRequests.add(request);
  const deadline=setTimeout(()=>request.controller.abort(),30000);
  try{
@@ -55,7 +55,7 @@ function switchTab(target){
  for(const name of ['sources','nas','tmdb','live','diagnostics'])$('#'+name).hidden=name!==target;
  clearTimeout(toastTimer);$('#module-toast').hidden=true;
  if(target==='nas')refreshPersonal().catch(error=>{if(!error.stale)toast(false,'nas')});
- if(target==='diagnostics')refreshDiagnostics();
+ if(target==='diagnostics'){refreshDiagnostics();pollDiagnosticExport()}
 }
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 $('#pair').onclick=async()=>{
@@ -222,7 +222,7 @@ $('#personal-directory-previous').onclick=()=>{directoryPage=Math.max(0,director
 $('#personal-directory-next').onclick=()=>{directoryPage++;showPersonalDirectory()};
 $('#end').onclick=async()=>{
  directoryBrowseToken++;personalRefreshToken++;
- const ending=call('/end');session='';advanceModuleScope(true);
+ const ending=call('/end');session='';resetDiagnosticExport();advanceModuleScope(true);
  clearTimeout(toastTimer);$('#module-toast').hidden=true;$('#manager').hidden=true;status.textContent='会话已结束';
  // The old logout response has no authority to close a subsequently paired session.
  try{await ending}catch(_){/* The local session is closed even if the TV is unreachable. */}
@@ -297,36 +297,96 @@ for(const id of ['module','level','operation','query','after']){
 }
 $('#diagnostic-refresh').onclick=refreshDiagnostics;
 $('#diagnostic-copy').onclick=()=>copyDiagnostic(visibleDiagnostics.map(event=>JSON.stringify(event)).join('\n'));
-async function downloadDiagnostic(buttonId,scoped){
- const operation=scoped?diagnosticFilters().operation:'';
- if(scoped&&!/^[a-f0-9-]{36}$/.test(operation)){diagnosticStatus('请选择会话');return}
- const download=$('#'+buttonId),finish=beginBusy(download);
- const epoch=moduleEpoch,authorizedSession=session;
- const request={path:'/diagnostics/export',controller:new AbortController()};inFlightRequests.add(request);
- const deadline=setTimeout(()=>request.controller.abort(),120000);
- try{
-  diagnosticStatus('正在生成报告…');
-  const response=await fetch(request.path,{method:'POST',cache:'no-store',credentials:'omit',
-   headers:{'Content-Type':'application/json','X-Herrin-Session':authorizedSession},
-   body:JSON.stringify({operation,includeMedia:$('#diagnostic-inventory').checked}),signal:request.controller.signal});
-  if(!response.ok||!response.headers.get('Content-Type')?.includes('application/zip'))throw Error('ZIP_UNAVAILABLE');
-  const blob=await response.blob();
-  if(session!==authorizedSession||moduleEpoch!==epoch)return;
-  const url=URL.createObjectURL(blob);
-  const anchor=document.createElement('a');anchor.href=url;anchor.download='HERRIN-diagnostics.zip';
-  document.body.append(anchor);anchor.click();anchor.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),90000);
-  diagnosticStatus('报告已生成，可在浏览器下载列表查看');
- }catch(_){if(session===authorizedSession&&moduleEpoch===epoch)diagnosticStatus('下载失败，请重试')}
- finally{clearTimeout(deadline);inFlightRequests.delete(request);finish()}
+let exportJob=null,exportStarting=false,exportPolling=false,exportTimer;
+const exportLink=$('#diagnostic-download');
+function exportStatus(text){$('#diagnostic-export-status').textContent=text}
+function exportButtons(blocked){
+ $('#diagnostic-export').disabled=blocked;
+ $('#diagnostic-export-session').disabled=blocked;
 }
-$('#diagnostic-export').onclick=()=>downloadDiagnostic('diagnostic-export',false);
-$('#diagnostic-export-session').onclick=()=>downloadDiagnostic('diagnostic-export-session',true);
+function hideExportLink(){exportLink.hidden=true;exportLink.removeAttribute('href')}
+function resetDiagnosticExport(){
+ clearTimeout(exportTimer);exportJob=null;hideExportLink();exportButtons(false);
+}
+function exportError(error){
+ if(error.message==='HTTP_403')return '会话已失效，请重新配对';
+ if(error.message==='EXPORT_EXPIRED')return '报告已失效，请重新导出';
+ if(error.message==='EXPORT_BUSY')return '电视已有导出任务，请稍后再试';
+ return '无法联系电视，正在重新查询导出状态';
+}
+async function pollDiagnosticExport(){
+ clearTimeout(exportTimer);
+ const job=exportJob;
+ if(!job||!session||tab!=='diagnostics'||exportPolling||document.visibilityState==='hidden')return;
+ exportPolling=true;
+ try{
+  const result=await call('/diagnostics/export/status',{job:job.id});
+  if(exportJob!==job)return;
+  if(result.phase==='READY'){
+   const interrupted=job.clicked;
+   if(interrupted||!exportLink.hasAttribute('href')||Date.now()-job.issued>75000){
+    const ticket=await call('/diagnostics/export/ticket',{job:job.id});
+    if(exportJob!==job)return;
+    if(!/^\/diagnostics\/download\?ticket=[a-f0-9-]{36}$/.test(ticket.download))throw Error('INVALID_DOWNLOAD');
+    exportLink.href=ticket.download;exportLink.hidden=false;job.issued=Date.now();job.clicked=false;
+   }
+   if(interrupted)job.interrupted=true;
+   exportStatus(job.interrupted?'传输中断，可点链接重新下载':'报告已就绪，请点下方链接保存 ZIP');
+  }else{
+   hideExportLink();
+   if(result.phase==='COLLECTING')exportStatus('正在收集日志…');
+   if(result.phase==='COMPRESSING')exportStatus('正在生成 ZIP…');
+   if(result.phase==='DOWNLOADING')exportStatus('正在下载…');
+   if(result.phase==='SENT'){
+    resetDiagnosticExport();exportStatus('电视已传输 ZIP，请在 Safari 下载列表确认保存结果');
+   }
+   if(result.phase==='FAILED'){
+    const cause={COLLECTING:'读取诊断日志或媒体清单失败',COMPRESSING:'生成 ZIP 失败',
+     FILE:'无法读取已生成的 ZIP',TIMEOUT:'生成报告超时'}[result.failure]||'导出失败';
+    resetDiagnosticExport();exportStatus(cause);
+   }
+  }
+ }catch(error){
+  if(exportJob===job&&!error.stale&&error.message!=='EXPORT_NOT_READY'){
+   if(error.message==='HTTP_403'||error.message==='EXPORT_EXPIRED')resetDiagnosticExport();
+   exportStatus(exportError(error));
+  }
+ }finally{
+  exportPolling=false;
+  if(exportJob===job)exportTimer=setTimeout(pollDiagnosticExport,1800);
+ }
+}
+exportLink.onclick=()=>{
+ if(!exportJob||exportJob.clicked)return false;
+ exportJob.clicked=true;exportStatus('正在下载…');
+ // Let the user-activated native navigation consume the link first.
+ setTimeout(hideExportLink,0);
+ clearTimeout(exportTimer);exportTimer=setTimeout(pollDiagnosticExport,1800);
+ return true;
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollDiagnosticExport()});
+window.addEventListener('pageshow',pollDiagnosticExport);
+async function prepareDiagnosticExport(scoped){
+ if(exportStarting||exportJob)return;
+ const operation=scoped?diagnosticFilters().operation:'';
+ if(scoped&&!/^[a-f0-9-]{36}$/.test(operation)){exportStatus('请选择会话');return}
+ exportStarting=true;exportButtons(true);hideExportLink();exportStatus('正在收集日志…');
+ try{
+  const reply=await call('/diagnostics/export',{operation,includeMedia:$('#diagnostic-inventory').checked});
+  exportJob={id:reply.job,issued:0,clicked:false};
+  pollDiagnosticExport();
+ }catch(error){
+  exportButtons(false);
+  if(!error.stale)exportStatus(error.message==='HTTP_403'||error.message==='EXPORT_BUSY'?exportError(error):'无法开始导出，请重试');
+ }finally{exportStarting=false}
+}
+$('#diagnostic-export').onclick=()=>prepareDiagnosticExport(false);
+$('#diagnostic-export-session').onclick=()=>prepareDiagnosticExport(true);
 $('#diagnostic-clear').onclick=async()=>{
  if(!window.confirm('清空电视保留的诊断日志？'))return;
  try{
   const {confirmation}=await call('/diagnostics/clear/prepare');
   if(!window.confirm('再次确认清空诊断日志？'))return;
-  await call('/diagnostics/clear',{confirmation});refreshDiagnostics();
+  await call('/diagnostics/clear',{confirmation});resetDiagnosticExport();exportStatus('');refreshDiagnostics();
  }catch(error){if(!error.stale)diagnosticStatus('清空失败')}
 };

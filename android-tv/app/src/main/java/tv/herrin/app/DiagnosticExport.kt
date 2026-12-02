@@ -34,12 +34,26 @@ internal object DiagnosticExport {
             .put("sourceCommit", BuildConfig.SOURCE_COMMIT)
     }
 
-    /** Called on the HTTPS server worker. No media probe, scanner or provider API is invoked. */
-    fun write(context: Context, session: String, includeMedia: Boolean): File {
-        val scratch = File.createTempFile("herrin-report-", ".work", context.cacheDir)
+    /** Called on the export worker. No media probe, scanner or provider API is invoked. */
+    fun write(context: Context, session: String, includeMedia: Boolean, exportId: String,
+              compressing: () -> Unit): File {
+        fun active() {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Export retired")
+        }
+        val started = System.nanoTime()
+        val cache = context.cacheDir
+        // A process killed during compression cannot execute its finally block.
+        val stale = System.currentTimeMillis() - 60 * 60_000L
+        cache.listFiles().orEmpty().filter {
+            it.lastModified() < stale &&
+                (it.name.startsWith("herrin-report-") && it.extension == "work" ||
+                    it.name.startsWith("herrin-diagnostics-") && it.extension == "zip")
+        }.forEach { it.deleteRecursively() }
+        val scratch = File.createTempFile("herrin-report-", ".work", cache)
         check(scratch.delete() && scratch.mkdir())
-        val archive = File.createTempFile("herrin-diagnostics-", ".zip", context.cacheDir)
+        var archive: File? = null
         try {
+            val output = File.createTempFile("herrin-diagnostics-", ".zip", cache).also { archive = it }
             val counts = sections.keys.associateWith { 0 }.toMutableMap()
             var first = Long.MAX_VALUE
             var last = 0L
@@ -50,26 +64,33 @@ internal object DiagnosticExport {
             paths["runtime.log"] = File(scratch, "runtime.log")
             val writers = paths.mapValues { it.value.bufferedWriter() }
             try {
-                for (event in RuntimeDiagnostics.read()) {
-                    val isLoss = event.optString("event") == "DIAGNOSTIC_RETENTION"
-                    if (isLoss) event.optJSONObject("fields")?.let {
-                        dropped += it.optLong("QUEUE_DROPS")
-                        rotations += it.optLong("ROTATIONS")
-                        evictedBytes += it.optLong("DISCARDED_BYTES")
+                RuntimeDiagnostics.withSnapshot { bytes, events ->
+                    RuntimeDiagnostics.record("SETTINGS", "ZIP_SNAPSHOT", "BYTES" to bytes, session = exportId)
+                    for (event in events) {
+                        val isLoss = event.optString("event") == "DIAGNOSTIC_RETENTION"
+                        if (isLoss) event.optJSONObject("fields")?.let {
+                            dropped += it.optLong("QUEUE_DROPS")
+                            rotations += it.optLong("ROTATIONS")
+                            evictedBytes += it.optLong("DISCARDED_BYTES")
+                        }
+                        if (session.isNotEmpty() && event.optString("session") != session &&
+                            event.optString("parentSession") != session) continue
+                        val module = event.optString("module")
+                        val file = sections[module] ?: continue
+                        val time = event.optLong("wallMs")
+                        first = minOf(first, time)
+                        last = maxOf(last, time)
+                        counts[module] = (counts[module] ?: 0) + 1
+                        if (!includeMedia && module == "SCRAPING" && event.optString("event") == "NAME_PARSED") {
+                            for (key in listOf("original", "relativePath", "directoryTitle", "fileTitle"))
+                                event.optJSONObject("evidence")?.remove(key)
+                        }
+                        val line = event.toString()
+                        writers.getValue("runtime.log").appendLine(line)
+                        writers.getValue(file).appendLine(line)
+                        if (module != "EXCEPTIONS" && event.has("causeChain"))
+                            writers.getValue("exceptions.jsonl").appendLine(line)
                     }
-                    if (session.isNotEmpty() && event.optString("session") != session &&
-                        event.optString("parentSession") != session) continue
-                    val module = event.optString("module")
-                    val file = sections[module] ?: continue
-                    val time = event.optLong("wallMs")
-                    first = minOf(first, time)
-                    last = maxOf(last, time)
-                    counts[module] = (counts[module] ?: 0) + 1
-                    val line = event.toString()
-                    writers.getValue("runtime.log").appendLine(line)
-                    writers.getValue(file).appendLine(line)
-                    if (module != "EXCEPTIONS" && event.has("causeChain"))
-                        writers.getValue("exceptions.jsonl").appendLine(line)
                 }
             } finally { writers.values.forEach { it.close() } }
 
@@ -84,10 +105,12 @@ internal object DiagnosticExport {
             if (includeMedia) {
                 val inventory = File(scratch, "media_inventory.csv")
                 val matches = File(scratch, "matching_results.csv")
-                val complete = inventory(context, inventory, matches)
+                val mediaCount = inventory(context, inventory, matches)
+                RuntimeDiagnostics.record("SETTINGS", "ZIP_PRIVATE_INVENTORY", "ROWS" to mediaCount,
+                    session = exportId)
                 paths[inventory.name] = inventory
                 paths[matches.name] = matches
-                if (!complete) knownMissing += "media_inventory_unavailable_or_partial"
+
             } else knownMissing += "private_media_inventory_not_requested"
             paths["device.json"] = File(scratch, "device.json").apply { writeText(device.toString(2)) }
             paths["summary.txt"] = File(scratch, "summary.txt").apply {
@@ -101,7 +124,9 @@ internal object DiagnosticExport {
                 })
             }
 
-            ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+            compressing()
+            val compressionStarted = System.nanoTime()
+            ZipOutputStream(output.outputStream().buffered()).use { zip ->
                 val fileList = JSONArray()
                 for ((name, path) in paths) {
                     zip.putNextEntry(ZipEntry(name))
@@ -109,6 +134,7 @@ internal object DiagnosticExport {
                     path.inputStream().use { input ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
+                            active()
                             val read = input.read(buffer)
                             if (read == -1) break
                             digest.update(buffer, 0, read)
@@ -127,46 +153,50 @@ internal object DiagnosticExport {
                     .put("unobservedModules", JSONArray(unobserved))
                     .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
                     .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)
-                    .put("coverage", "retained_events_read_during_export")
+                    .put("coverage", "retained_event_snapshot")
                     .put("files", fileList).toString(2).toByteArray())
                 zip.closeEntry()
             }
-            return archive
+            RuntimeDiagnostics.record("SETTINGS", "ZIP_COMPRESSED", "EVENTS" to counts.values.sum().toLong(),
+                "BYTES" to output.length(), "MS" to (System.nanoTime() - compressionStarted) / 1_000_000,
+                "TOTAL_MS" to (System.nanoTime() - started) / 1_000_000, session = exportId)
+            return output
         } catch (failure: Exception) {
-            archive.delete()
+            archive?.delete()
             throw failure
         } finally { scratch.deleteRecursively() }
     }
 
-    private fun inventory(context: Context, files: File, matches: File): Boolean = files.bufferedWriter().use { inventory ->
+    private fun inventory(context: Context, files: File, matches: File): Long = files.bufferedWriter().use { inventory ->
         matches.bufferedWriter().use { match ->
             inventory.appendLine("file,connection,connection_name,folder,relative_path,name,extension,bytes")
             match.appendLine("file,tmdb,type,title,year,season,episode,confidence,manual,poster,synopsis,work,algorithm,result")
-            try {
-                val connections = PersonalConnections(context).list().associate { it.id to it.name }
-                PersonalMediaIndex(context).use { index ->
-                    var after = ""
-                    while (true) {
-                        val page = index.mediaAfter(after)
-                        if (page.isEmpty()) break
-                        for (row in page) {
-                            val id = DiagnosticPrivacy.identity(row.getString("id"))
-                            val connection = row.getString("connection")
-                            val folder = DiagnosticPrivacy.identity(row.getString("folder"))
-                            inventory.appendLine(csv(id, DiagnosticPrivacy.identity(connection), connections[connection].orEmpty(),
-                                folder, row.getString("path"), row.getString("name"), row.optString("extension"), row.optString("size")))
-                            match.appendLine(csv(id, row.optString("tmdb"), row.optString("type"), row.optString("title"),
-                                row.optString("year"), row.optString("season"), row.optString("episode"), row.optString("confidence"),
-                                row.optString("manual"), row.optString("poster").isNotBlank().toString(),
-                                row.optString("synopsis").isNotBlank().toString(),
-                                row.optString("work_key").takeIf(String::isNotBlank)?.let(DiagnosticPrivacy::identity).orEmpty(),
-                                row.optString("identity_revision"), row.optString("scrape_code")))
-                        }
-                        after = page.last().getString("id")
+            var count = 0L
+            val connections = PersonalConnections(context).list().associate { it.id to it.name }
+            PersonalMediaIndex(context).use { index ->
+                var after = ""
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("Export retired")
+                    val page = index.mediaAfter(after)
+                    if (page.isEmpty()) break
+                    for (row in page) {
+                        count++
+                        val id = DiagnosticPrivacy.identity(row.getString("id"))
+                        val connection = row.getString("connection")
+                        val folder = DiagnosticPrivacy.identity(row.getString("folder"))
+                        inventory.appendLine(csv(id, DiagnosticPrivacy.identity(connection), connections[connection].orEmpty(),
+                            folder, row.getString("path"), row.getString("name"), row.optString("extension"), row.optString("size")))
+                        match.appendLine(csv(id, row.optString("tmdb"), row.optString("type"), row.optString("title"),
+                            row.optString("year"), row.optString("season"), row.optString("episode"), row.optString("confidence"),
+                            row.optString("manual"), row.optString("poster").isNotBlank().toString(),
+                            row.optString("synopsis").isNotBlank().toString(),
+                            row.optString("work_key").takeIf(String::isNotBlank)?.let(DiagnosticPrivacy::identity).orEmpty(),
+                            row.optString("identity_revision"), row.optString("scrape_code")))
                     }
+                    after = page.last().getString("id")
                 }
-                true
-            } catch (_: Exception) { false }
+            }
+            count
         }
     }
 

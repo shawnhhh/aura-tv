@@ -83,7 +83,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
             HerrinPlaybackDiagnosticJournal.record("CONFIG", "QR_VISIBLE",
                 "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
             message = "请用手机扫码，再在电视上确认配对。"
-            while (!started.pairing.expired()) {
+            while (!started.expired()) {
                 pending = started.pairing.pending()
                 delay(350)
             }

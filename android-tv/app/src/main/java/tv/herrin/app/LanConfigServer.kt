@@ -13,7 +13,15 @@ internal class LanConfigServer(
     private val applied: (String) -> Unit
 ) : NanoHTTPD(host, 0) {
     val pairing = ConfigPairingSession(maxLifetimeMs = 30 * 60_000L)
-    private val diagnosticExport = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val exports = DiagnosticExportJob(
+        generate = { id, operation, includeMedia, compressing ->
+            DiagnosticExport.write(context, operation, includeMedia, id, compressing)
+        },
+        event = { code, id, value, failure ->
+            RuntimeDiagnostics.record("SETTINGS", code, "VALUE" to value, session = id,
+                error = failure, level = if (failure != null) "WARN" else "INFO")
+        }
+    )
     private var clearConfirmation: Pair<String, Long>? = null
     private val endingResponse = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reaper by lazy { java.util.Timer("lan-config-expiry", true) }
@@ -26,7 +34,8 @@ internal class LanConfigServer(
         val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         makeSecure(tls.sslContext().serverSocketFactory, null)
         reaper.scheduleAtFixedRate(object : java.util.TimerTask() {
-            override fun run() { if (pairing.expired() && !endingResponse.get()) end() }
+            override fun run() { val activeExport = exports.keepsSession()
+                if (pairing.expired() && !activeExport && !endingResponse.get()) end() }
         }, 250L, 250L)
     }
     private fun Response.secureHeaders() = apply {
@@ -46,33 +55,54 @@ internal class LanConfigServer(
         return pending != null && pending.first == value && pending.second >= android.os.SystemClock.elapsedRealtime()
     }
 
-    private fun report(input: JSONObject): Response {
-        val operation = input.optString("operation")
-        require(operation.isEmpty() || operation.matches(Regex("[a-f0-9-]{36}")))
-        if (!diagnosticExport.compareAndSet(false, true))
-            return newFixedLengthResponse(Response.Status.CONFLICT, "application/json", "{}").secureHeaders()
-        try {
-            val zip = DiagnosticExport.write(context, operation, input.optBoolean("includeMedia"))
-            // An expiring paired session cannot start a new transfer after compression.
-            if (pairing.expired()) {
-                zip.delete()
-                diagnosticExport.set(false)
-                return newFixedLengthResponse(Response.Status.FORBIDDEN, "application/json", "{}").secureHeaders()
+    private fun download(ticket: String): Response {
+        val transfer = exports.redeem(ticket)
+        if (transfer == null) {
+            RuntimeDiagnostics.record("SETTINGS", "ZIP_HTTP", "STATUS" to 410L)
+            return newFixedLengthResponse(Response.Status.GONE, "text/plain; charset=utf-8",
+                "下载凭证已失效。请返回诊断中心重新获取下载链接。").secureHeaders()
+        }
+        var remaining = transfer.bytes
+        var failure: java.io.IOException? = null
+        val input = object : java.io.FilterInputStream(transfer.stream) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = try {
+                super.read(buffer, offset, length).also { if (it > 0) remaining -= it }
+            } catch (error: java.io.IOException) {
+                failure = error
+                throw error
             }
-            val stream = object : java.io.FilterInputStream(zip.inputStream()) {
-                override fun close() {
-                    try { super.close() } finally { zip.delete(); diagnosticExport.set(false) }
+        }
+        return object : Response(Response.Status.OK, "application/zip", input, transfer.bytes) {
+            override fun send(outputStream: java.io.OutputStream) {
+                val checked = object : java.io.OutputStream() {
+                    override fun write(value: Int) = monitor { outputStream.write(value) }
+                    override fun write(bytes: ByteArray, offset: Int, count: Int) =
+                        monitor { outputStream.write(bytes, offset, count) }
+                    override fun flush() = monitor { outputStream.flush() }
+
+                    private inline fun monitor(write: () -> Unit) {
+                        try { write() } catch (error: java.io.IOException) {
+                            failure = error
+                            throw error
+                        }
+                    }
+                }
+                RuntimeDiagnostics.record("SETTINGS", "ZIP_HTTP", "STATUS" to 200L, "BYTES" to transfer.bytes,
+                    session = transfer.id)
+                // NanoHTTPD catches socket IOExceptions internally. Observe
+                // them at the stream, and require an entire body before cleanup.
+                try { super.send(checked) } finally {
+                    exports.finish(transfer, remaining == 0L && failure == null, transfer.bytes - remaining, failure)
                 }
             }
-            return newFixedLengthResponse(Response.Status.OK, "application/zip", stream, zip.length())
-                .secureHeaders().apply {
-                    addHeader("Content-Disposition", "attachment; filename=HERRIN-diagnostics.zip")
-                }
-        } catch (failure: Exception) {
-            diagnosticExport.set(false)
-            throw failure
+        }.secureHeaders().apply {
+            setGzipEncoding(false)
+            addHeader("Content-Disposition", "attachment; filename=\"HERRIN-diagnostics.zip\"")
+            addHeader("Accept-Ranges", "none")
         }
     }
+
+    internal fun expired(): Boolean = pairing.expired() && !exports.keepsSession()
 
     override fun serve(session: IHTTPSession): Response {
         fun response(code: Response.Status, body: String, type: String = "application/json; charset=utf-8",
@@ -88,8 +118,21 @@ internal class LanConfigServer(
             } else newFixedLengthResponse(code, type, body)
             return result.secureHeaders()
         }
-        if (session.headers["host"] != "$host:$listeningPort" || pairing.expired())
+        if (session.headers["host"] != "$host:$listeningPort")
             return response(Response.Status.FORBIDDEN, "{}")
+        val route = session.uri
+        if (session.method == Method.GET && route == "/diagnostics/download") {
+            if (endingResponse.get()) return response(Response.Status.FORBIDDEN, "{}")
+            return download(session.parameters["ticket"]?.singleOrNull().orEmpty())
+        }
+        val ongoingExport = route == "/diagnostics/export/status" || route == "/diagnostics/export/ticket"
+        val sessionKey = session.headers["x-herrin-session"].orEmpty()
+        val exportOwner = (ongoingExport || route == "/end") && exports.keepsSession() && pairing.ownsExport(sessionKey)
+        if (pairing.expired() && !exportOwner) {
+            if (route.startsWith("/diagnostics/export"))
+                RuntimeDiagnostics.record("SETTINGS", "ZIP_AUTH_DENIED", "STATUS" to 403L)
+            return response(Response.Status.FORBIDDEN, "{}")
+        }
         if (session.method == Method.GET && session.uri in setOf("/", "/center.js", "/center.css")) {
             val file = when (session.uri) { "/" -> "center.html"; else -> session.uri.drop(1) }
             val type = when (file) { "center.html" -> "text/html; charset=utf-8"; "center.js" -> "application/javascript; charset=utf-8"; else -> "text/css; charset=utf-8" }
@@ -111,8 +154,11 @@ internal class LanConfigServer(
                 return response(Response.Status.OK, JSONObject().put("pending", grant == null)
                     .put("session", grant ?: "").toString())
             }
-            if (!pairing.authorized(session.headers["x-herrin-session"].orEmpty()))
+            if (!pairing.authorized(sessionKey) && !exportOwner) {
+                if (route.startsWith("/diagnostics/export"))
+                    RuntimeDiagnostics.record("SETTINGS", "ZIP_AUTH_DENIED", "STATUS" to 403L)
                 return response(Response.Status.FORBIDDEN, "{}")
+            }
             if (session.uri.startsWith("/diagnostics/")) {
                 return when (session.uri) {
                     "/diagnostics/view" -> response(Response.Status.OK, RuntimeDiagnostics.recent(
@@ -122,12 +168,30 @@ internal class LanConfigServer(
                         input.optString("query").take(100)).also {
                         it.put("device", DiagnosticExport.device(context))
                     }.toString())
-                    "/diagnostics/export" -> report(input)
+                    "/diagnostics/export" -> {
+                        val operation = input.optString("operation")
+                        require(operation.isEmpty() || operation.matches(Regex("[a-f0-9-]{36}")))
+                        val state = exports.start(operation, input.optBoolean("includeMedia"))
+                        if (state == null) response(Response.Status.CONFLICT, """{"code":"EXPORT_BUSY"}""")
+                        else response(Response.Status.ACCEPTED, exportState(state))
+                    }
+                    "/diagnostics/export/status" -> {
+                        val state = exports.status(input.optString("job"))
+                        if (state == null) response(Response.Status.GONE, """{"code":"EXPORT_EXPIRED"}""")
+                        else response(Response.Status.OK, exportState(state))
+                    }
+                    "/diagnostics/export/ticket" -> {
+                        val token = exports.ticket(input.optString("job"))
+                        if (token == null) response(Response.Status.CONFLICT, """{"code":"EXPORT_NOT_READY"}""")
+                        else response(Response.Status.OK,
+                            JSONObject().put("download", "/diagnostics/download?ticket=$token").toString())
+                    }
                     "/diagnostics/clear/prepare" -> response(Response.Status.OK,
                         JSONObject().put("confirmation", prepareClear()).toString())
                     "/diagnostics/clear" -> {
                         if (!confirmClear(input.optString("confirmation")))
                             return response(Response.Status.FORBIDDEN, "{}")
+                        exports.clear()
                         RuntimeDiagnostics.clear()
                         response(Response.Status.OK, "{\"ok\":true}")
                     }
@@ -201,6 +265,7 @@ internal class LanConfigServer(
                     if (!endingResponse.compareAndSet(false, true))
                         return response(Response.Status.FORBIDDEN, "{}")
                     pairing.close()
+                    exports.close()
                     return response(Response.Status.OK, "{\"ok\":true}", closeAfterSend = true)
                 }
                 "/status" -> JSONObject().put("endpoint", TmdbEndpoints.current)
@@ -267,5 +332,8 @@ internal class LanConfigServer(
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.fragment == null)
         return uri.toASCIIString()
     }
-    fun end() { pairing.close(); reaper.cancel(); stop() }
+    private fun exportState(state: DiagnosticExportJob.State) = JSONObject().put("job", state.id)
+        .put("phase", state.phase.name).put("failure", state.failure).put("bytes", state.bytes).toString()
+
+    fun end() { pairing.close(); exports.close(); reaper.cancel(); stop() }
 }

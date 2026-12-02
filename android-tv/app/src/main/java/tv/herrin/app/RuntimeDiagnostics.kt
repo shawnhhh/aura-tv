@@ -166,6 +166,48 @@ internal object RuntimeDiagnostics {
     }
 
     private fun retainedFiles() = root?.listFiles().orEmpty().filter { it.extension == "jsonl" }.sortedBy(File::lastModified)
+    /** Pin the current inodes and byte boundaries under the same lock used by writers/rotation. */
+    internal fun <T> withSnapshot(block: (Long, Sequence<JSONObject>) -> T): T {
+        if (root == null) return block(0L, emptySequence())
+        val handles = mutableListOf<Pair<java.io.FileInputStream, Long>>()
+        try {
+            val clearAt = locked { dir ->
+                retainedFiles().forEach { path ->
+                    val stream = path.inputStream()
+                    handles += stream to stream.channel.size()
+                }
+                File(dir, "cleared").lastModified()
+            }
+            val events = sequence {
+                for ((stream, length) in handles) {
+                    val bounded = object : java.io.FilterInputStream(stream) {
+                        private var remaining = length
+                        override fun read(): Int {
+                            if (remaining == 0L) return -1
+                            return super.read().also { if (it >= 0) remaining-- }
+                        }
+                        override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
+                            if (count == 0) return 0
+                            if (remaining == 0L) return -1
+                            return super.read(bytes, offset, minOf(remaining, count.toLong()).toInt())
+                                .also { if (it > 0) remaining -= it }
+                        }
+                    }
+                    val reader = bounded.bufferedReader()
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException("Export retired")
+                        val line = reader.readLine() ?: break
+                        val entry = JSONObject(line)
+                        if (entry.optLong("wallMs") > clearAt) yield(entry)
+                    }
+                }
+            }
+            return block(handles.sumOf { it.second }, events)
+        } finally {
+            handles.forEach { (stream, _) -> runCatching { stream.close() } }
+        }
+    }
+
     fun read(tail: Boolean = false): Sequence<JSONObject> = sequence {
         val clearAt = root?.let { File(it, "cleared").lastModified() } ?: return@sequence
         for (path in retainedFiles()) {

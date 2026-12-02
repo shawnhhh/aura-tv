@@ -16,7 +16,11 @@ concurrency:
   group: p0-playback-${{ github.ref }}-${{ github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' || github.ref == 'refs/heads/codex/herrin-responsive-config-20261106' || github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' }}
 jobs:
+  diagnostic-zip:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[diagnostic-zip]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
   verification-scope:
+    if: github.ref != 'refs/heads/codex/herrin-p0-live-playback-20261110' || !contains(github.event.head_commit.message, '[diagnostic-zip]')
     runs-on: ubuntu-latest
     outputs:
       startup_only: ${{ steps.scope.outputs.startup_only }}

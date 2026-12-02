@@ -21,6 +21,21 @@ class ConfigPairingSessionTest {
         assertFalse(s.authorized(session))
         assertTrue(s.expired())
     }
+    @Test fun anExportRetainsOwnershipAcrossManagementExpiryUntilExplicitRevocation() {
+        var now = 0L
+        val session = ConfigPairingSession(maxLifetimeMs = 30 * 60_000L) { now }
+        assertTrue(session.request(session.pairing))
+        session.confirm()
+        val grant = session.claim(session.pairing)!!
+        now = 30 * 60_000L
+        assertTrue(session.expired())
+        assertFalse(session.authorized(grant))
+        assertFalse(session.ownsExport("another-session"))
+        assertTrue(session.ownsExport(grant))
+        session.close()
+        assertFalse(session.ownsExport(grant))
+    }
+
     @Test fun pairingTimeoutAndExplicitClose() {
         var now = 0L
         val s = ConfigPairingSession { now }
