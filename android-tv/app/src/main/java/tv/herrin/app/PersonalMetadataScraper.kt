@@ -61,7 +61,7 @@ internal class PersonalMetadataScraper(
             if (code != null) {
                 val retryAt = ticker() + if (code in setOf("SCRAPE_AMBIGUOUS", "SCRAPE_NO_MATCH")) DAY_MS else RETRY_MS
                 val pendingCode = row.optString("scrape_code")
-                    .takeIf { it in setOf("MANUAL_MATCH", "DETAILS_PENDING") } ?: code
+                    .takeIf { it in setOf("MANUAL_MATCH", "DETAILS_PENDING", "IDENTITY_RECHECK") } ?: code
                 index.delayMetadata(row, pendingCode, retryAt)
                 log(code)
             }
@@ -89,6 +89,31 @@ internal class PersonalMetadataScraper(
                 .put("directory", DiagnosticPrivacy.sample(row.getString("path").substringBeforeLast('/', "")))
                 .put("title", DiagnosticPrivacy.sample(parsed.title))
                 .put("aliases", JSONArray(parsed.aliases.map(DiagnosticPrivacy::sample))))
+        if (!manual && row.optString("scrape_code") == "IDENTITY_RECHECK") {
+            val explicitType = when {
+                folder.type in setOf("tv", "anime") -> "tv"
+                folder.type == "movie" -> "movie"
+                parsed.episode != null || parsed.season != null -> "tv"
+                else -> null
+            }
+            val explicitId = parsed.tmdb
+            if (explicitId == null || explicitType == null) return "SCRAPE_NO_MATCH"
+            val target = explicitType to explicitId
+            val verified = official(target) ?: return "SCRAPE_DETAILS_PENDING"
+            if (discovery.identity(verified) != target) return "SCRAPE_INVALID_ID"
+            coroutineContext.ensureActive()
+            if (currentToken() != token) return null
+            val needsArtwork = verified.artworkUrl == null || verified.synopsis.isBlank()
+            if (index.acceptMatch(row, verified, explicitId, explicitType, needsArtwork, ticker() + DAY_MS)) {
+                index.rememberOfficialNames(verified, explicitType, explicitId)
+                RuntimeDiagnostics.record("SCRAPING", "IDENTITY_RECHECK_APPLIED",
+                    "OLD_TMDB" to existingId.toLong(), "NEW_TMDB" to explicitId.toLong(),
+                    identity = row.getString("id"),
+                    evidence = JSONObject().put("type", explicitType).put("reason", "EXPLICIT_PATH_ID"))
+                publish()
+            }
+            return null
+        }
         val candidate: Film?
         val identity = when {
             existingId > 0 && existingType in setOf("movie", "tv") -> {
