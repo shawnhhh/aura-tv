@@ -166,9 +166,14 @@ internal object RuntimeDiagnostics {
     }
 
     private fun retainedFiles() = root?.listFiles().orEmpty().filter { it.extension == "jsonl" }.sortedBy(File::lastModified)
+    internal class SnapshotInfo(val bytes: Long) {
+        var unreadableRecords = 0L
+            internal set
+    }
+
     /** Pin the current inodes and byte boundaries under the same lock used by writers/rotation. */
-    internal fun <T> withSnapshot(block: (Long, Sequence<JSONObject>) -> T): T {
-        if (root == null) return block(0L, emptySequence())
+    internal fun <T> withSnapshot(block: (SnapshotInfo, Sequence<JSONObject>) -> T): T {
+        if (root == null) return block(SnapshotInfo(0L), emptySequence())
         val handles = mutableListOf<Pair<java.io.FileInputStream, Long>>()
         try {
             val clearAt = locked { dir ->
@@ -178,6 +183,7 @@ internal object RuntimeDiagnostics {
                 }
                 File(dir, "cleared").lastModified()
             }
+            val info = SnapshotInfo(handles.sumOf { it.second })
             val events = sequence {
                 for ((stream, length) in handles) {
                     val bounded = object : java.io.FilterInputStream(stream) {
@@ -197,12 +203,15 @@ internal object RuntimeDiagnostics {
                     while (true) {
                         if (Thread.currentThread().isInterrupted) throw InterruptedException("Export retired")
                         val line = reader.readLine() ?: break
-                        val entry = JSONObject(line)
+                        val entry = try { JSONObject(line) } catch (_: org.json.JSONException) {
+                            info.unreadableRecords++
+                            continue
+                        }
                         if (entry.optLong("wallMs") > clearAt) yield(entry)
                     }
                 }
             }
-            return block(handles.sumOf { it.second }, events)
+            return block(info, events)
         } finally {
             handles.forEach { (stream, _) -> runCatching { stream.close() } }
         }

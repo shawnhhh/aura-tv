@@ -20,7 +20,7 @@ internal class DiagnosticExportJob(
     data class State(val id: String, val phase: Phase, val failure: String? = null, val bytes: Long = 0)
     data class Download(val id: String, val stream: InputStream, val bytes: Long)
 
-    private class Job(val id: String, var until: Long) {
+    private class Job(val id: String, var until: Long, val leaseEnd: Long) {
         var phase = Phase.COLLECTING
         var failure: String? = null
         var ticket: String? = null
@@ -38,7 +38,8 @@ internal class DiagnosticExportJob(
         reap()
         if (closed || job?.phase in setOf(Phase.COLLECTING, Phase.COMPRESSING, Phase.DOWNLOADING)) return null
         clear()
-        val current = Job(UUID.randomUUID().toString(), clock() + GENERATION_MS)
+        val now = clock()
+        val current = Job(UUID.randomUUID().toString(), now + GENERATION_MS, now + MAX_EXPORT_MS)
         job = current
         event("ZIP_AUTHORIZED", current.id, if (includeMedia) 1 else 0, null)
         current.worker = worker.submit {
@@ -57,7 +58,7 @@ internal class DiagnosticExportJob(
                     }
                     current.file = archive
                     current.phase = Phase.READY
-                    current.until = clock() + READY_MS
+                    current.until = minOf(current.leaseEnd, clock() + READY_MS)
                     event("ZIP_READY", current.id, archive.length(), null)
                 }
             } catch (failure: Exception) {
@@ -66,7 +67,7 @@ internal class DiagnosticExportJob(
                         val stage = current.phase.name
                         current.phase = Phase.FAILED
                         current.failure = stage
-                        current.until = clock() + READY_MS
+                        current.until = minOf(current.leaseEnd, clock() + READY_MS)
                         event("ZIP_FAILED_$stage", current.id, 0, failure)
                     }
                 }
@@ -83,8 +84,10 @@ internal class DiagnosticExportJob(
     @Synchronized fun ticket(id: String): String? {
         reap()
         val current = job?.takeIf { it.id == id && it.phase == Phase.READY } ?: return null
-        current.ticketUntil = minOf(current.until, clock() + TICKET_MS)
-        return UUID.randomUUID().toString().also { current.ticket = it }
+        val now = clock()
+        if (now >= current.ticketUntil) current.ticket = null
+        current.ticketUntil = minOf(current.until, now + TICKET_MS)
+        return current.ticket ?: UUID.randomUUID().toString().also { current.ticket = it }
     }
 
     @Synchronized fun redeem(ticket: String): Download? {
@@ -96,7 +99,7 @@ internal class DiagnosticExportJob(
         return try {
             Download(current.id, file.inputStream(), file.length()).also {
                 current.phase = Phase.DOWNLOADING
-                current.until = clock() + TRANSFER_MS
+                current.until = minOf(current.leaseEnd, clock() + TRANSFER_MS)
                 current.transfer = it
             }
         } catch (failure: java.io.IOException) {
@@ -111,7 +114,7 @@ internal class DiagnosticExportJob(
         val current = job?.takeIf { it.transfer === download } ?: return
         current.transfer = null
         runCatching { download.stream.close() }
-        current.until = clock() + READY_MS
+        current.until = minOf(current.leaseEnd, clock() + READY_MS)
         if (sent) {
             current.phase = Phase.SENT
             current.file?.delete()
@@ -129,15 +132,21 @@ internal class DiagnosticExportJob(
     private fun reap() {
         val current = job ?: return
         if (clock() < current.until) return
-        if (current.phase == Phase.COLLECTING || current.phase == Phase.COMPRESSING) {
+        if (clock() >= current.leaseEnd) {
+            event("ZIP_LEASE_EXPIRED", current.id, 0, null)
+            clear()
+        } else if (current.phase == Phase.COLLECTING || current.phase == Phase.COMPRESSING) {
             current.failure = "TIMEOUT"
             current.phase = Phase.FAILED
-            current.until = clock() + READY_MS
+            current.until = minOf(current.leaseEnd, clock() + READY_MS)
             current.worker?.cancel(true)
             event("ZIP_GENERATION_TIMEOUT", current.id, 0, null)
         } else if (current.phase == Phase.DOWNLOADING) {
             event("ZIP_TRANSFER_TIMEOUT", current.id, 0, null)
-            clear()
+            current.transfer?.let { runCatching { it.stream.close() } }
+            current.transfer = null
+            current.phase = Phase.READY
+            current.until = minOf(current.leaseEnd, clock() + READY_MS)
         } else clear()
     }
 
@@ -156,6 +165,7 @@ internal class DiagnosticExportJob(
     }
 
     companion object {
+        private const val MAX_EXPORT_MS = 45 * 60_000L
         private const val GENERATION_MS = 15 * 60_000L
         private const val TRANSFER_MS = 20 * 60_000L
         private const val READY_MS = 10 * 60_000L

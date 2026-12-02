@@ -60,12 +60,13 @@ internal object DiagnosticExport {
             var dropped = 0L
             var rotations = 0L
             var evictedBytes = 0L
+            var unreadableRecords = 0L
             val paths = sections.values.associateWith { File(scratch, it) }.toMutableMap()
             paths["runtime.log"] = File(scratch, "runtime.log")
             val writers = paths.mapValues { it.value.bufferedWriter() }
             try {
-                RuntimeDiagnostics.withSnapshot { bytes, events ->
-                    RuntimeDiagnostics.record("SETTINGS", "ZIP_SNAPSHOT", "BYTES" to bytes, session = exportId)
+                RuntimeDiagnostics.withSnapshot { snapshot, events ->
+                    RuntimeDiagnostics.record("SETTINGS", "ZIP_SNAPSHOT", "BYTES" to snapshot.bytes, session = exportId)
                     for (event in events) {
                         val isLoss = event.optString("event") == "DIAGNOSTIC_RETENTION"
                         if (isLoss) event.optJSONObject("fields")?.let {
@@ -91,6 +92,7 @@ internal object DiagnosticExport {
                         if (module != "EXCEPTIONS" && event.has("causeChain"))
                             writers.getValue("exceptions.jsonl").appendLine(line)
                     }
+                    unreadableRecords = snapshot.unreadableRecords
                 }
             } finally { writers.values.forEach { it.close() } }
 
@@ -101,6 +103,7 @@ internal object DiagnosticExport {
             // Report coverage explicitly, especially for single-session exports.
             val unobserved = counts.filterValues { it == 0 }.keys.toList()
             if (unobserved.isNotEmpty()) knownMissing += "modules_without_retained_events"
+            if (unreadableRecords > 0) knownMissing += "malformed_retained_records"
 
             if (includeMedia) {
                 val inventory = File(scratch, "media_inventory.csv")
@@ -153,7 +156,7 @@ internal object DiagnosticExport {
                     .put("unobservedModules", JSONArray(unobserved))
                     .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
                     .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)
-                    .put("coverage", "retained_event_snapshot")
+                    .put("coverage", "retained_event_snapshot").put("unreadableRetainedRecords", unreadableRecords)
                     .put("files", fileList).toString(2).toByteArray())
                 zip.closeEntry()
             }

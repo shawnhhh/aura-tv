@@ -21,7 +21,8 @@ class PhoneDiagnosticExportTest {
         assertTrue(dir.isDirectory || dir.mkdirs())
         val operation = UUID.randomUUID().toString()
         val exportId = UUID.randomUUID().toString()
-        val fixture = java.io.File(dir, "export-test-$operation.jsonl")
+        val fixtures = List(4) { java.io.File(dir, "export-test-$operation-$it.jsonl") }
+        val fixture = fixtures.first()
         val row = JSONObject().put("wallMs", System.currentTimeMillis()).put("module", "PLAYBACK")
             .put("event", "VOLUME_TEST").put("session", operation)
             .put("evidence", JSONObject().put("payload", "视频轨道数据".repeat(245))).toString()
@@ -62,12 +63,12 @@ class PhoneDiagnosticExportTest {
                 fixture.appendText(row + "\n")
                 assertTrue(RuntimeDiagnostics.recent("PLAYBACK", "", operation, 0, "").getJSONArray("events").length() > 0)
             }
-            fixture.bufferedWriter().use { out ->
-                repeat(9300) { out.appendLine(row) }
+            for (part in fixtures) part.bufferedWriter().use { out ->
+                repeat(4500) { out.appendLine(row) }
             }
-            assertTrue(fixture.length() > 36L * 1024 * 1024)
-            exportAndCheck(9300)
-        } finally { fixture.delete() }
+            assertTrue(fixtures.sumOf { it.length() } > 76_000_000L)
+            exportAndCheck(18_000)
+        } finally { fixtures.forEach { it.delete() } }
     }
 
     @Test fun pairedHttpsDownloadsRealChecksummedZipWithRedactedExceptionsAndPersistedMedia() {
