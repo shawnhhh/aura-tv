@@ -76,14 +76,18 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             val ids = hits.associate { hit -> hit.key to hit.episodes.flatMap { it.lines }.map { it.first }.toSet() }
             routes.filter { it.lineId in ids[it.hitKey].orEmpty() }
         }
-        val selectableNodeIds: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val readyHits: List<Hit> by lazy(LazyThreadSafetyMode.PUBLICATION) {
             val ready = readyRoutes.mapTo(hashSetOf()) { it.hitKey }
-            hits.asSequence().filter { hit ->
+            hits.filter { hit ->
                 hit.relevance == SourceRelevance.CONFIRMED && hit.key in ready &&
                     (hit.key in detailed || hit.previousLayout) && (hit.key !in failedDetails || hit.previousLayout) &&
                     hit.episodes.isNotEmpty() && hit.episodes.all { it.lines.isNotEmpty() }
-            }.map { it.node.id }.toSet()
+            }
         }
+        val selectableNodeIds: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            readyHits.mapTo(linkedSetOf()) { it.node.id }
+        }
+        fun readyHit(key: String?): Hit? = readyHits.firstOrNull { it.key == key }
         val confirmed get() = hits.count { it.relevance == SourceRelevance.CONFIRMED }
         val possible get() = hits.count { it.relevance == SourceRelevance.POSSIBLE }
         val excluded get() = hits.count { it.relevance == SourceRelevance.OTHER }

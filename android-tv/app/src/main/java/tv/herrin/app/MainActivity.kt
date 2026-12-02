@@ -1538,7 +1538,6 @@ private fun Herrin(startup: StartupPresentation) {
             val detailStarted = System.nanoTime()
             var detailStage = SourceSearchStage.DETAILS
             var detailOutcome = SourceSearchOutcome.TIMEOUT
-            val usePrefetched = !tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket)
             val loaded = withContext(Dispatchers.IO + SpiderSearchAuthority(consent)) {
                 try {
                     withTimeoutOrNull(15_000) {
@@ -1549,24 +1548,24 @@ private fun Herrin(startup: StartupPresentation) {
                                     ?.takeIf { spiderBridge.isApprovedSourceFilm(it.film) } ?: hit.loadDetails()
                             } finally { tmdbState.discoverySpiderLock.unlock() }
                         } else {
-                            val prefetched = if (usePrefetched)
-                                tmdbState.sourceDiscoveries[targetFilmId]?.recentDetail(snapshot.revision, hit)
-                            else null
-                            prefetched ?: hit.loadDetails()
+                            tmdbState.sourceDiscoveries[targetFilmId]?.recentDetail(snapshot.revision, hit)
+                                ?: hit.loadDetails()
                         }
                     }
                 } catch(cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
                 } catch(failure: SourceCandidateFailure) { detailStage=failure.stage;detailOutcome=failure.outcome;null
                 } catch(_: Exception) { detailOutcome=SourceSearchOutcome.ERROR;null }
             }
-            if (!publicationAllowed()) return@LaunchedEffect
+            if (!publicationAllowed()) {
+                RuntimeDiagnostics.record("DETAIL", "STALE_SOURCE_RESULT", identity = hit.key)
+                return@LaunchedEffect
+            }
             DiscoveryProtocolTrace.phase(hit.node.id,detailStage,
                 if(loaded?.film?.playbackEpisodes?.isNotEmpty() == true) SourceSearchOutcome.VERIFIED else if(loaded != null) SourceSearchOutcome.NO_EPISODES else detailOutcome,
                 (System.nanoTime()-detailStarted)/1_000_000,loaded?.film?.playbackEpisodes?.size ?: 0)
             if(loaded == null || loaded.film.playbackEpisodes.isEmpty()) {
                 tmdbState.tmdbSourceStatus = "${hit.node.name} 已返回搜索条目 · ${detailStage.label()} · ${if(loaded != null) SourceSearchOutcome.NO_EPISODES.label() else detailOutcome.label()}；可重试或选择其他影视点"
                 tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
-                tmdbState.sourceDiscoveries[targetFilmId]?.invalidateLayout(snapshot.revision, hit.key)?.let { tmdbState.discoveredSources[targetFilmId] = it }
                 if (!publicationAllowed()) return@LaunchedEffect
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
                 tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket)
@@ -1595,11 +1594,10 @@ private fun Herrin(startup: StartupPresentation) {
                 stopFailedPlayIntent()
                 return@LaunchedEffect
             }
-            tmdbState.selectedDiscoveryNode[targetFilmId] = hit.node.id
-            tmdbState.sourceDiscoveries[targetFilmId]?.retainEpisodes(snapshot.revision,hit.key,detailed)?.let {
-                tmdbState.discoveredSources[targetFilmId] = it
-            }
+            val refreshed = tmdbState.sourceDiscoveries[targetFilmId]?.retainEpisodes(snapshot.revision, hit.key, detailed)
             if (!publicationAllowed()) return@LaunchedEffect
+            if (refreshed != null) tmdbState.discoveredSources[targetFilmId] = refreshed
+            tmdbState.selectedDiscoveryNode[targetFilmId] = hit.node.id
             tmdbState.tmdbPersonalPlayback.remove(targetFilmId)
             tmdbState.tmdbPlaybackRoutes.forget(targetFilmId)
             when(hit.node.type) {
@@ -1644,7 +1642,8 @@ private fun Herrin(startup: StartupPresentation) {
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_EPISODE_CHANGED")
             }
             if (requestedEpisode != null && requestedLine != null) { episode = requestedEpisode.number; line = requestedLine }
-            else HerrinPlaybackEntry.firstPlayable(tmdbState.tmdbResolved[targetFilmId])?.let { (number, id) -> episode = number; line = id }
+            else if (detailed.playbackEpisodes.none { it.number == episode && it.lines.any { choice -> choice.id == line } })
+                HerrinPlaybackEntry.firstPlayable(tmdbState.tmdbResolved[targetFilmId])?.let { (number, id) -> episode = number; line = id }
             tmdbState.tmdbSourceStatus = "${hit.node.name} · ${detailed.playbackEpisodes.size} 集 · 选择集数后解析并验证播放"
             if (recovering != null && sameEpisode != null) {
                 episode = sameEpisode.first; line = sameEpisode.second
@@ -1666,13 +1665,16 @@ private fun Herrin(startup: StartupPresentation) {
                 screen = "player"
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
-        } catch (_: Exception) {
-            tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
-            tmdbState.sourceDiscoveries[targetFilmId]?.invalidateLayout(snapshot.revision, hit.key)?.let { tmdbState.discoveredSources[targetFilmId] = it }
-            tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
-            if (publicationAllowed()) tmdbState.tmdbSourceStatus = "该片源暂不可用，请选择其他线路或重试"
+        } catch (failure: Exception) {
+            RuntimeDiagnostics.record("DETAIL", "SOURCE_PREPARE_FAILED", identity = hit.key, error = failure, level = "WARN")
+            if (publicationAllowed()) {
+                tmdbState.invalidateDiscoverySelection(targetFilmId, hit.key)
+                tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = false
+                tmdbState.tmdbSourceStatus = "该片源暂不可用，请选择其他线路或重试"
+            }
         } finally {
-            tmdbState.failDiscoveryPlay(selection.first, hit.key, detailTicket)
+            if (publicationAllowed()) tmdbState.failDiscoveryPlay(selection.first, hit.key, detailTicket)
+            else tmdbState.discardDiscoveryPlay(selection.first, hit.key, detailTicket)
             if (detailTicket == tmdbState.discoveryLoadingEpoch && tmdbState.discoveryLoadingFilm == targetFilmId)
                 tmdbState.discoveryLoadingFilm = null
         }
@@ -1873,11 +1875,14 @@ private fun Herrin(startup: StartupPresentation) {
                             }
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
                             val previousHit = tmdbState.requestedDiscoveryHits[targetId]
-                            val removedLayout = previous?.hits?.any { it.key == previousHit && it.episodes.isNotEmpty() } == true &&
-                                previousHit !in snapshot.failedDetails && !snapshot.hasRemaining
+                            val oldHit = previous?.readyHit(previousHit)
+                            val removedLayout = oldHit != null && snapshot.outcomes[oldHit.node.id] == HerrinSourceDiscovery.Outcome.EMPTY &&
+                                !snapshot.hasRemaining
                             if (screen == "detail" && previousHit != null &&
                                 (previous?.revision != snapshot.revision || removedLayout) &&
                                 snapshot.hits.none { it.key == previousHit && it.episodes.isNotEmpty() }) {
+                                RuntimeDiagnostics.record("DETAIL", "SELECTION_REMOVED",
+                                    "CONFIG_CHANGED" to if (previous?.revision != snapshot.revision) 1L else 0L, identity = previousHit)
                                 tmdbState.invalidateDiscoverySelection(targetId, previousHit)
                                 tmdbState.requestedDiscoveryHits.remove(targetId)
                                 tmdbState.selectedDiscoveryNode.remove(targetId)
@@ -1895,7 +1900,7 @@ private fun Herrin(startup: StartupPresentation) {
                                             ep.number == saved.episode && ep.lines.any { it.first == saved.line }
                                         } }
                                 }
-                                val selectable = snapshot.hits.filter { it.node.id in snapshot.selectableNodeIds }
+                                val selectable = snapshot.readyHits
                                 val local = selectable.firstOrNull { it.node.bundledPersonalLayout }
                                 val awaitingLocal = rankedNodes.any { it.bundledPersonalLayout &&
                                     (snapshot.outcomes[it.id] in setOf(null, HerrinSourceDiscovery.Outcome.SEARCHING) ||
@@ -1927,23 +1932,19 @@ private fun Herrin(startup: StartupPresentation) {
                                         }
                                     }
                                     tmdbState.requestedDiscoveryHits[targetId] = ready.key
+                                    RuntimeDiagnostics.record("DETAIL", "DEFAULT_SOURCE_SELECTED",
+                                        "EPISODES" to previewEpisodes.size.toLong(), "EPISODE" to episode.toLong(),
+                                        identity = ready.key)
                                     if (screen == "play-intent" || tmdbState.resumeSourceFilm == targetId) {
                                         tmdbState.discoverySelection = targetId to ready.key
                                         tmdbState.discoverySelectionEpoch++
                                     }
                                 }
                             }
-                            if (screen == "play-intent" && tmdbState.rejectedDiscoveryHits.isNotEmpty() &&
-                                tmdbState.discoverySelection == null && tmdbState.discoveryLoadingFilm != targetId &&
-                                !tmdbState.sourceSelectionReady(targetId)) {
-                                tmdbState.nextDiscoveryHit(targetId)?.let { next ->
-                                    tmdbState.requestedDiscoveryHits[targetId] = next.key
-                                    tmdbState.discoverySelection = targetId to next.key
-                                    tmdbState.discoverySelectionEpoch++
-                                }
-                            }
                             if(tmdbState.resumeSourceFilm == targetId) {
-                                snapshot.hits.firstOrNull { it.relevance == SourceRelevance.CONFIRMED && HerrinFilmIdentityMatch.matches(searchIdentity,it.movie) }?.let { hit ->
+                                (snapshot.readyHit(tmdbState.requestedDiscoveryHits[targetId]) ?: snapshot.readyHits.firstOrNull {
+                                    HerrinFilmIdentityMatch.matches(searchIdentity, it.movie)
+                                })?.let { hit ->
                                     // A recent-card click is an explicit resume request. Reacquire
                                     // current provider episodes; never replay persisted media URLs.
                                     tmdbState.resumeSourceFilm = null
@@ -2788,9 +2789,10 @@ private fun Herrin(startup: StartupPresentation) {
     val currentLines = currentEpisode?.lines.orEmpty()
     val sourceLayout = tmdbState.discoveredSources[film.id]
     val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
-    val readyHit = sourceLayout?.hits?.firstOrNull {
-        it.key == cacheSelection && it.episodes.isNotEmpty() && it.node.id in sourceLayout.selectableNodeIds
-    }
+    val readyHit = sourceLayout?.readyHit(cacheSelection)
+        ?: sourceLayout?.readyHits?.firstOrNull { it.node.bundledPersonalLayout }
+            ?.takeIf { cacheSelection == null }
+        ?: sourceLayout?.readyHits?.firstOrNull()?.takeIf { cacheSelection == null }
     val projectedEpisodes = remember(film.playbackEpisodes, readyHit?.episodes, screen) {
         if (screen == "detail" && readyHit != null) readyHit.previewEpisodes() else film.playbackEpisodes
     }
@@ -3219,11 +3221,17 @@ private fun Herrin(startup: StartupPresentation) {
         line = entry.preferredLine(detailSeasonLines[seasonNumber]).id
     }
     fun playDiscoveryEpisode(number: Int, lineId: String, returnFocus: String = "detail-current-episode"): Boolean {
-        val hitKey = tmdbState.requestedDiscoveryHits[film.id] ?: return false
-        val hit = tmdbState.discoveredSources[film.id]?.hits?.firstOrNull { it.key == hitKey }
-            ?: return false
+        val hit = readyHit ?: return false
+        val hitKey = hit.key
+        if (tmdbState.requestedDiscoveryHits[film.id] != hitKey) {
+            tmdbState.requestedDiscoveryHits[film.id] = hitKey
+            tmdbState.selectedDiscoveryNode[film.id] = hit.node.id
+            tmdbState.clearDiscoveryPlay()
+        }
         if (hit.episodes.none { it.number == number && it.lines.any { pair -> pair.first == lineId } }) return false
         DetailPlaybackMetrics.timeline.requested()
+        RuntimeDiagnostics.record("DETAIL", "EPISODE_ACTIVATED", "EPISODE" to number.toLong(),
+            session = playbackDiagnosticId, identity = "${film.id}:$hitKey:$lineId")
         episode = number
         line = lineId
         focusId = returnFocus
@@ -5365,8 +5373,7 @@ private fun Herrin(startup: StartupPresentation) {
                             val sourceSnapshot = tmdbState.discoveredSources[film.id] ?: HerrinSourceDiscovery.Snapshot("pending-" + film.id, 0)
                             sourceSnapshot.let { discovery ->
                                 fun selectLayout(hit: HerrinSourceDiscovery.Hit, selectedLine: String?, first: Boolean = false) {
-                                        if (hit.node.id !in discovery.selectableNodeIds ||
-                                            hit.episodes.isEmpty()) return
+                                        if (discovery.readyHit(hit.key) == null) return
                                         val same = tmdbState.loadedDiscoveryHits[film.id] == hit.key &&
                                             tmdbState.sourceSelectionReady(film.id)
                                         val preview = hit.previewEpisodes()
@@ -5387,6 +5394,9 @@ private fun Herrin(startup: StartupPresentation) {
                                         tmdbState.rejectedDiscoveryHits.clear()
                                         pendingHistoryFilm = null
                                         tmdbState.requestedDiscoveryHits[film.id] = hit.key
+                                        tmdbState.selectedDiscoveryNode[film.id] = hit.node.id
+                                        RuntimeDiagnostics.record("DETAIL", "USER_SOURCE_SELECTED",
+                                            "EPISODE" to chosen.number.toLong(), identity = "${hit.key}:$chosenLine")
                                         if (!same) {
                                             tmdbState.loadedDiscoveryHits.remove(film.id)
                                             val previous = tmdbState.tmdbResolved[film.id] ?: film

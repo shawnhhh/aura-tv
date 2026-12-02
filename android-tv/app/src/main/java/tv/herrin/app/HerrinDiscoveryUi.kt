@@ -33,13 +33,11 @@ internal fun LazyListScope.herrinDiscoveryItems(
 ) {
     item(key = "source-region") {
         val groups = remember(snapshot.hits, snapshot.selectableNodeIds) {
-            snapshot.hits.filter {
-                it.relevance == SourceRelevance.CONFIRMED && it.node.id in snapshot.selectableNodeIds
-            }.groupBy { it.node.id }
+            snapshot.readyHits.sortedByDescending { it.node.bundledPersonalLayout }.groupBy { it.node.id }
         }
         var expanded by remember(snapshot.revision) { mutableStateOf(false) }
-        val current = selectedNode?.takeIf(groups::containsKey)
-            ?: snapshot.readyRoutes.firstOrNull { it.nodeId in groups }?.nodeId
+        val current = snapshot.readyHit(selectedHit)?.node?.id
+            ?: if (selectedHit == null) groups.keys.firstOrNull() else selectedNode?.takeIf(groups::containsKey)
         val routes = remember(snapshot.routes, snapshot.readyRoutes, current) {
             val available = snapshot.readyRoutes.toHashSet()
             snapshot.routes.filter { it.nodeId == current }.withIndex().filter { it.value in available }
@@ -86,11 +84,11 @@ internal fun LazyListScope.herrinDiscoveryItems(
                                 modifier = Modifier.testTag("source-node-$id"),
                                 text = { Text(hits.first().node.name) },
                                 onClick = {
-                                    onNode(id)
                                     expanded = false
-                                    val route = snapshot.readyRoutes.firstOrNull { it.nodeId == id }
-                                    val hit = route?.let { r -> hits.firstOrNull { it.key == r.hitKey } }
-                                    if (hit != null && route != null) select(hit, route.lineId)
+                                    val hit = hits.firstOrNull() ?: return@DropdownMenuItem
+                                    val line = hit.episodes.first().lines.first().first
+                                    select(hit, line)
+                                    onNode(id)
                                 }
                             )
                         }
