@@ -3,6 +3,8 @@ package tv.herrin.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
@@ -33,7 +35,9 @@ internal class PersonalMetadataScraper(
             StartupBackgroundWork.awaitReady()
             if (currentToken() != token) return false
             val code = try {
-                scrape(row, folder)
+                withContext(PlaybackDiagnosticSession.context(PlaybackDiagnosticSession.newId())) {
+                    scrape(row, folder)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (auth: ArtworkAuthenticationFailure) {
@@ -78,6 +82,12 @@ internal class PersonalMetadataScraper(
             "movie" -> "movie".takeIf { folder.type != "auto" }
             else -> null
         }
+        RuntimeDiagnostics.record("SCRAPING", "NAME_PARSED", "YEAR" to (parsed.year ?: 0).toLong(),
+            "SEASON" to (parsed.season ?: -1).toLong(), "EPISODE" to (parsed.episode ?: -1).toLong(),
+            identity = row.getString("id"), evidence = JSONObject()
+                .put("original", DiagnosticPrivacy.sample(row.getString("name")))
+                .put("title", DiagnosticPrivacy.sample(parsed.title))
+                .put("aliases", JSONArray(parsed.aliases.map(DiagnosticPrivacy::sample))))
         val candidate: Film?
         val identity = when {
             existingId > 0 && existingType in setOf("movie", "tv") -> {
@@ -129,6 +139,9 @@ internal class PersonalMetadataScraper(
         if (currentToken() != token) return null
         // Publish verified search identity and available artwork immediately.
         // A separate queue entry retries failed detail retrieval without another search.
+        RuntimeDiagnostics.record("SCRAPING", "IDENTITY_SELECTED", "TMDB" to identity.second.toLong(),
+            "MANUAL" to if (manual) 1L else 0L, identity = row.getString("id"),
+            evidence = JSONObject().put("type", identity.first))
         val pending = candidate != null && index.acceptMatch(row, candidate, identity.second, identity.first,
             detailsPending = true, retryAt = ticker() + RETRY_MS)
         if (pending) publish()
@@ -144,6 +157,11 @@ internal class PersonalMetadataScraper(
             if (index.acceptMatch(claim, detail, identity.second, identity.first,
                     detailsPending = needsArtwork, retryAt = ticker() + DAY_MS)) {
                 index.rememberOfficialNames(detail, identity.first, identity.second)
+                RuntimeDiagnostics.record("CLASSIFICATION", "METADATA_SAVED",
+                    "TMDB" to identity.second.toLong(), identity = row.getString("id"),
+                    evidence = JSONObject().put("category", DiagnosticPrivacy.sample(detail.category))
+                        .put("title", DiagnosticPrivacy.sample(detail.title)).put("poster", detail.artworkUrl != null)
+                        .put("synopsis", detail.synopsis.isNotBlank()))
                 publish()
             }
         }
@@ -187,8 +205,19 @@ internal class PersonalMetadataScraper(
 
     private suspend fun search(query: String, language: String): List<Film> {
         val key = query to language
-        searches[key]?.let { return it }
-        val result = paced { discovery.search(query, token, searchLanguage = language).films }
+        val cached = searches[key]
+        val started = android.os.SystemClock.elapsedRealtime()
+        val result = cached ?: paced { discovery.search(query, token, searchLanguage = language).films }
+        RuntimeDiagnostics.record("SCRAPING", "SEARCH_CANDIDATES", "COUNT" to result.size.toLong(),
+            "MS" to (android.os.SystemClock.elapsedRealtime() - started),
+            "CACHE_HIT" to if (cached != null) 1L else 0L, evidence = JSONObject()
+                .put("query", DiagnosticPrivacy.sample(query)).put("language", language)
+                .put("candidates", JSONArray(result.take(24).map { film ->
+                    JSONObject().put("type", discovery.identity(film)?.first)
+                        .put("id", discovery.identity(film)?.second).put("year", film.year.toIntOrNull())
+                        .put("title", DiagnosticPrivacy.sample(film.title))
+                })))
+        if (cached != null) return cached
         if (searches.size >= 128) searches.remove(searches.keys.first())
         searches[key] = result
         return result

@@ -10,23 +10,30 @@ public final class AuthorizationPrompt {
     private static final Pattern PRIVATE = Pattern.compile("(?i)://|\\b(?:dns|doh|token|cookie|ticket|authorization|secret|password|bearer)\\b|[?&=]");
     private static final Pattern ACTION = Pattern.compile("扫码|扫描|登录|授权|验证码|访问码|提取码|密码|确认|继续|(?i:\\bscan\\b|\\bsign in\\b|\\blog in\\b|\\bverification code\\b)");
 
+    private static final Pattern SCAN = Pattern.compile("扫码|扫描|(?i:\\bscan\\b)");
+
     private AuthorizationPrompt() {}
 
     public static String instruction(String qr, String original) {
+        return instruction(qr, original, false);
+    }
+
+    static String instruction(String qr, String original, boolean hasImage) {
+        boolean scanning = qr != null && !qr.isBlank() || hasImage && original != null && SCAN.matcher(original).find();
         String provider = provider(qr);
         if (provider != null) return "请使用" + provider + "扫码授权";
         if (original != null) {
             String text = original;
             for (int depth = 0; depth < 8 && ASIDE.matcher(text).find(); depth++)
                 text = ASIDE.matcher(text).replaceAll("");
-            if (qr != null && !qr.isBlank() && ACTION.matcher(text).find()) {
+            if (scanning) {
                 String matched = null;
                 for (String name : new String[] {"百度网盘", "夸克网盘", "阿里云盘", "115网盘", "UC浏览器"}) {
                     if (!text.contains(name)) continue;
                     if (matched != null) { matched = null; break; }
                     matched = name;
                 }
-                if (matched != null) return "请使用" + matched + "扫码授权";
+                return matched != null ? "请使用" + matched + "扫码授权" : "请扫描二维码授权";
             }
             for (String clause : text.split("[\\r\\n。；;，,]+")) {
                 String clean = clause.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
@@ -35,7 +42,7 @@ public final class AuthorizationPrompt {
                     return clean + "。";
             }
         }
-        return qr == null || qr.isBlank() ? "" : "请按来源要求扫描二维码。";
+        return scanning ? "请扫描二维码授权" : "";
     }
 
     private static String provider(String qr) {

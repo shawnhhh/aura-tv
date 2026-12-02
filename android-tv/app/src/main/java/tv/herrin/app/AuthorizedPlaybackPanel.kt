@@ -236,6 +236,17 @@ private fun AuthorizedPlaybackSession(
                             (0 until group.length).filter { group.isTrackSupported(it) }
                                 .maxOfOrNull { group.getTrackFormat(it).height.coerceAtLeast(0) } ?: 0
                         } ?: 0}", media.diagnosticSessionId)
+                    video.flatMap { group ->
+                        (0 until minOf(group.length, 24)).map { index -> group to index }
+                    }.take(32).forEach { (group, index) ->
+                        val format = group.getTrackFormat(index)
+                        RuntimeDiagnostics.record("PLAYBACK", "VIDEO_TRACK", "WIDTH" to format.width.toLong(),
+                            "HEIGHT" to format.height.toLong(), "BITRATE" to format.bitrate.toLong(),
+                            "FPS_MILLI" to (format.frameRate * 1_000).toLong(),
+                            "SUPPORTED" to if (group.isTrackSupported(index)) 1L else 0L,
+                            "SELECTED" to if (group.isTrackSelected(index)) 1L else 0L,
+                            session = media.diagnosticSessionId)
+                    }
                     uiEpoch++
                 }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -248,6 +259,7 @@ private fun AuthorizedPlaybackSession(
                     if (!playback.whole || kernelSelectedEpisode == media.kernelPlayback?.episode) {
                         frameSinceSelection = true
                         DetailPlaybackMetrics.timeline.firstFrame(metricToken)
+                        RuntimeDiagnostics.record("PLAYBACK", "FIRST_VIDEO_FRAME", session = media.diagnosticSessionId)
                     }
                     uiEpoch++
                 }
@@ -275,7 +287,10 @@ private fun AuthorizedPlaybackSession(
                         .firstOrNull()?.dataSpec?.uri?.toString() ?: media.uri
                     errorMessage = PlaybackErrorReport.media(error.errorCodeName, error.errorCode, httpStatus,
                         error, failedUrl, 1, candidateCount) + (decoderDiagnostic?.let { "\n$it" } ?: "")
-                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}")
+                    RuntimeDiagnostics.record("PLAYBACK", "PLAYBACK_ERROR", "CODE" to error.errorCode.toLong(),
+                        "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
+                        session = media.diagnosticSessionId, error = error)
+                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
                     latestProgressCallback(currentPosition.coerceAtLeast(0L),
                         duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
                     playback.manager.stop()

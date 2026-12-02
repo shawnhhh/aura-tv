@@ -245,7 +245,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
 
     private void setMessage(String text) {
         providerMessage = text;
-        String instruction = AuthorizationPrompt.instruction(qrValue, providerMessage);
+        String instruction = AuthorizationPrompt.instruction(qrValue, providerMessage, image.getVisibility() == View.VISIBLE);
         message.setText(instruction);
         message.setVisibility(instruction.isEmpty() ? View.GONE : View.VISIBLE);
         if (copy != null) copy.setVisibility(message.getVisibility());
@@ -311,6 +311,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
             if (images != null) images.clear(image);
             image.setImageDrawable(null);
             image.setVisibility(View.GONE);
+            setMessage(providerMessage);
             return;
         }
         if (!value.startsWith("data:image/") || !value.contains(";base64,")) throw new IllegalArgumentException("Dialog image requires a base64 image data URI");
@@ -324,6 +325,7 @@ public final class SpiderDialog implements LifecycleEventObserver {
             throw new IllegalArgumentException("Dialog image dimensions out of bounds");
         if (images == null) images = Glide.with(activity);
         image.setVisibility(View.VISIBLE);
+        setMessage(providerMessage);
         images.asBitmap().load(value).override(ResUtil.dp2px(220)).fitCenter().diskCacheStrategy(DiskCacheStrategy.NONE).skipMemoryCache(true).listener(imageListener()).into(image);
     }
 

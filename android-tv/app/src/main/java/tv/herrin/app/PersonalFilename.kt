@@ -25,6 +25,8 @@ internal object PersonalFilename {
     private val qualityFolder = Regex("""(?i)(?:[ ._-]*(?:4k|[0-9]{3,4}p|uhd|hdr10(?:p|\+)?|hdr|dv|杜比视界|杜比視界|高清|收藏版|原盘|原盤))+[ ._-]*""")
     private val seasonRelease = Regex("""(?i)^[ ._-]*(?:合集|全集|完整版|高[清畫画]|收藏版|中文字幕|杜比[视視]界|[0-9]{3,4}p|4k|hdr10(?:p|\+)?|hdr|dv|bluray|remux|web[ ._-]?dl|[ ._-])*$""")
     private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse|hdr10p)(?![a-z0-9])""")
+    private val audioLayout = Regex("""(?i)(?<![a-z0-9])(?:(?:dts[ ._-]*(?:hd[ ._-]*)?)?ma|dts[ ._-]*hd|ddp?|e[ ._-]*ac[ ._-]*3|aac)[ ._-]*[1-9][ ._-][0-9](?![0-9])""")
+    private val embeddedSubs = Regex("""(?:内嵌|內嵌)(?:(?:简繁|簡繁|简中|簡中|繁中|双语|雙語|中字|中英|中文字幕|字幕))?""")
     private val bracketNoise = Regex("""(?i)\[[^]]*(?:字幕|sub|rip|web|x26|hevc|4k|1080|2160|[a-f0-9]{8})[^]]*]""")
     private val numeric = Regex("""(?i)(\d{1,3})(?:v\d)?""")
     private val idTag = Regex("""(?i)[\[{](tmdb|imdb)(?:id)?[=:-]((?:tt)?\d{1,10})[\]}]""")
@@ -38,7 +40,7 @@ internal object PersonalFilename {
         val contextSeason = explicitWork?.first ?: parents.getOrNull(seasonIndex)?.let(::folderSeason)
         val parentIndex = parents.indexOfLast {
             folderSeason(it) == null && !containers.matches(it) && !generic.matches(it) && !releaseOnly.matches(it)
-                && !qualityFolder.matches(it) && !year.matches(it)
+                && !qualityFolder.matches(it) && !year.matches(it) && clean(it).isNotBlank()
         }
         val parent = explicitWork?.second ?: parents.getOrNull(parentIndex).orEmpty()
         val paired = pair.find(raw)
@@ -164,7 +166,8 @@ internal object PersonalFilename {
             ?: cnSeason.matchEntire(value)?.groupValues?.get(1)?.let(::number)
 
     private fun clean(value: String): String {
-        val plain = value.replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(releaseNoise, " ")
+        val plain = value.replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(audioLayout, " ").replace(releaseNoise, " ")
+            .replace(embeddedSubs, " ")
             .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
         val release = year.findAll(plain).lastOrNull { it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) }
         // ArtworkTitle also handles isolated resolution/codec/language markers.

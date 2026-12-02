@@ -42,6 +42,7 @@ class SpiderRuntimeActivity : FragmentActivity() {
 internal object SpiderRuntimeActivityHost {
     private class Owner(val operation: Int, val request: (String) -> Unit, val cancel: (Boolean) -> Unit,
                         val authorizationActive: (Boolean) -> Unit) {
+        val diagnosticId = PlaybackDiagnosticSession.id()
         val started = android.os.SystemClock.elapsedRealtime()
         val ticket = UUID.randomUUID().toString()
         val result = CompletableFuture<Activity>()
@@ -92,6 +93,7 @@ internal object SpiderRuntimeActivityHost {
             current.dialogs.add(entry)
             current.authorizationActive(true)
         }
+        RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_REQUESTED", session = current.diagnosticId)
         val timeout = Runnable { abort(current, "AUTH_DIALOG_TIMEOUT") }
         entry.timeout = timeout
         result.whenComplete { _, _ ->
@@ -100,6 +102,8 @@ internal object SpiderRuntimeActivityHost {
                 current.dialogs.remove(entry)
                 if (owner === current) current.authorizationActive(current.dialogs.isNotEmpty())
             }
+            RuntimeDiagnostics.record("AUTHORIZATION", if (result.isCancelled) "AUTH_REQUEST_CANCELLED" else "AUTH_REQUEST_FINISHED",
+                session = current.diagnosticId)
             if (result.isCancelled) abort(current, "AUTH_DIALOG_CANCELLED", cancelled = true)
             else main.postDelayed({
                 if (synchronized(lock) { owner === current })
@@ -151,6 +155,7 @@ internal object SpiderRuntimeActivityHost {
                 val presentation = tv.herrin.app.spiderdialog.SpiderDialog.present(window as FragmentActivity, options, guarded) {
                     main.postDelayed(timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
                     val elapsed = android.os.SystemClock.elapsedRealtime() - current.started
+                    RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_WINDOW_SHOWN", "MS" to elapsed, session = current.diagnosticId)
                     android.util.Log.i("HerrinSpiderAuth", "event=AUTH_WINDOW_SHOWN operation_to_window_ms=$elapsed")
                 }
                 entry.window = presentation
@@ -161,7 +166,10 @@ internal object SpiderRuntimeActivityHost {
                         result.isDone -> Unit
                         failure != null -> abort(current, "AUTH_DIALOG_FAILED")
                         value == null -> abort(current, "AUTH_DIALOG_DISMISSED", cancelled = true)
-                        else -> result.complete(value)
+                        else -> {
+                            RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_PROVIDER_RESPONSE_RECEIVED", session = current.diagnosticId)
+                            result.complete(value)
+                        }
                     }
                 }
             }
@@ -223,6 +231,8 @@ internal object SpiderRuntimeActivityHost {
             if (owner !== current) return
             owner = null
         }
+        RuntimeDiagnostics.record("AUTHORIZATION", reason, session = current.diagnosticId,
+            level = if (cancelled) "INFO" else "WARN")
         SpiderNetworkTrace.event(reason)
         // Retire the operation before waking a provider waiting on its dialog.
         // A provider swallowing cancellation cannot return admitted media.
