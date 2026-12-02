@@ -115,9 +115,14 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
     private data class CachedDetail(val revision: String, val expiresAt: Long, val value: Detail)
     private val liveDetails = linkedMapOf<String, CachedDetail>()
 
+    /** A prefetched executable detail is a one-time handoff to selection.
+     * Keep the sanitized layout for browsing, but never reuse a consumed
+     * route on a later node switch or after an authorization change. */
     suspend fun recentDetail(revision: String, hit: Hit): Detail? = mutations.withLock {
         if (snapshot.revision != revision) return@withLock null
-        liveDetails[hit.key]?.takeIf { it.revision == revision && it.expiresAt >= System.nanoTime() }?.value
+        liveDetails.remove(hit.key)?.takeIf {
+            it.revision == revision && it.expiresAt >= System.nanoTime()
+        }?.value
     }
 
     /** Retain each provider's actual episode/line layout without caching media authorization.
