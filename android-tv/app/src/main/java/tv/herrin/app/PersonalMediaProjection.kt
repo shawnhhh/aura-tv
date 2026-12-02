@@ -48,8 +48,14 @@ internal object PersonalMediaProjection {
         }.orEmpty()
         val episodes = versions.groupBy { it.optInt("episode").takeIf { e -> e > 0 } ?: 1 }.toSortedMap().map { (number, files) ->
             PlaybackEpisode(number, if (files.first().optInt("episode") > 0) "第${number}集" else "正片",
-                files.map { f -> PlaybackLine("personal-file:" + f.getString("id"), f.getString("name"), "personal-index:" + f.getString("id"),
-                    personalConnection = f.optString("connection").takeIf(String::isNotBlank)) })
+                files.mapIndexed { index, f ->
+                    val quality = HerrinFilmIdentityMatch.resolutionClaim(f.getString("name"))
+                        ?.let { if (it >= 2160) "4K" else "${it}p" }
+                    PlaybackLine("personal-file:" + f.getString("id"),
+                        "版本 ${index + 1}" + (quality?.let { " · $it" } ?: ""),
+                        "personal-index:" + f.getString("id"),
+                        personalConnection = f.optString("connection").takeIf(String::isNotBlank))
+                })
         }
         val genres = strings("genres")
         val type = row.optString("type")
