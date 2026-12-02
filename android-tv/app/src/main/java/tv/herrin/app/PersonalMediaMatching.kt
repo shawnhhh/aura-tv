@@ -105,6 +105,10 @@ internal object PersonalMediaMatching {
     internal fun titleSimilarity(a: String, b: String): Int {
         if (a.length !in 4..160 || b.length !in 4..160 ||
             a.filter(Char::isDigit) != b.filter(Char::isDigit)) return 0
+        // Normalization removes spaces around Roman sequel labels. Be
+        // conservative with a changed Roman tail rather than merge sequels.
+        val romanTail = Regex("(?:viii|vii|iii|xii|vi|iv|ix|xi|ii)$")
+        if (romanTail.find(a)?.value != romanTail.find(b)?.value) return 0
         fun scripts(value: String) = value.filter(Char::isLetter)
             .map { Character.UnicodeScript.of(it.code) }.toSet()
         val script = scripts(a)
