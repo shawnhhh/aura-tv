@@ -32,38 +32,100 @@ internal object PersonalMediaMatching {
             choose(expected.copy(mediaType = "movie"), films, discovery),
             choose(expected.copy(mediaType = "tv"), films, discovery)
         ).singleOrNull()
-    data class Decision(val film: Film?, val ambiguous: Boolean = false)
+    data class Evidence(val type: String, val id: Int, val score: Int, val reason: String,
+                        val titleSimilarity: Int = 0, val yearMatch: Boolean = false,
+                        val typeMatch: Boolean = false, val supportingNames: Int = 0)
+    data class Decision(val film: Film?, val ambiguous: Boolean = false,
+                        val evidence: List<Evidence> = emptyList(), val reason: String = "NO_MATCH")
 
-    /** Exact normalized and original names outrank minor Latin typos. Fuzzy
-     * claims require a year, known type and agreement on every title digit. */
+    /** Exact names and official identities outrank fuzzy evidence. Hard conflicts
+     * (media type, supplied release year, title digits) are never relaxed. */
     fun decide(names: List<String>, year: Int?, type: String?, candidates: List<Film>,
                discovery: HerrinTmdbDiscovery, allowApproximate: Boolean = true,
                aliases: Map<Pair<String, Int>, List<String>> = emptyMap()): Decision {
-        val expected = names.map { ArtworkTitle.normalize(canonical(it)) }.filter { it.isNotEmpty() }.distinct()
-        val byIdentity = candidates.groupBy(discovery::identity).filterKeys { it != null && (type == null || it.first == type) }
-        fun namesOf(film: Film): List<String> = filmNames(film) +
-            discovery.identity(film)?.let(aliases::get).orEmpty().map { ArtworkTitle.normalize(canonical(it)) }
-        val exact = byIdentity.mapNotNull { (_, entries) ->
-            val known = entries.firstOrNull { it.year.isNotBlank() } ?: entries.first()
-            if (year != null && known.year.toIntOrNull() != year) return@mapNotNull null
-            known.takeIf { entries.any { candidate -> namesOf(candidate).any { it in expected } } }
+        val expected = names.map { ArtworkTitle.normalize(canonical(it)) }
+            .filter { it.isNotEmpty() }.distinct()
+        val evidence = mutableListOf<Evidence>()
+        val eligible = mutableListOf<Pair<Film, Evidence>>()
+        for ((identity, entries) in candidates.groupBy(discovery::identity)) {
+            val key = identity ?: continue
+            val film = entries.firstOrNull { it.year.isNotBlank() } ?: entries.first()
+            val yearMatch = year != null && film.year.toIntOrNull() == year
+            val typeMatch = type != null && key.first == type
+            fun record(score: Int, reason: String, similarity: Int = 0, supporting: Int = 0) {
+                val item = Evidence(key.first, key.second, score, reason, similarity, yearMatch, typeMatch, supporting)
+                evidence += item
+                if (score > 0) eligible += film to item
+            }
+            if (type != null && !typeMatch) { record(0, "TYPE_CONFLICT"); continue }
+            if (year != null && !yearMatch) { record(0, "YEAR_CONFLICT"); continue }
+            val official = aliases[key].orEmpty()
+            val actual = (entries.flatMap(::filmNames) + official.map { ArtworkTitle.normalize(canonical(it)) })
+                .filter(String::isNotBlank).distinct()
+            if (actual.any { it in expected }) { record(100, "EXACT_NAME", 100); continue }
+            if (official.any { alias -> names.any { officialPrefix(it, alias) } }) {
+                record(94, "OFFICIAL_PREFIX"); continue
+            }
+            if (!allowApproximate) { record(0, "EXACT_ONLY"); continue }
+            val pairs = expected.flatMap { a -> actual.mapNotNull { b ->
+                val similarity = titleSimilarity(a, b)
+                if (similarity > 0) Triple(a, b, similarity) else null
+            } }.sortedByDescending { it.third }
+            val best = pairs.firstOrNull()
+            if (best == null) { record(0, "TITLE_MISMATCH"); continue }
+            // Independent evidence must match distinct input and official names.
+            // Repeated language results or punctuation variants do not count twice.
+            val corroborated = pairs.any { it.first != best.first && it.second != best.second && it.third >= 85 }
+            val supported = if (corroborated) 2 else 1
+            val dated = yearMatch && typeMatch
+            val legacy = dated && (oneLatinEdit(best.first, best.second) || oneHanEdit(best.first, best.second))
+            val strong = best.third >= 85 && dated
+            val missingContext = best.third >= 90 && corroborated
+            if (!legacy && !strong && !missingContext) {
+                record(0, "INSUFFICIENT_CONTEXT", best.third, supported)
+                continue
+            }
+            val score = (best.third - 7 + (if (yearMatch) 2 else 0) +
+                (if (typeMatch) 2 else 0) + (if (corroborated) 3 else 0)).coerceIn(1, 92)
+            record(score, "FUZZY_CORROBORATED", best.third, supported)
         }
-        if (exact.isNotEmpty()) return Decision(exact.singleOrNull(), exact.size > 1)
-        val partial = byIdentity.mapNotNull { (identity, entries) ->
-            val lead = entries.firstOrNull() ?: return@mapNotNull null
-            if (year != null && lead.year.toIntOrNull() != year) return@mapNotNull null
-            val official = aliases[identity].orEmpty()
-            lead.takeIf { official.any { alias -> names.any { officialPrefix(it, alias) } } }
+        val ranked = eligible.sortedByDescending { it.second.score }
+        val first = ranked.firstOrNull() ?: return Decision(null, evidence = evidence)
+        val second = ranked.getOrNull(1)
+        // Exact matches are never resolved by popularity. Fuzzy alternatives
+        // need a meaningful margin; an official prefix retains its own tier.
+        val ambiguous = second != null && (first.second.score == second.second.score ||
+            (first.second.score < 94 && first.second.score - second.second.score < 8))
+        return Decision(if (ambiguous) null else first.first, ambiguous, evidence,
+            if (ambiguous) "AMBIGUOUS" else first.second.reason)
+    }
+
+    /** Bounded Levenshtein distance. Do not compare across scripts, erase
+     * sequel digits, or accept fuzzy edits on very short titles. */
+    internal fun titleSimilarity(a: String, b: String): Int {
+        if (a.length !in 4..160 || b.length !in 4..160 ||
+            a.filter(Char::isDigit) != b.filter(Char::isDigit)) return 0
+        fun scripts(value: String) = value.filter(Char::isLetter)
+            .map { Character.UnicodeScript.of(it.code) }.toSet()
+        val script = scripts(a)
+        if (script.isEmpty() || script != scripts(b)) return 0
+        val length = maxOf(a.length, b.length)
+        val han = script == setOf(Character.UnicodeScript.HAN)
+        if (!han && minOf(a.length, b.length) < 8) return 0
+        if (a == b) return 100
+        val limit = if (han) (length / 5).coerceIn(1, 3) else (length / 7).coerceIn(1, 4)
+        if (kotlin.math.abs(a.length - b.length) > limit) return 0
+        var previous = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val current = IntArray(b.length + 1)
+            current[0] = i + 1
+            for (j in b.indices) current[j + 1] = minOf(
+                current[j] + 1, previous[j + 1] + 1, previous[j] + if (a[i] == b[j]) 0 else 1)
+            previous = current
         }
-        if (partial.isNotEmpty()) return Decision(partial.singleOrNull(), partial.size > 1)
-        if (!allowApproximate || year == null || type == null) return Decision(null)
-        val approximate = byIdentity.mapNotNull { (_, entries) ->
-            val dated = entries.firstOrNull { it.year.toIntOrNull() == year } ?: return@mapNotNull null
-            dated.takeIf { entries.any { entry ->
-                filmNames(entry).any { actual -> expected.any { oneLatinEdit(it, actual) || oneHanEdit(it, actual) } }
-            } }
-        }
-        return Decision(approximate.singleOrNull(), approximate.size > 1)
+        val distance = previous.last()
+        if (distance > limit) return 0
+        return (length - distance) * 100 / length
     }
 
     private fun officialPrefix(partial: String, official: String): Boolean {
