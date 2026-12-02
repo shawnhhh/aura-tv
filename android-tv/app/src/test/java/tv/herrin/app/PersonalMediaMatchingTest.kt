@@ -40,6 +40,7 @@ class PersonalMediaMatchingTest {
         assertNull(PersonalMediaMatching.decide(listOf("Interstillar Advanture"), null, null,
             listOf(film), discovery).film)
         assertEquals(0, PersonalMediaMatching.titleSimilarity("interstellar2adventure", "interstellar3adventure"))
+        assertEquals(0, PersonalMediaMatching.titleSimilarity("interstellaradventureii", "interstellaradventureiii"))
     }
 
     @Test fun equallySupportedFuzzyIdentitiesAndUnknownYearExactRemakesRemainAmbiguous() {
