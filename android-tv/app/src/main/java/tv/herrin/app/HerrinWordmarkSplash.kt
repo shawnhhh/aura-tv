@@ -31,6 +31,10 @@ internal object WordmarkMotion {
     // Before this point the feathered mask is still crossing the gap between
     // the central glyphs. Schedule the Compose handoff after that draw.
     const val FIRST_GLYPHS_MS = 320f
+    // Protect the most sensitive opening part of the reveal from constructing
+    // the large home composition. Lightweight preference/text IO still starts
+    // independently; the home remains prepared behind the startup curtain.
+    const val HOME_PREPARE_MS = 1100f
     // V13 revised: the *entire* wordmark first feathers in at a comfortable
     // brightness; only after 2250ms may any letter begin to grow brighter.
     // Smoothly brighten to white, then keep the 2400ms breathing wave alive.
@@ -96,9 +100,10 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
         var reportedReady = false
         while (true) {
             val now = withFrameNanos { it }
-            // The previous positive-time frame has now had a draw opportunity.
-            // Mounting the large home before that frame can stall first reveal.
-            if (reportedVisible) prepareOnce()
+            // Let the opening reveal establish a stable visual cadence before
+            // mounting the large home tree. This does not delay the independent
+            // background preference and text preparation in StartupHost.
+            if (reportedVisible && elapsed.floatValue >= WordmarkMotion.HOME_PREPARE_MS) prepareOnce()
             elapsed.floatValue = nativeTime()?.let(clock::synchronize) ?: clock.frame(now, exposed && drawn[0])
             if (!reportedVisible && elapsed.floatValue >= WordmarkMotion.FIRST_GLYPHS_MS) {
                 reportedVisible = true
