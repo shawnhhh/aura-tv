@@ -38,10 +38,24 @@ internal object PersonalFilename {
         val seasonIndex = parents.indexOfLast { folderSeason(it) != null || titledSeason(it) != null }
         val explicitWork = parents.getOrNull(seasonIndex)?.let(::titledSeason)
         val contextSeason = explicitWork?.first ?: parents.getOrNull(seasonIndex)?.let(::folderSeason)
-        val parentIndex = parents.indexOfLast {
-            folderSeason(it) == null && !containers.matches(it) && !generic.matches(it) && !releaseOnly.matches(it)
-                && !qualityFolder.matches(it) && !year.matches(it) && clean(it).isNotBlank()
+        // Within an explicit season, episode-number and version subfolders
+        // are not independent works. Do not apply this to numeric movie titles.
+        fun episodeDirectory(value: String): Int? {
+            val cleanValue = clean(value)
+            return cnEpisode.matchEntire(cleanValue)?.groupValues?.get(1)?.let(::number)
+                ?: ep.matchEntire(cleanValue)?.groupValues?.get(1)?.toIntOrNull()
+                ?: numeric.matchEntire(cleanValue)?.groupValues?.get(1)?.toIntOrNull()
         }
+        val parentIndex = parents.indices.lastOrNull { index ->
+            val value = parents[index]
+            val episodeChild = contextSeason != null && index > seasonIndex &&
+                episodeDirectory(value) != null
+            !episodeChild && folderSeason(value) == null && !containers.matches(value) &&
+                !generic.matches(value) && !releaseOnly.matches(value) && !qualityFolder.matches(value) &&
+                !year.matches(value) && clean(value).isNotBlank()
+        } ?: -1
+        val contextEpisode = if (contextSeason != null) parents.drop(seasonIndex + 1)
+            .mapNotNull(::episodeDirectory).distinct().singleOrNull()?.takeIf { it in 1..999 } else null
         val parent = explicitWork?.second ?: parents.getOrNull(parentIndex).orEmpty()
         val paired = pair.find(raw)
         val chinese = cnEpisode.find(raw)
@@ -64,6 +78,8 @@ internal object PersonalFilename {
             chinese -> chinese?.groupValues?.get(1)?.let(::number)
             else -> marker?.groupValues?.get(1)?.toIntOrNull()
         } ?: numberedFile?.takeIf { contextSeason != null && parent.isNotBlank() }
+            ?: contextEpisode?.takeIf { parent.isNotBlank() &&
+                (releaseOnly.matches(stripped) || qualityFolder.matches(stripped) || genericFile.matches(cleaned)) }
         val contextualFile = numberedFile != null && parent.isNotBlank() && parent.any(Char::isLetter)
         val season = paired?.groupValues?.get(1)?.toIntOrNull()
             ?: explicitSeason?.groupValues?.get(1)?.let(::number)
@@ -102,14 +118,23 @@ internal object PersonalFilename {
                     (season != null || scripts(parentTitle).intersect(scripts(title)).isEmpty()) }))
             .filter { it.length >= 2 && it.any(Char::isLetter) }
             .distinct().take(3)
-        val seriesYear = if (season != null) parents.take(parentIndex.coerceAtLeast(0))
-            .lastOrNull { clean(it) == title && titledSeason(it) == null }?.let(::findYear) else null
-        val releaseYear = findYear(if (directoryEvidence) parent else stripped) ?: findYear(parent)
+        val seriesYear = if (season != null) {
+            // A standalone season folder under "Work (2021)" supplies the
+            // premiere year. A named season "(2024)" does not.
+            val namedWork = parent.takeIf { seasonWork && explicitWork == null && seasonIndex > parentIndex }
+            val ancestor = parents.take(parentIndex.coerceAtLeast(0))
+                .lastOrNull { clean(it) == title && titledSeason(it) == null }
+            namedWork?.let(::findYear) ?: ancestor?.let(::findYear)
+        } else null
+        val trustedParent = directoryEvidence || ArtworkTitle.normalize(title) == ArtworkTitle.normalize(parentTitle)
+        val releaseYear = findYear(if (directoryEvidence) parent else stripped)
+            ?: findYear(parent).takeIf { trustedParent }
             ?: parents.lastOrNull { year.matches(it) }?.toIntOrNull()?.takeIf { directoryEvidence }
         val sameWorkDirectory = directoryEvidence || parentTitle.isNotBlank() &&
             ArtworkTitle.normalize(title) == ArtworkTitle.normalize(parentTitle) &&
             (episode != null || releaseYear != null)
-        val tags = listOf(raw, parent).flatMap { idTag.findAll(it).toList() }
+        val tags = (listOf(raw) + listOf(parent).filter { trustedParent })
+            .flatMap { idTag.findAll(it).toList() }
         val tmdb = tags.filter { it.groupValues[1].equals("tmdb", true) }
             .mapNotNull { it.groupValues[2].toIntOrNull()?.takeIf { id -> id > 0 } }.distinct().singleOrNull()
         val imdb = tags.filter { it.groupValues[1].equals("imdb", true) }
