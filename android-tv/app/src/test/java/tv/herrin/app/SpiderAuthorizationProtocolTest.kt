@@ -21,6 +21,17 @@ class SpiderAuthorizationProtocolTest {
         assertEquals("请打开来源应用扫码。", prompt("https://provider.example/scan", "请打开来源应用扫码（网络说明（DNS））"))
     }
 
+    @Test fun imageOnlyQrUsesFixedProviderInstructionThroughIpc() {
+        val raw = JSONObject().put("image", "data:image/png;base64,AA==")
+            .put("message", "请打开百度网盘扫码（使用DoH）并等待登录").toString()
+        val normalized = SpiderAuthorizationProtocol.publicPayload(raw)
+        assertEquals("请使用百度网盘扫码授权", SpiderAuthorizationProtocol.parse(normalized).instruction)
+        assertFalse(normalized.contains("DoH"))
+        val unknown = JSONObject(raw).put("message", "请扫码（网络设置）").toString()
+        assertEquals("请扫描二维码授权", SpiderAuthorizationProtocol.parse(
+            SpiderAuthorizationProtocol.publicPayload(unknown)).instruction)
+    }
+
     @Test fun originalSelectAndSourceValuesAreRetainedWithoutInventingAnAuthorizationResult() {
         val raw = """{"qrcode":"fixture-qr-payload","inputs":[{"name":"provider","type":"select","options":[{"label":"one","value":"a"},"b"],"value":"a"}]}"""
         val options = SpiderAuthorizationProtocol.parse(SpiderAuthorizationProtocol.publicPayload(raw))
