@@ -330,7 +330,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         var after = ""
         while (true) {
             val page = rows(
-                """SELECT id,path,metadata FROM media WHERE folder=? AND id>? AND status='available' AND tmdb IS NULL
+                """SELECT id,path,name,tmdb,type,metadata,scrape_code FROM media WHERE folder=? AND id>? AND status='available'
                     AND manual=0 AND substr(path,1,length(?))=? ORDER BY id LIMIT 200""",
                 arrayOf(folder, after, scope, scope))
             if (page.isEmpty()) break
@@ -340,11 +340,32 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 if (!generic && path.substringAfterLast('/').substringBeforeLast('.') != stem) continue
                 val previous = runCatching { JSONObject(row.optString("metadata")) }.getOrDefault(JSONObject())
                 if (previous.optBoolean("nfoExact") && generic) continue
-                val metadata = JSONObject().put("nfoTmdb", hint.tmdb).put("nfoType", hint.type).put("nfoExact", !generic)
-                if (previous.optInt("nfoTmdb") == hint.tmdb && previous.optString("nfoType") == hint.type &&
-                    previous.optBoolean("nfoExact") == !generic) continue
-                writableDatabase.execSQL("UPDATE media SET metadata=?,scrape_next=0 WHERE id=? AND tmdb IS NULL AND manual=0",
-                    arrayOf(metadata.toString(), row.getString("id")))
+                val parsed = PersonalStoragePolicy.parse(row.getString("name"), path.substringBeforeLast('/', ""))
+                // An explicit conflicting path ID is not silently displaced by
+                // a sidecar (particularly a broad tvshow.nfo).
+                if (parsed.tmdb != null && parsed.tmdb != hint.tmdb) {
+                    RuntimeDiagnostics.record("SCRAPING", "NFO_PATH_ID_CONFLICT", identity = row.getString("id"))
+                    continue
+                }
+                val existingId = row.optInt("tmdb")
+                val existingType = previous.optString("identityType").ifBlank {
+                    when (row.optString("type")) { "anime" -> "tv"; else -> row.optString("type") }
+                }
+                val conflict = existingId > 0 && (existingId != hint.tmdb || existingType != hint.type)
+                if (existingId > 0 && !conflict) continue
+                if (broad && existingId > 0 && parsed.season == null && parsed.episode == null) continue
+                val sameHint = previous.optInt("nfoTmdb") == hint.tmdb && previous.optString("nfoType") == hint.type &&
+                    previous.optBoolean("nfoExact") == !generic
+                if (sameHint && (!conflict || row.optString("scrape_code") == "IDENTITY_RECHECK")) continue
+                val metadata = previous.put("nfoTmdb", hint.tmdb).put("nfoType", hint.type).put("nfoExact", !generic)
+                // Preserve old display metadata until a new official identity
+                // is verified. Compare the existing ID and protect manual edits.
+                writableDatabase.execSQL("""UPDATE media SET metadata=?,scrape_next=0,
+                    scrape_code=CASE WHEN tmdb>0 THEN 'IDENTITY_RECHECK' ELSE scrape_code END
+                    WHERE id=? AND manual=0 AND COALESCE(tmdb,0)=CAST(? AS INTEGER)""",
+                    arrayOf(metadata.toString(), row.getString("id"), existingId.toString()))
+                if (conflict) RuntimeDiagnostics.record("SCRAPING", "NFO_IDENTITY_RECHECK_QUEUED",
+                    "OLD_TMDB" to existingId.toLong(), "NEW_TMDB" to hint.tmdb.toLong(), identity = row.getString("id"))
             }
             after = page.last().getString("id")
         }
