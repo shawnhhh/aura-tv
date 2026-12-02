@@ -192,16 +192,12 @@ class PhoneDiagnosticExportTest {
             request("/end", session).use { assertEquals(200, it.code) }
             assertTrue(runCatching { get(revoked).use { it.code != 200 } }.getOrDefault(true))
             val encoded = android.util.Base64.encodeToString(sample, android.util.Base64.NO_WRAP)
-            val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
-            val evidence = "/data/local/tmp/herrin-test-evidence/herrin-diagnostic-sample.zip"
-            // UiAutomation accepts a command, not a pipeline to interpret.
-            // Invoke the shell explicitly for redirection and check the file it wrote.
-            val command = "sh -c 'mkdir -p /data/local/tmp/herrin-test-evidence && " +
-                "echo $encoded | base64 -d > $evidence && wc -c < $evidence'"
-            val written = shell.executeShellCommand(command).use { fd ->
-                java.io.FileInputStream(fd.fileDescriptor).bufferedReader().use { it.readText().trim().toIntOrNull() }
+            // Emit only this controlled, non-private test sample. The CI extracts
+            // it after instrumentation; the app may already have been uninstalled.
+            val chunks = encoded.chunked(1_800)
+            chunks.forEachIndexed { index, chunk ->
+                android.util.Log.i("HerrinZipFixture", "ZIP_SAMPLE $index ${chunks.size} $chunk")
             }
-            assertEquals("The saved HTTPS sample must be complete", sample.size, written)
 
         } finally {
             library.removeFolder(folder)

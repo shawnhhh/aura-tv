@@ -44,7 +44,23 @@ jobs:
           script: |
             gradle --max-workers=2 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=tv.herrin.app.PhoneDiagnosticExportTest
             mkdir -p build
-            adb pull /data/local/tmp/herrin-test-evidence/herrin-diagnostic-sample.zip build/herrin-diagnostic-sample.zip
+            adb logcat -d -v raw -s HerrinZipFixture:I '*:S' > build/herrin-zip-sample.log
+      - name: Recover and validate the controlled ZIP sample
+        run: |
+          python3 - <<'PYTHON'
+          import base64, pathlib, re, zipfile
+          rows = re.findall(r'^ZIP_SAMPLE (\\d+) (\\d+) ([A-Za-z0-9+/=]+)$',
+                            pathlib.Path('build/herrin-zip-sample.log').read_text(), re.M)
+          assert rows, 'No ZIP sample from the HTTPS instrumentation test'
+          expected = int(rows[-1][1])
+          parts = {int(index): chunk for index, total, chunk in rows if int(total) == expected}
+          data = base64.b64decode(''.join(parts[index] for index in range(expected)), validate=True)
+          path = pathlib.Path('build/herrin-diagnostic-sample.zip')
+          path.write_bytes(data)
+          with zipfile.ZipFile(path) as archive:
+              assert archive.testzip() is None
+              assert 'manifest.json' in archive.namelist()
+          PYTHON
       - name: Record source and signature
         run: |
           git rev-parse HEAD > app/build/outputs/apk/debug/SOURCE_COMMIT.txt
