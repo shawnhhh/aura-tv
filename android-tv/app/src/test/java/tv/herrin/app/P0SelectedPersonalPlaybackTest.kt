@@ -24,6 +24,23 @@ class P0SelectedPersonalPlaybackTest {
             assertEquals("bytes=0-1023",server.takeRequest().getHeader("Range"))
         }
     }
+    @Test fun extensionlessMediaReusesTheObservedFormatAfterByteValidation() = runBlocking {
+        val video = File("src/androidTest/assets/synthetic.mp4").readBytes()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(206)
+                .setHeader("Content-Type", "video/mp4")
+                .setHeader("Content-Range", "bytes 0-0/${video.size}").setBody(Buffer().write(video, 0, 1)))
+            server.enqueue(MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(video)))
+            val original = PlaybackMedia(server.url("/extensionless").toString())
+            val selected = verifySelectedPersonalMedia(original) as PlaybackResult.Ready
+            assertEquals(original.copy(declaredMime = PlaybackFormatRetry.MP4), selected.media)
+            assertEquals(2, server.requestCount)
+            assertEquals("bytes=0-0", server.takeRequest().getHeader("Range"))
+            assertEquals("bytes=0-1023", server.takeRequest().getHeader("Range"))
+        }
+    }
+
     @Test fun successfulHeadersCannotPromoteAnHtmlLoginBodyToPersonalPlayback()=runBlocking {
         MockWebServer().use { server ->
             server.start()

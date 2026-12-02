@@ -76,7 +76,14 @@ internal class HerrinPersonalMediaProbe(
                 if (strictHttpFailure && error is SourceHttpFailure) throw error
                 return@withContext null
             }
-            if (valid) return@withContext selected.copy(declaredMime = declaredMime ?: selected.declaredMime)
+            if (valid) {
+                // An explicit file extension already chooses the existing
+                // Media3 preparation path. Only elide a redundant HEAD for
+                // an extensionless response whose type was observed here.
+                return@withContext if (declaredMime != null && selected.declaredMime == null &&
+                    PlaybackFormatRetry.needsInitialMimeProbe(selected.uri))
+                    selected.copy(declaredMime = declaredMime) else selected
+            }
             selected = redirected ?: return@withContext null
         }
         null
