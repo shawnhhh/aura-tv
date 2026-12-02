@@ -157,6 +157,13 @@ internal object PersonalMediaProjection {
                         "personal-index:" + SourceHealthIndex.digest(best.work)
                     else -> best.base.id
                 }
+                RuntimeDiagnostics.record("GROUPING", "PERSONAL_WORK_PROJECTED",
+                    "PARTS" to parts.size.toLong(), "EPISODES" to episodes.size.toLong(),
+                    "VERSIONS" to episodes.sumOf { it.lines.size }.toLong(),
+                    "SEASONS" to parts.mapNotNull { it.season }.distinct().size.toLong(),
+                    identity = identity, evidence = JSONObject().put("matched", identity.startsWith("tmdb-"))
+                        .put("category", DiagnosticPrivacy.sample(best.base.category))
+                        .put("conflictingLocalIdentities", identifications[best.work].orEmpty().size > 1))
                 best.base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes,
                     indexedAliases = legacyIds + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
             }
