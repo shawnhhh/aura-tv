@@ -139,8 +139,15 @@ internal object SpiderRuntimeActivityHost {
                             provider.set(callbackResult)
                             if (task.isCancelled) callbackResult.cancel(true)
                             else callbackResult.whenComplete { value, failure ->
-                                if (failure == null) task.complete(value)
-                                else task.completeExceptionally(failure)
+                                if (failure == null) {
+                                    RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_CALLBACK_RETURNED",
+                                        session = current.diagnosticId)
+                                    task.complete(value)
+                                } else {
+                                    RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_CALLBACK_FAILED",
+                                        session = current.diagnosticId, error = failure, level = "ERROR")
+                                    task.completeExceptionally(failure)
+                                }
                             }
                         } catch (failure: Exception) {
                             task.completeExceptionally(failure)
@@ -152,11 +159,18 @@ internal object SpiderRuntimeActivityHost {
                     main.removeCallbacks(it.timeout)
                     it.window?.setCovered(true)
                 }
-                val presentation = tv.herrin.app.spiderdialog.SpiderDialog.present(window as FragmentActivity, options, guarded) {
-                    main.postDelayed(timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - current.started
-                    RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_WINDOW_SHOWN", "MS" to elapsed, session = current.diagnosticId)
-                    android.util.Log.i("HerrinSpiderAuth", "event=AUTH_WINDOW_SHOWN operation_to_window_ms=$elapsed")
+                val presentation = try {
+                    tv.herrin.app.spiderdialog.SpiderDialog.present(window as FragmentActivity, options, guarded) {
+                        main.postDelayed(timeout, SpiderAuthorizationProtocol.TIMEOUT_MS)
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - current.started
+                        RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_WINDOW_SHOWN", "MS" to elapsed, session = current.diagnosticId)
+                        android.util.Log.i("HerrinSpiderAuth", "event=AUTH_WINDOW_SHOWN operation_to_window_ms=$elapsed")
+                    }
+                } catch (failure: Exception) {
+                    RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_WINDOW_CREATION_FAILED",
+                        session = current.diagnosticId, error = failure, level = "ERROR")
+                    abort(current, "AUTH_WINDOW_CREATION_FAILED")
+                    return@post
                 }
                 entry.window = presentation
                 val original = presentation.completion
