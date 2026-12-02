@@ -52,9 +52,10 @@ function button(parent,label,action){
 function switchTab(target){
  advanceModuleScope();closePersonalDirectory();tab=target;
  document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('selected',b.dataset.tab===target));
- for(const name of ['sources','nas','tmdb','live'])$('#'+name).hidden=name!==target;
+ for(const name of ['sources','nas','tmdb','live','diagnostics'])$('#'+name).hidden=name!==target;
  clearTimeout(toastTimer);$('#module-toast').hidden=true;
  if(target==='nas')refreshPersonal().catch(error=>{if(!error.stale)toast(false,'nas')});
+ if(target==='diagnostics')refreshDiagnostics();
 }
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
 $('#pair').onclick=async()=>{
@@ -228,3 +229,104 @@ $('#end').onclick=async()=>{
 };
 setInterval(()=>{if(session)call('/status').catch(()=>{})},45000);
 switchProtocol('WebDAV');
+
+
+const diagnosticModules={
+ STARTUP:'启动',PERFORMANCE:'性能',NAVIGATION:'导航与搜索',FOCUS:'焦点',DETAIL:'节点与详情',
+ AUTHORIZATION:'授权',PLAYBACK:'播放',PERSONAL:'媒体库',SCRAPING:'刮削',CLASSIFICATION:'分类',
+ GROUPING:'聚合',SUBTITLES:'字幕与音轨',SETTINGS:'设置与同步',EXCEPTIONS:'异常'
+};
+for(const [id,label] of Object.entries(diagnosticModules)){
+ const option=document.createElement('option');option.value=id;option.textContent=label;
+ $('#diagnostic-module').append(option);
+}
+let visibleDiagnostics=[],diagnosticRefresh=0,diagnosticPending=false,diagnosticFilterTimer;
+function diagnosticFilters(){
+ const after=new Date($('#diagnostic-after').value).getTime();
+ return {module:$('#diagnostic-module').value,level:$('#diagnostic-level').value,
+  operation:$('#diagnostic-operation').value.trim(),query:$('#diagnostic-query').value.trim(),
+  afterMs:Number.isFinite(after)?after:0};
+}
+function diagnosticStatus(value){if(tab==='diagnostics')$('#diagnostic-status').textContent=value}
+async function copyDiagnostic(value){
+ try{await navigator.clipboard.writeText(value);diagnosticStatus('已复制')}
+ catch(_){
+  const text=document.createElement('textarea');text.value=value;text.readOnly=true;
+  $('#diagnostic-events').prepend(text);text.select();diagnosticStatus('请选择并复制文本');
+ }
+}
+async function refreshDiagnostics(){
+ if(!session||tab!=='diagnostics'||diagnosticPending||document.visibilityState==='hidden')return;
+ const current=++diagnosticRefresh,epoch=moduleEpoch;
+ diagnosticPending=true;
+ try{
+  const result=await call('/diagnostics/view',diagnosticFilters());
+  if(current!==diagnosticRefresh||epoch!==moduleEpoch||tab!=='diagnostics')return;
+  const device=result.device;
+  $('#diagnostic-device').textContent=`${device.manufacturer} ${device.model} · Android ${device.android}
+${result.version} · ${result.sha}
+${device.player} · ${(result.retainedBytes/1048576).toFixed(1)} MB · 待写入 ${result.queueDepth} · 待记录丢弃 ${result.queueDropsPending}`;
+  visibleDiagnostics=result.events||[];
+  const list=$('#diagnostic-events');
+  const open=new Set([...list.querySelectorAll('details[open]')].map(el=>el.dataset.event));
+  const fragment=document.createDocumentFragment();
+  for(const event of visibleDiagnostics){
+   const entry=document.createElement('details');entry.dataset.event=event.id;entry.open=open.has(event.id);
+   const heading=document.createElement('summary');
+   heading.textContent=`${new Date(event.wallMs).toLocaleTimeString()} ${event.level} · ${diagnosticModules[event.module]||event.module} · ${event.event}`;
+   const content=document.createElement('pre');content.textContent=JSON.stringify(event,null,2);
+   entry.append(heading,content);
+   button(entry,'复制此条',()=>copyDiagnostic(content.textContent));
+   button(entry,'此会话时间线',()=>{
+    $('#diagnostic-operation').value=event.session;refreshDiagnostics();
+   });
+   fragment.append(entry);
+  }
+  list.replaceChildren(fragment);
+  diagnosticStatus(`最近 ${visibleDiagnostics.length} 条。历史完整范围可通过 ZIP 导出。`);
+ }catch(error){if(!error.stale)diagnosticStatus('读取失败，请刷新')}
+ finally{diagnosticPending=false}
+}
+const diagnosticTimer=setInterval(()=>refreshDiagnostics(),4500);
+window.addEventListener('pagehide',()=>clearInterval(diagnosticTimer));
+document.addEventListener('visibilitychange',()=>refreshDiagnostics());
+for(const id of ['module','level','operation','query','after']){
+ $('#diagnostic-'+id).addEventListener('input',()=>{
+  clearTimeout(diagnosticFilterTimer);diagnosticFilterTimer=setTimeout(refreshDiagnostics,275);
+ });
+}
+$('#diagnostic-refresh').onclick=refreshDiagnostics;
+$('#diagnostic-copy').onclick=()=>copyDiagnostic(visibleDiagnostics.map(event=>JSON.stringify(event)).join('\n'));
+async function downloadDiagnostic(buttonId,scoped){
+ const operation=scoped?diagnosticFilters().operation:'';
+ if(scoped&&!/^[a-f0-9-]{36}$/.test(operation)){diagnosticStatus('请选择会话');return}
+ const download=$('#'+buttonId),finish=beginBusy(download);
+ const epoch=moduleEpoch,authorizedSession=session;
+ const request={path:'/diagnostics/export',controller:new AbortController()};inFlightRequests.add(request);
+ const deadline=setTimeout(()=>request.controller.abort(),120000);
+ try{
+  diagnosticStatus('正在生成报告…');
+  const response=await fetch(request.path,{method:'POST',cache:'no-store',credentials:'omit',
+   headers:{'Content-Type':'application/json','X-Herrin-Session':authorizedSession},
+   body:JSON.stringify({operation,includeMedia:$('#diagnostic-inventory').checked}),signal:request.controller.signal});
+  if(!response.ok||!response.headers.get('Content-Type')?.includes('application/zip'))throw Error('ZIP_UNAVAILABLE');
+  const blob=await response.blob();
+  if(session!==authorizedSession||moduleEpoch!==epoch)return;
+  const url=URL.createObjectURL(blob);
+  const anchor=document.createElement('a');anchor.href=url;anchor.download='HERRIN-diagnostics.zip';
+  document.body.append(anchor);anchor.click();anchor.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),90000);
+  diagnosticStatus('报告已生成，可在浏览器下载列表查看');
+ }catch(_){if(session===authorizedSession&&moduleEpoch===epoch)diagnosticStatus('下载失败，请重试')}
+ finally{clearTimeout(deadline);inFlightRequests.delete(request);finish()}
+}
+$('#diagnostic-export').onclick=()=>downloadDiagnostic('diagnostic-export',false);
+$('#diagnostic-export-session').onclick=()=>downloadDiagnostic('diagnostic-export-session',true);
+$('#diagnostic-clear').onclick=async()=>{
+ if(!window.confirm('清空电视保留的诊断日志？'))return;
+ try{
+  const {confirmation}=await call('/diagnostics/clear/prepare');
+  if(!window.confirm('再次确认清空诊断日志？'))return;
+  await call('/diagnostics/clear',{confirmation});refreshDiagnostics();
+ }catch(error){if(!error.stale)diagnosticStatus('清空失败')}
+};

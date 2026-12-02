@@ -24,6 +24,11 @@ internal class UiFrameDiagnostics(private val window: Window, private val refres
                 revealReported=true
                 val values=revealFrames.sorted()
                 fun p(n:Int)=values[(values.size-1)*n/100]/1_000_000.0
+                RuntimeDiagnostics.record("PERFORMANCE", "STARTUP_FRAME_DISTRIBUTION",
+                    "COUNT" to values.size.toLong(), "P50_US" to (p(50) * 1000).toLong(),
+                    "P95_US" to (p(95) * 1000).toLong(), "P99_US" to (p(99) * 1000).toLong(),
+                    "OVER_BUDGET" to values.count { it > sample.budget }.toLong(),
+                    "CALLBACK_DROPS" to platformDropped)
                 android.util.Log.i("HerrinStartupFrames","count=${values.size} p50_ms=${p(50)} p95_ms=${p(95)} p99_ms=${p(99)} over_budget=${values.count{it>sample.budget}}")
             }
             if (samples.size == 600) samples.removeFirst()

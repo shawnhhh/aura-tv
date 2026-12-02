@@ -20,6 +20,18 @@ internal object HerrinPlaybackDiagnosticJournal {
             (safe?.let { " $it" } ?: "")
         if (events.size == 256) events.removeFirst()
         events.addLast(line)
+        val module = when {
+            event.startsWith("AUTH_") || event.startsWith("ACTIVITY_FOREGROUND_") -> "AUTHORIZATION"
+            stage == "LOOKUP" -> "DETAIL"
+            stage == "PERSONAL" -> if (event.startsWith("SCRAPE")) "SCRAPING" else "PERSONAL"
+            stage == "CONFIG" -> if (event.startsWith("BROWSE") || event.startsWith("MODULE")) "NAVIGATION" else "SETTINGS"
+            else -> "PLAYBACK"
+        }
+        val fields = safe.orEmpty().split(' ').mapNotNull { field ->
+            field.substringAfter('=', "").toLongOrNull()?.let { field.substringBefore('=') to it }
+        }
+        RuntimeDiagnostics.record(module, event, *fields.toTypedArray(), session = safeSession,
+            level = if (event.contains("FAILED") || event.contains("ERROR") || event.contains("REJECTED")) "WARN" else "INFO")
         // Diagnostics must not turn an accepted source result into a failure.
         // The bounded ring remains available if Android logging is unavailable
         // (including plain JVM discovery tests).

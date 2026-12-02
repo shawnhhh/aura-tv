@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val herrinSourceCommit = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "rev-parse", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().takeIf { value -> value.matches(Regex("[0-9a-f]{40}")) } ?: "unknown" }
+
 android {
     namespace = "tv.herrin.app"
     compileSdk = 35
@@ -10,11 +16,12 @@ android {
         applicationId = "tv.herrin.app"
         minSdk = 26
         targetSdk = 35
+        buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
         versionCode = 72
         versionName = "0.4.68-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     // Compile the exact Apache-2.0 Sardine v0.9 sources instead of relying on
     // a JitPack-produced AAR. Preserve its public Java ABI and consumer rules.
     sourceSets.getByName("main").java.srcDir("../vendor/sardine-android/src/main/java")

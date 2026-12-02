@@ -36,3 +36,9 @@ form button[type=submit]{width:100%;margin-top:4px}
 .folder button{font-size:12px;padding:7px 9px}
 #status{color:#aaa;font-size:13px;margin:15px 0;line-height:1.5}
 #end{width:100%;margin-top:22px}
+
+#diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .84rem; }
+.diagnostic-controls { display: grid; grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); gap: .7rem; }
+#diagnostic-events details { padding: .7rem 0; border-top: 1px solid #333; }
+#diagnostic-events summary { cursor: pointer; overflow-wrap: anywhere; }
+#diagnostic-events textarea { width: 100%; min-height: 7rem; }

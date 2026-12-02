@@ -115,7 +115,10 @@ internal object StartupTiming {
     @Volatile private var artworkStarted = -1L
     @Volatile private var networkStarted = -1L
     @Volatile private var brandHandoff = -1L
-    private fun phase(name:String,value:Long){Log.i("HerrinStartupPhase","phase=$name activity_to_phase_ms=$value")}
+    private fun phase(name: String, value: Long) {
+        Log.i("HerrinStartupPhase", "phase=$name activity_to_phase_ms=$value")
+        RuntimeDiagnostics.record("STARTUP", name.uppercase(java.util.Locale.ROOT), "MS" to value)
+    }
     fun homeStart(){if(homeStarted<0){homeStarted=SystemClock.uptimeMillis()-startedAt;phase("home_init",homeStarted)}}
     fun artworkStart(){if(artworkStarted<0){artworkStarted=SystemClock.uptimeMillis()-startedAt;phase("artwork",artworkStarted)}}
     fun networkStart(){if(networkStarted<0){networkStarted=SystemClock.uptimeMillis()-startedAt;phase("network",networkStarted)}}
@@ -124,6 +127,7 @@ internal object StartupTiming {
     fun start() {
         startedAt = SystemClock.uptimeMillis()
         processToActivity = startedAt - android.os.Process.getStartUptimeMillis()
+        phase("process_to_activity", processToActivity)
         first = -1; visible = -1; complete = -1; lastComposeReadyMs = -1
         homeStarted=-1;artworkStarted=-1;networkStarted=-1;brandHandoff=-1
     }
@@ -134,6 +138,8 @@ internal object StartupTiming {
         if (lastComposeReadyMs >= 0) return
         lastComposeReadyMs = SystemClock.uptimeMillis() - startedAt
         Log.i("HerrinStartup", summary())
+        RuntimeDiagnostics.record("STARTUP", "HOME_INTERACTIVE", "MS" to lastComposeReadyMs,
+            "FIRST_DRAW_MS" to first, "FIRST_GLYPH_MS" to visible, "SYSTEM_HANDOFF_MS" to brandHandoff)
     }
     fun summary() = "process_to_activity_ms=$processToActivity activity_to_first_draw_ms=$first " +
         "first_draw_to_wordmark_ms=${if (first >= 0 && visible >= 0) visible-first else -1} " +
@@ -250,6 +256,11 @@ class MainActivity : ComponentActivity() {
                     originalCallback.dispatchKeyEvent(event)
                 } finally {
                     dispatchingBackKey = null
+                }
+                if (event.keyCode in setOf(4, 19, 20, 21, 22, 23, 66, 85, 89, 90) &&
+                    event.action == android.view.KeyEvent.ACTION_UP) {
+                    RuntimeDiagnostics.record("FOCUS", "REMOTE_KEY", "KEY" to event.keyCode.toLong(),
+                        "HANDLED" to if (handled) 1L else 0L, "DOWN_MS" to event.downTime)
                 }
                 RemoteTrace.event { "ACTIVITY after code=${event.keyCode} action=${event.action} handled=$handled" }
                 return handled
@@ -3471,6 +3482,9 @@ private fun Herrin(startup: StartupPresentation) {
             screen == "player" -> playerBack { playbackPicker = null }
             else -> back()
         }
+    }
+    LaunchedEffect(screen, category, focusId) {
+        RuntimeDiagnostics.record("FOCUS", "VISIBLE_TARGET", identity = "$screen:$category:$focusId")
     }
     LaunchedEffect(screen, splash, category) {
         CrashJournal.location(screen, category)

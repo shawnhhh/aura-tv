@@ -18,6 +18,7 @@
   <button type="button" data-tab="nas">个人媒体库</button>
   <button type="button" data-tab="tmdb">海报与资料</button>
   <button type="button" data-tab="live">直播源</button>
+  <button type="button" data-tab="diagnostics">诊断中心</button>
  </nav>
  <div id="module-content">
   <div id="module-toast" role="status" aria-live="polite" hidden></div>
@@ -66,6 +67,27 @@
    <input name="epg" type="hidden">
    <button type="submit">应用直播源</button>
   </form>
+  <section id="diagnostics" hidden>
+   <h2>运行诊断</h2>
+   <pre id="diagnostic-device"></pre>
+   <div class="diagnostic-controls">
+    <label>范围<select id="diagnostic-module" aria-label="诊断模块"><option value="">所有模块</option></select></label>
+    <label>级别<select id="diagnostic-level"><option value="">所有级别</option><option>INFO</option><option>WARN</option><option>ERROR</option></select></label>
+    <label>开始时间<input id="diagnostic-after" type="datetime-local"></label>
+    <label>会话<input id="diagnostic-operation" type="text" maxlength="36" autocomplete="off"></label>
+    <label>搜索<input id="diagnostic-query" type="search" maxlength="100" autocomplete="off"></label>
+   </div>
+   <div class="actions">
+    <button id="diagnostic-refresh" type="button">刷新</button>
+    <button id="diagnostic-copy" type="button" class="secondary">复制当前日志</button>
+    <button id="diagnostic-export" type="button">下载全部 ZIP</button>
+    <button id="diagnostic-export-session" type="button" class="secondary">下载会话 ZIP</button>
+    <button id="diagnostic-clear" type="button" class="secondary">清空日志</button>
+   </div>
+   <label class="check"><input id="diagnostic-inventory" type="checkbox">导出时附加私人媒体相对路径及匹配清单</label>
+   <p id="diagnostic-status" role="status" aria-live="polite"></p>
+   <div id="diagnostic-events"></div>
+  </section>
  </div>
  <button id="end" type="button" class="secondary">结束会话</button>
 </section>

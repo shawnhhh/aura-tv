@@ -90,6 +90,19 @@ internal object CrashJournal {
         previous = runCatching { if (file.isFile && file.length() in 1..16000) file.readText()
             else "上次 Java 异常：尚无脱敏记录" }.getOrDefault("上次 Java 异常：记录不可读取")
         val checkpoint = File(context.filesDir, "last-safe-stage.txt")
+        runCatching {
+            if (previous.startsWith("JAVA_UNCAUGHT")) {
+                RuntimeDiagnostics.record("EXCEPTIONS", "PREVIOUS_PROCESS_CRASH", level = "ERROR",
+                    evidence = org.json.JSONObject().put("frames", previous.take(10_000)))
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                am.getHistoricalProcessExitReasons(context.packageName, 0, 3).forEach {
+                    RuntimeDiagnostics.record("EXCEPTIONS", "SYSTEM_PROCESS_EXIT", "REASON" to it.reason.toLong(),
+                        "PSS_KB" to it.pss, "RSS_KB" to it.rss, "EXIT_MS" to it.timestamp)
+                }
+            }
+        }
         previous += runCatching { if (checkpoint.isFile && checkpoint.length() in 1..1024)
             "\n上次运行检查点（约 5 秒采样）：" + checkpoint.readText() else "" }.getOrDefault("")
     }
@@ -98,7 +111,16 @@ internal object CrashJournal {
 class HerrinApplication : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
+        val begin = android.os.SystemClock.uptimeMillis()
+        val process = if (android.os.Build.VERSION.SDK_INT >= 28) getProcessName()
+            else (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).runningAppProcesses
+                ?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName.orEmpty()
+        RuntimeDiagnostics.start(this, process.endsWith(":spider"))
+        RuntimeDiagnostics.record("STARTUP", "APPLICATION_ENTERED",
+            "MS" to (begin - android.os.Process.getStartUptimeMillis()))
         CrashJournal.install(this)
         HerrinKernelRuntime.attach(this)
+        RuntimeDiagnostics.record("STARTUP", "APPLICATION_READY",
+            "MS" to (android.os.SystemClock.uptimeMillis() - begin))
     }
 }

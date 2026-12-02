@@ -1,0 +1,171 @@
+package tv.herrin.app
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+internal object DiagnosticExport {
+    private val sections = linkedMapOf(
+        "STARTUP" to "startup.jsonl", "PERFORMANCE" to "performance.jsonl", "NAVIGATION" to "navigation.jsonl",
+        "FOCUS" to "focus.jsonl", "DETAIL" to "detail_nodes.jsonl", "AUTHORIZATION" to "authorization.jsonl",
+        "PLAYBACK" to "playback.jsonl", "PERSONAL" to "personal.jsonl", "SCRAPING" to "scraping.jsonl",
+        "CLASSIFICATION" to "classification.jsonl", "GROUPING" to "grouping.jsonl", "SUBTITLES" to "subtitles.jsonl",
+        "SETTINGS" to "settings.jsonl", "EXCEPTIONS" to "exceptions.jsonl"
+    )
+
+    fun device(context: Context): JSONObject {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memory = ActivityManager.MemoryInfo().also(am::getMemoryInfo)
+        return JSONObject().put("manufacturer", DiagnosticPrivacy.sample(Build.MANUFACTURER))
+            .put("model", DiagnosticPrivacy.sample(Build.MODEL)).put("android", Build.VERSION.RELEASE)
+            .put("sdk", Build.VERSION.SDK_INT).put("abis", JSONArray(Build.SUPPORTED_ABIS.toList()))
+            .put("processors", Runtime.getRuntime().availableProcessors()).put("totalMemory", memory.totalMem)
+            .put("availableMemory", memory.availMem).put("maxHeap", Runtime.getRuntime().maxMemory())
+            .put("player", androidx.media3.common.MediaLibraryInfo.VERSION_SLASHY)
+            .put("kernel", "Media3 / CatVod compatibility host")
+            .put("version", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE)
+            .put("sourceCommit", BuildConfig.SOURCE_COMMIT)
+    }
+
+    /** Called on the HTTPS server worker. No media probe, scanner or provider API is invoked. */
+    fun write(context: Context, session: String, includeMedia: Boolean): File {
+        val scratch = File.createTempFile("herrin-report-", ".work", context.cacheDir)
+        check(scratch.delete() && scratch.mkdir())
+        val archive = File.createTempFile("herrin-diagnostics-", ".zip", context.cacheDir)
+        try {
+            val counts = linkedMapOf<String, Int>()
+            var first = Long.MAX_VALUE
+            var last = 0L
+            var dropped = 0L
+            var rotations = 0L
+            var evictedBytes = 0L
+            val paths = sections.values.associateWith { File(scratch, it) }.toMutableMap()
+            paths["runtime.log"] = File(scratch, "runtime.log")
+            val writers = paths.mapValues { it.value.bufferedWriter() }
+            try {
+                for (event in RuntimeDiagnostics.read()) {
+                    val isLoss = event.optString("event") == "DIAGNOSTIC_RETENTION"
+                    if (isLoss) event.optJSONObject("fields")?.let {
+                        dropped += it.optLong("QUEUE_DROPS")
+                        rotations += it.optLong("ROTATIONS")
+                        evictedBytes += it.optLong("DISCARDED_BYTES")
+                    }
+                    if (session.isNotEmpty() && event.optString("session") != session &&
+                        event.optString("parentSession") != session) continue
+                    val module = event.optString("module")
+                    val file = sections[module] ?: continue
+                    val time = event.optLong("wallMs")
+                    first = minOf(first, time)
+                    last = maxOf(last, time)
+                    counts[module] = (counts[module] ?: 0) + 1
+                    val line = event.toString()
+                    writers.getValue("runtime.log").appendLine(line)
+                    writers.getValue(file).appendLine(line)
+                    if (module != "EXCEPTIONS" && event.has("causeChain"))
+                        writers.getValue("exceptions.jsonl").appendLine(line)
+                }
+            } finally { writers.values.forEach { it.close() } }
+
+            val device = device(context)
+            val knownMissing = mutableListOf("system_before_application", "provider_owned_membership_and_credentials",
+                "panel_photon_latency", "exception_message_text_removed_for_privacy")
+            if (includeMedia) {
+                val inventory = File(scratch, "media_inventory.csv")
+                val matches = File(scratch, "matching_results.csv")
+                val complete = inventory(context, inventory, matches)
+                paths[inventory.name] = inventory
+                paths[matches.name] = matches
+                if (!complete) knownMissing += "media_inventory_unavailable_or_partial"
+            } else knownMissing += "private_media_inventory_not_requested"
+            paths["device.json"] = File(scratch, "device.json").apply { writeText(device.toString(2)) }
+            paths["summary.txt"] = File(scratch, "summary.txt").apply {
+                writeText(buildString {
+                    appendLine("HERRIN ${BuildConfig.VERSION_NAME} ${BuildConfig.SOURCE_COMMIT}")
+                    appendLine("记录范围：${if (session.isEmpty()) "全部保留日志" else "所选会话"}")
+                    counts.forEach { (name, count) -> appendLine("$name $count") }
+                    appendLine("队列丢弃 $dropped，已记录轮转 $rotations，较早文件淘汰字节 $evictedBytes")
+                    appendLine("仅导出应用已观测的数据。")
+                })
+            }
+
+            ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+                val fileList = JSONArray()
+                for ((name, path) in paths) {
+                    zip.putNextEntry(ZipEntry(name))
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    path.inputStream().use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            digest.update(buffer, 0, read)
+                            zip.write(buffer, 0, read)
+                        }
+                    }
+                    zip.closeEntry()
+                    fileList.put(JSONObject().put("name", name).put("bytes", path.length())
+                        .put("sha256", digest.digest().joinToString("") { "%02x".format(it) }))
+                }
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(JSONObject().put("formatVersion", 1).put("device", device)
+                    .put("startedMs", first.takeUnless { it == Long.MAX_VALUE } ?: 0L)
+                    .put("endedMs", last).put("exportedMs", System.currentTimeMillis())
+                    .put("session", session.ifEmpty { null }).put("moduleCounts", JSONObject(counts))
+                    .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
+                    .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)
+                    .put("coverage", "retained_events_read_during_export")
+                    .put("files", fileList).toString(2).toByteArray())
+                zip.closeEntry()
+            }
+            return archive
+        } catch (failure: Exception) {
+            archive.delete()
+            throw failure
+        } finally { scratch.deleteRecursively() }
+    }
+
+    private fun inventory(context: Context, files: File, matches: File): Boolean = files.bufferedWriter().use { inventory ->
+        matches.bufferedWriter().use { match ->
+            inventory.appendLine("file,connection,connection_name,folder,relative_path,name,extension,bytes")
+            match.appendLine("file,tmdb,type,title,year,season,episode,confidence,manual,poster,synopsis,work,algorithm,result")
+            try {
+                val connections = PersonalConnections(context).list().associate { it.id to it.name }
+                PersonalMediaIndex(context).use { index ->
+                    var after = ""
+                    while (true) {
+                        val page = index.mediaAfter(after)
+                        if (page.isEmpty()) break
+                        for (row in page) {
+                            val id = DiagnosticPrivacy.identity(row.getString("id"))
+                            val connection = row.getString("connection")
+                            val folder = DiagnosticPrivacy.identity(row.getString("folder"))
+                            inventory.appendLine(csv(id, DiagnosticPrivacy.identity(connection), connections[connection].orEmpty(),
+                                folder, row.getString("path"), row.getString("name"), row.optString("extension"), row.optString("size")))
+                            match.appendLine(csv(id, row.optString("tmdb"), row.optString("type"), row.optString("title"),
+                                row.optString("year"), row.optString("season"), row.optString("episode"), row.optString("confidence"),
+                                row.optString("manual"), row.optString("poster").isNotBlank().toString(),
+                                row.optString("synopsis").isNotBlank().toString(),
+                                row.optString("work_key").takeIf(String::isNotBlank)?.let(DiagnosticPrivacy::identity).orEmpty(),
+                                row.optString("identity_revision"), row.optString("scrape_code")))
+                        }
+                        after = page.last().getString("id")
+                    }
+                }
+                true
+            } catch (_: Exception) { false }
+        }
+    }
+
+    private fun csv(vararg values: String) = values.joinToString(",") {
+        val clean = DiagnosticPrivacy.sample(it)
+        val value = if (clean.firstOrNull() in listOf('=', '+', '-', '@')) "'$clean" else clean
+        "\"${value.replace("\"", "\"\"")}\""
+    }
+}

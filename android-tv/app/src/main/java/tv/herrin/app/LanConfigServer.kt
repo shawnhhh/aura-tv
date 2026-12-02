@@ -13,6 +13,8 @@ internal class LanConfigServer(
     private val applied: (String) -> Unit
 ) : NanoHTTPD(host, 0) {
     val pairing = ConfigPairingSession(maxLifetimeMs = 30 * 60_000L)
+    private val diagnosticExport = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var clearConfirmation: Pair<String, Long>? = null
     private val endingResponse = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reaper by lazy { java.util.Timer("lan-config-expiry", true) }
     internal val certificate = LanTlsIdentity(context).load(host)
@@ -27,6 +29,51 @@ internal class LanConfigServer(
             override fun run() { if (pairing.expired() && !endingResponse.get()) end() }
         }, 250L, 250L)
     }
+    private fun Response.secureHeaders() = apply {
+        addHeader("Cache-Control", "no-store")
+        addHeader("X-Content-Type-Options", "nosniff")
+        addHeader("Referrer-Policy", "no-referrer")
+        addHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+    }
+
+    @Synchronized private fun prepareClear(): String = java.util.UUID.randomUUID().toString().also {
+        clearConfirmation = it to (android.os.SystemClock.elapsedRealtime() + 30_000)
+    }
+
+    @Synchronized private fun confirmClear(value: String): Boolean {
+        val pending = clearConfirmation
+        clearConfirmation = null
+        return pending != null && pending.first == value && pending.second >= android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun report(input: JSONObject): Response {
+        val operation = input.optString("operation")
+        require(operation.isEmpty() || operation.matches(Regex("[a-f0-9-]{36}")))
+        if (!diagnosticExport.compareAndSet(false, true))
+            return newFixedLengthResponse(Response.Status.CONFLICT, "application/json", "{}").secureHeaders()
+        try {
+            val zip = DiagnosticExport.write(context, operation, input.optBoolean("includeMedia"))
+            // An expiring paired session cannot start a new transfer after compression.
+            if (pairing.expired()) {
+                zip.delete()
+                diagnosticExport.set(false)
+                return newFixedLengthResponse(Response.Status.FORBIDDEN, "application/json", "{}").secureHeaders()
+            }
+            val stream = object : java.io.FilterInputStream(zip.inputStream()) {
+                override fun close() {
+                    try { super.close() } finally { zip.delete(); diagnosticExport.set(false) }
+                }
+            }
+            return newFixedLengthResponse(Response.Status.OK, "application/zip", stream, zip.length())
+                .secureHeaders().apply {
+                    addHeader("Content-Disposition", "attachment; filename=HERRIN-diagnostics.zip")
+                }
+        } catch (failure: Exception) {
+            diagnosticExport.set(false)
+            throw failure
+        }
+    }
+
     override fun serve(session: IHTTPSession): Response {
         fun response(code: Response.Status, body: String, type: String = "application/json; charset=utf-8",
                      closeAfterSend: Boolean = false): Response {
@@ -39,12 +86,7 @@ internal class LanConfigServer(
                     try { super.send(outputStream) } finally { this@LanConfigServer.end() }
                 }
             } else newFixedLengthResponse(code, type, body)
-            return result.apply {
-                addHeader("Cache-Control", "no-store")
-                addHeader("X-Content-Type-Options", "nosniff")
-                addHeader("Referrer-Policy", "no-referrer")
-                addHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
-            }
+            return result.secureHeaders()
         }
         if (session.headers["host"] != "$host:$listeningPort" || pairing.expired())
             return response(Response.Status.FORBIDDEN, "{}")
@@ -71,6 +113,27 @@ internal class LanConfigServer(
             }
             if (!pairing.authorized(session.headers["x-herrin-session"].orEmpty()))
                 return response(Response.Status.FORBIDDEN, "{}")
+            if (session.uri.startsWith("/diagnostics/")) {
+                return when (session.uri) {
+                    "/diagnostics/view" -> response(Response.Status.OK, RuntimeDiagnostics.recent(
+                        DiagnosticPrivacy.code(input.optString("module")).takeUnless { it == "UNCLASSIFIED" }.orEmpty(),
+                        DiagnosticPrivacy.code(input.optString("level")).takeUnless { it == "UNCLASSIFIED" }.orEmpty(),
+                        input.optString("operation").take(36), input.optLong("afterMs").coerceAtLeast(0),
+                        input.optString("query").take(100)).also {
+                        it.put("device", DiagnosticExport.device(context))
+                    }.toString())
+                    "/diagnostics/export" -> report(input)
+                    "/diagnostics/clear/prepare" -> response(Response.Status.OK,
+                        JSONObject().put("confirmation", prepareClear()).toString())
+                    "/diagnostics/clear" -> {
+                        if (!confirmClear(input.optString("confirmation")))
+                            return response(Response.Status.FORBIDDEN, "{}")
+                        RuntimeDiagnostics.clear()
+                        response(Response.Status.OK, "{\"ok\":true}")
+                    }
+                    else -> response(Response.Status.NOT_FOUND, "{}")
+                }
+            }
             val prefs = Preferences(context)
             val extra = AdditionalServiceConfigs(context)
             if (session.uri in setOf("/entries", "/entries/save", "/entries/delete")) {
@@ -185,9 +248,12 @@ internal class LanConfigServer(
                 }
                 else -> return response(Response.Status.NOT_FOUND, "{}")
             }
+            RuntimeDiagnostics.record("SETTINGS", "CONFIG_REQUEST_COMPLETED", identity = session.uri)
             response(Response.Status.OK, output.toString())
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             // Exception messages may include a credential or source URL; never return/log them.
+            RuntimeDiagnostics.record("SETTINGS", "CONFIG_REQUEST_FAILED", identity = session.uri,
+                level = "WARN", error = failure)
             val code = if (session.uri == "/sources") "SOURCE_SAVE_OR_APPLY_FAILED"
                 else "CONFIG_INVALID"
             response(Response.Status.BAD_REQUEST, JSONObject().put("code", code)
