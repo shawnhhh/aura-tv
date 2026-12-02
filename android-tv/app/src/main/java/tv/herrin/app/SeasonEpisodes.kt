@@ -97,7 +97,7 @@ internal object SeasonEpisodes {
         if (film.playbackEpisodes.isEmpty()) return null
         data class Indexed(val season: Int, val number: Int, val source: PlaybackEpisode, val line: PlaybackLine)
         val indexed = film.playbackEpisodes.flatMap { episode ->
-            val episodePair = explicitEpisode(episode.title, allowSpecials = film.id.startsWith("personal-"))
+            val episodePair = explicitEpisode(episode.title, allowSpecials = allowSingleSeason || film.id.startsWith("personal-"))
             episode.lines.mapNotNull { line ->
                 val lineSeason = explicitSeason(line.title)
                 // Explicitly contradictory hints must not route the wrong season's stream.

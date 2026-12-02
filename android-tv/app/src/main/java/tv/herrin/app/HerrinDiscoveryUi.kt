@@ -38,8 +38,9 @@ internal fun LazyListScope.herrinDiscoveryItems(
         var expanded by remember(snapshot.revision) { mutableStateOf(false) }
         val current = snapshot.readyHit(selectedHit)?.node?.id
             ?: if (selectedHit == null) groups.keys.firstOrNull() else selectedNode?.takeIf(groups::containsKey)
-        val routes = remember(snapshot.routes, snapshot.readyRoutes, current) {
-            val available = snapshot.readyRoutes.toHashSet()
+        val personal = groups[current]?.firstOrNull()?.node?.bundledPersonalLayout == true
+        val routes = remember(snapshot.routes, snapshot.readyRoutes, current, personal) {
+            val available = if (personal) emptySet() else snapshot.readyRoutes.toHashSet()
             snapshot.routes.filter { it.nodeId == current }.withIndex().filter { it.value in available }
         }
         val lines = rememberLazyListState()
@@ -70,6 +71,9 @@ internal fun LazyListScope.herrinDiscoveryItems(
                                         withFrameNanos { }
                                         runCatching { lineFocus(routes[index].index).requestFocus() }
                                     }
+                                    true
+                                } else if (key.key == Key.DirectionDown && personal) {
+                                    onDown()
                                     true
                                 } else false
                             },
