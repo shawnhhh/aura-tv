@@ -80,6 +80,9 @@ internal class PersonalLibrary(context: Context) {
         active = scope.launch {
             StartupBackgroundWork.awaitReady()
             val stamp = System.currentTimeMillis()
+            val operation = PlaybackDiagnosticSession.newId()
+            val began = android.os.SystemClock.elapsedRealtime()
+            RuntimeDiagnostics.record("PERSONAL", "SCAN_STARTED", session = operation, identity = f.id)
             var count = 0
             try {
                 index.state(f.id, "scanning")
@@ -135,9 +138,12 @@ internal class PersonalLibrary(context: Context) {
                 publishIndexChange()
                 connections.status(c.id, "connected")
                 progress = "扫描完成：$count 个视频"
+                RuntimeDiagnostics.record("PERSONAL", "SCAN_COMPLETE", "COUNT" to count.toLong(),
+                    "MS" to (android.os.SystemClock.elapsedRealtime() - began), session = operation, identity = f.id)
                 HerrinPlaybackDiagnosticJournal.record("PERSONAL", "SCAN_COMPLETE", "COUNT=$count")
                 refreshMetadata()
             } catch(cancel: CancellationException) {
+                RuntimeDiagnostics.record("PERSONAL", "SCAN_CANCELLED", session = operation, identity = f.id)
                 index.state(f.id, "cancelled"); progress = "扫描已取消；再次刷新可恢复，已保存索引保留"
                 throw cancel
             } catch(error: Exception) {
@@ -150,6 +156,10 @@ internal class PersonalLibrary(context: Context) {
                     is java.io.IOException -> "IO"
                     else -> "DIRECTORY"
                 }
+                RuntimeDiagnostics.record("PERSONAL", "SCAN_FAILED",
+                    "HTTP_STATUS" to ((error as? SourceHttpFailure)?.code?.toLong() ?: -1L),
+                    "MS" to (android.os.SystemClock.elapsedRealtime() - began),
+                    session = operation, identity = f.id, level = "ERROR", error = error)
                 HerrinPlaybackDiagnosticJournal.record("PERSONAL", "SCAN_FAILED", diagnostic)
                 // No deletion on failure, cancellation, limits or an offline server.
             } finally { publishIndexChange() }

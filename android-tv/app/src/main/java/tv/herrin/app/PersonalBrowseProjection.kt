@@ -34,6 +34,8 @@ internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): 
             }
             ensureActive()
             val output = projection.browseFilms()
+            RuntimeDiagnostics.record("GROUPING", "LIBRARY_PROJECTION", "FILES" to files.toLong(),
+                "WORKS" to output.size.toLong(), "MATCHED" to output.count { it.indexedTmdbKey != null }.toLong())
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_ELAPSED", "MS=${android.os.SystemClock.elapsedRealtime() - began}")
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_FILES", "COUNT=$files")
             output

@@ -145,6 +145,16 @@ internal object SpiderVodCodec {
         val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, hasOriginBoundHeaders(headers))
         val uri = best.uri
         val alternatives = candidates.map(PlayerUrl::uri).filter { it != uri }
+        val originBound = hasOriginBoundHeaders(headers)
+        options.forEachIndexed { index, option ->
+            RuntimeDiagnostics.record("PLAYBACK", "SPIDER_MEDIA_CANDIDATE", "ORDINAL" to index.toLong(),
+                "HEIGHT_CLAIM" to (option.height ?: -1).toLong(), "ELIGIBLE" to if (option in candidates) 1L else 0L,
+                "SELECTED" to if (option == best) 1L else 0L, "ORIGIN_BOUND_HEADERS" to if (originBound) 1L else 0L,
+                "AUTHORIZATION_HEADER" to if (headers.keys.any { it.equals("Authorization", true) }) 1L else 0L,
+                "COOKIE_HEADER" to if (headers.keys.any { it.equals("Cookie", true) }) 1L else 0L,
+                "REFERER_HEADER" to if (headers.keys.any { it.equals("Referer", true) }) 1L else 0L,
+                "USER_AGENT_HEADER" to if (headers.keys.any { it.equals("User-Agent", true) }) 1L else 0L)
+        }
         SpiderPlaybackEvidence.quality(candidates.size, best.height)
         val subtitles = subtitles(data, allowHttp)
         // These URLs are explicitly supplied by this approved player's result.

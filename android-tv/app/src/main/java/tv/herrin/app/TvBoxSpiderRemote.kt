@@ -517,7 +517,10 @@ class TvBoxSpiderService : Service() {
             .runningAppProcesses?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName
         check(process == "$packageName:spider") { "Spider must run in its dedicated process" }
         CatVodRuntime.setActivity(SpiderRuntimeActivityHost::activity)
-        CatVodRuntime.setToast { SpiderNetworkTrace.event("PLUGIN_NOTIFICATION") }
+        CatVodRuntime.setToast {
+            RuntimeDiagnostics.record("AUTHORIZATION", "PLUGIN_NOTIFICATION_SUPPRESSED")
+            SpiderNetworkTrace.event("PLUGIN_NOTIFICATION")
+        }
         CatVodRuntime.setDialog { options, callback ->
             SpiderNetworkTrace.event("AUTH_ORIGINAL_DIALOG_REQUESTED")
             SpiderRuntimeActivityHost.dialog(options, callback)
