@@ -86,7 +86,7 @@ internal class PersonalMetadataScraper(
             "SEASON" to (parsed.season ?: -1).toLong(), "EPISODE" to (parsed.episode ?: -1).toLong(),
             identity = row.getString("id"), evidence = JSONObject()
                 .put("original", DiagnosticPrivacy.sample(row.getString("name")))
-                .put("directory", DiagnosticPrivacy.sample(row.getString("path").substringBeforeLast('/', "")))
+                .put("directoryKey", DiagnosticPrivacy.identity(row.getString("path").substringBeforeLast('/', "")))
                 .put("title", DiagnosticPrivacy.sample(parsed.title))
                 .put("aliases", JSONArray(parsed.aliases.map(DiagnosticPrivacy::sample))))
         if (!manual && row.optString("scrape_code") == "IDENTITY_RECHECK") {
