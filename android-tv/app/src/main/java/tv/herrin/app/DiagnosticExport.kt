@@ -40,7 +40,7 @@ internal object DiagnosticExport {
         check(scratch.delete() && scratch.mkdir())
         val archive = File.createTempFile("herrin-diagnostics-", ".zip", context.cacheDir)
         try {
-            val counts = linkedMapOf<String, Int>()
+            val counts = sections.keys.associateWith { 0 }.toMutableMap()
             var first = Long.MAX_VALUE
             var last = 0L
             var dropped = 0L
@@ -76,6 +76,11 @@ internal object DiagnosticExport {
             val device = device(context)
             val knownMissing = mutableListOf("system_before_application", "provider_owned_membership_and_credentials",
                 "panel_photon_latency", "exception_message_text_removed_for_privacy")
+            // An empty JSONL is not evidence that this module was exercised.
+            // Report coverage explicitly, especially for single-session exports.
+            val unobserved = counts.filterValues { it == 0 }.keys.toList()
+            if (unobserved.isNotEmpty()) knownMissing += "modules_without_retained_events"
+
             if (includeMedia) {
                 val inventory = File(scratch, "media_inventory.csv")
                 val matches = File(scratch, "matching_results.csv")
@@ -91,6 +96,7 @@ internal object DiagnosticExport {
                     appendLine("记录范围：${if (session.isEmpty()) "全部保留日志" else "所选会话"}")
                     counts.forEach { (name, count) -> appendLine("$name $count") }
                     appendLine("队列丢弃 $dropped，已记录轮转 $rotations，较早文件淘汰字节 $evictedBytes")
+                    if (unobserved.isNotEmpty()) appendLine("本次未观测模块：" + unobserved.joinToString("、"))
                     appendLine("仅导出应用已观测的数据。")
                 })
             }
@@ -118,6 +124,7 @@ internal object DiagnosticExport {
                     .put("startedMs", first.takeUnless { it == Long.MAX_VALUE } ?: 0L)
                     .put("endedMs", last).put("exportedMs", System.currentTimeMillis())
                     .put("session", session.ifEmpty { null }).put("moduleCounts", JSONObject(counts))
+                    .put("unobservedModules", JSONArray(unobserved))
                     .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
                     .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)
                     .put("coverage", "retained_events_read_during_export")
