@@ -93,7 +93,7 @@ internal object PersonalFilename {
         // directly under a category has no such authority.
         val seasonWork = episode != null && (explicitWork != null || parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null) &&
             parentTitle.any(Char::isLetter) &&
-            (cleaned.isBlank() || numberedFile != null || ArtworkTitle.normalize(parentTitle) == ArtworkTitle.normalize(cleaned) ||
+            (cleaned.isBlank() || numberedFile != null || genericFile.matches(cleaned) || releaseOnly.matches(stripped) || qualityFolder.matches(stripped) || ArtworkTitle.normalize(parentTitle) == ArtworkTitle.normalize(cleaned) ||
                 scripts(parentTitle).intersect(scripts(cleaned)).isEmpty()) &&
             (findYear(parent) == null || findYear(stripped) == null || findYear(parent) == findYear(stripped))
         val directoryEvidence = parentTitle.isNotBlank() && (seasonWork || episodeOnly || contextualFile ||
