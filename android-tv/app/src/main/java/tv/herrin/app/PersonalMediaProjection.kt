@@ -6,6 +6,8 @@ import org.json.JSONObject
 /** Index metadata only. File IDs remain the playback authority for every version/episode. */
 internal object PersonalMediaProjection {
     fun metadata(film: Film, type: String) = JSONObject().put("identityType", type)
+        // Persist the existing online classifier result; genre labels are not a second classifier.
+        .put("displayCategory", film.category)
         .put("backdrop", film.backdropUrl).put("genres", JSONArray(film.genres))
         .put("people", JSONArray().apply { film.people.forEach { person ->
             put(JSONObject().put("name", person.name).put("role", person.role).put("portrait", person.portraitUrl))
@@ -51,8 +53,11 @@ internal object PersonalMediaProjection {
         }
         val genres = strings("genres")
         val type = row.optString("type")
+        val matchedCategory = meta.optString("displayCategory").takeIf {
+            row.optInt("tmdb") > 0 && it in setOf("电影", "剧集", "动漫", "综艺", "纪录片")
+        }
         return Film("personal-index:" + versions.first().getString("id"), row.optString("title").ifBlank { row.getString("name") },
-            row.optString("name"), when {
+            row.optString("name"), matchedCategory ?: when {
                 type == "anime" || genres.any { it.equals("Animation", true) || it == "动画" } -> "动漫"
                 type == "documentary" || genres.any { it.equals("Documentary", true) || it == "纪录片" } -> "纪录片"
                 type == "tv" && genres.any { it in setOf("真人秀", "脱口秀", "Reality", "Talk") } -> "综艺"
