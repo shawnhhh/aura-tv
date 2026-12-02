@@ -209,6 +209,8 @@ class MainActivity : ComponentActivity() {
                 startup.onComposeWordmarkDrawn = null
                 startupRoot.post {
                     nativeWordmark.handOff()
+                    RuntimeDiagnostics.record("STARTUP", "NATIVE_COMPOSE_HANDOFF",
+                        "ANIMATION_MS" to nativeWordmark.elapsedMs.toLong())
                     startup.nativeAnimationTime = null
                     startupRoot.removeView(nativeWordmark)
                     startupWordmark = null
@@ -226,10 +228,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             startupRoot.addView(compose, android.widget.FrameLayout.LayoutParams(-1, -1))
-            frameDiagnostics = UiFrameDiagnostics(window) {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.refreshRate
-            }
         }.also { startupWordmark = it }
         if(android.os.Build.VERSION.SDK_INT>=31) {
             splashScreen.setOnExitAnimationListener { native ->
@@ -269,6 +267,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         startupRoot.addView(nativeWordmark, android.widget.FrameLayout.LayoutParams(-1, -1))
         setContentView(startupRoot)
+        // Register before the first window traversal, not after the first
+        // native glyphs. The previous observer missed the opening reveal.
+        frameDiagnostics = UiFrameDiagnostics(window) {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.refreshRate
+        }
     }
 }
 
