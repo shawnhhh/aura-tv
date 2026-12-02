@@ -179,4 +179,34 @@ class PersonalMediaIndexTest {
             assertEquals(0, index.refreshWorkLayout(folder))
         } finally { index.removeFolder(folderId); index.close() }
     }
+
+    @Test fun nfoConflictQueuesExistingAutomaticIdentityAndProtectsManualMatch() {
+        val index = PersonalMediaIndex(InstrumentationRegistry.getInstrumentation().targetContext)
+        val connection = UUID.randomUUID().toString()
+        val folderId = index.folder(connection, "Movies", "movie")
+        try {
+            val folder = index.folders(connection).single()
+            index.record(folder, PersonalRemoteFile("Movies/Example.mkv", false, 100, "v1"), 1)
+            index.record(folder, PersonalRemoteFile("Movies/Manual.mkv", false, 100, "v1"), 1)
+            val rows = index.media(folderId)
+            val auto = (0 until rows.length()).map(rows::getJSONObject).first { it.getString("name") == "Example.mkv" }
+            val manual = (0 until rows.length()).map(rows::getJSONObject).first { it.getString("name") == "Manual.mkv" }
+            val old = Film("tmdb-movie-99", "Old match", "", "电影", "2020", "Old synopsis", R.drawable.photofilm_orbit)
+            index.matched(auto.getString("id"), old, 99, "movie")
+            index.correct(manual.getString("id"), 88, "movie", "Manual title")
+            val hint = PersonalNfoIdentity.Hint("movie", 42)
+            index.nfoHint(folderId, "Movies/Example.nfo", hint)
+            index.nfoHint(folderId, "Movies/Manual.nfo", hint)
+            val pending = index.find(auto.getString("id"))!!
+            assertEquals(99, pending.getInt("tmdb"))
+            assertEquals("IDENTITY_RECHECK", pending.getString("scrape_code"))
+            assertEquals("Old synopsis", pending.getString("synopsis"))
+            assertEquals(42, org.json.JSONObject(pending.getString("metadata")).getInt("nfoTmdb"))
+            assertTrue(index.dueMetadata(folderId, "", 0L, false).any { it.getString("id") == pending.getString("id") })
+            assertEquals(88, index.find(manual.getString("id"))!!.getInt("tmdb"))
+            index.delayMetadata(pending, "IDENTITY_RECHECK", 9000)
+            index.nfoHint(folderId, "Movies/Example.nfo", hint)
+            assertEquals(9000L, index.find(pending.getString("id"))!!.getLong("scrape_next"))
+        } finally { index.removeFolder(folderId); index.close() }
+    }
 }
