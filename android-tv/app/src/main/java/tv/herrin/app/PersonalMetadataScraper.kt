@@ -96,20 +96,29 @@ internal class PersonalMetadataScraper(
                 parsed.episode != null || parsed.season != null -> "tv"
                 else -> null
             }
-            val explicitId = parsed.tmdb
-            if (explicitId == null || explicitType == null) return "SCRAPE_NO_MATCH"
-            val target = explicitType to explicitId
+            val pathTarget = parsed.tmdb?.let { id -> explicitType?.let { it to id } }
+            val nfoTarget = hint.optInt("nfoTmdb").takeIf { it > 0 }?.let { id ->
+                hint.optString("nfoType").takeIf { it in setOf("movie", "tv") }?.let { it to id }
+            }
+            if (pathTarget != null && nfoTarget != null && pathTarget != nfoTarget) {
+                RuntimeDiagnostics.record("SCRAPING", "IDENTITY_RECHECK_CONFLICT",
+                    identity = row.getString("id"), level = "WARN")
+                return "SCRAPE_AMBIGUOUS"
+            }
+            val target = pathTarget ?: nfoTarget ?: return "SCRAPE_NO_MATCH"
+            val (targetType, targetId) = target
             val verified = official(target) ?: return "SCRAPE_DETAILS_PENDING"
             if (discovery.identity(verified) != target) return "SCRAPE_INVALID_ID"
             coroutineContext.ensureActive()
             if (currentToken() != token) return null
             val needsArtwork = verified.artworkUrl == null || verified.synopsis.isBlank()
-            if (index.acceptMatch(row, verified, explicitId, explicitType, needsArtwork, ticker() + DAY_MS)) {
-                index.rememberOfficialNames(verified, explicitType, explicitId)
+            if (index.acceptMatch(row, verified, targetId, targetType, needsArtwork, ticker() + DAY_MS)) {
+                index.rememberOfficialNames(verified, targetType, targetId)
                 RuntimeDiagnostics.record("SCRAPING", "IDENTITY_RECHECK_APPLIED",
-                    "OLD_TMDB" to existingId.toLong(), "NEW_TMDB" to explicitId.toLong(),
+                    "OLD_TMDB" to existingId.toLong(), "NEW_TMDB" to targetId.toLong(),
                     identity = row.getString("id"),
-                    evidence = JSONObject().put("type", explicitType).put("reason", "EXPLICIT_PATH_ID"))
+                    evidence = JSONObject().put("type", targetType)
+                        .put("reason", if (pathTarget != null) "EXPLICIT_PATH_ID" else "NFO_ID"))
                 publish()
             }
             return null
