@@ -90,7 +90,7 @@ internal object SpiderAuthorizationProtocol {
             Button(id, label, button.optBoolean("close", true), button.optBoolean("enabled", true), validate)
         }
         require(buttons.map { it.id }.distinct().size == buttons.size) { "Duplicate authorization action" }
-        val instruction = AuthorizationPrompt.instruction(qr, json.optString("message", json.optString("instruction")))
+        val instruction = AuthorizationPrompt.instruction(qr, json.optString("message", json.optString("instruction")), image != null)
         return Options(qr, image, buttons, inputs, invalid = json.optBoolean("invalid"), instruction = instruction)
     }
 
