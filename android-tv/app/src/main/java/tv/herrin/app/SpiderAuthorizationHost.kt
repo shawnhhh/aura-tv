@@ -55,6 +55,13 @@ internal object SpiderAuthorizationUi {
         notice.value = null
         mutable.value?.takeIf { it.owner === owner }?.let { mutable.value = null; it.reply(null) }
     }
+    /** A stale composition's disposal or timeout may never cancel a newer
+     * operation. Refreshes of the same dialog retain the same ownership. */
+    fun cancelDialog(owner: Any, operation: Int, dialog: Int, timeout: Boolean = false) {
+        val active = mutable.value ?: return
+        if (active.owner === owner && active.operation == operation && active.dialog == dialog)
+            cancel(active, timeout)
+    }
     fun cancel(request: Request, timeout: Boolean = false) {
         if (mutable.value === request) {
             mutable.value = null
@@ -78,7 +85,6 @@ internal fun SpiderAuthorizationHost() {
         return
     }
     val current = request!!
-    val latest by rememberUpdatedState(current)
     var busy by remember(current) { mutableStateOf(false) }
     val focus = remember(current.dialog) { FocusRequester() }
     val inputFocus = remember(current.dialog) { FocusRequester() }
@@ -99,10 +105,10 @@ internal fun SpiderAuthorizationHost() {
     val bitmap = remember(current.options) { authorizationBitmap(current.options) }
     LaunchedEffect(current.owner, current.operation, current.dialog) {
         delay(SpiderAuthorizationProtocol.TIMEOUT_MS)
-        SpiderAuthorizationUi.cancel(latest, timeout = true)
+        SpiderAuthorizationUi.cancelDialog(current.owner, current.operation, current.dialog, timeout = true)
     }
     DisposableEffect(current.owner, current.operation, current.dialog) {
-        onDispose { SpiderAuthorizationUi.cancel(latest) }
+        onDispose { SpiderAuthorizationUi.cancelDialog(current.owner, current.operation, current.dialog) }
     }
     Dialog(onDismissRequest = { SpiderAuthorizationUi.cancel(current) }, properties = DialogProperties(
         dismissOnBackPress = true, dismissOnClickOutside = false, securePolicy = SecureFlagPolicy.SecureOn)) {
