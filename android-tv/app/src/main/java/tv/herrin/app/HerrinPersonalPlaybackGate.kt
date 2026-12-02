@@ -7,11 +7,37 @@ import kotlinx.coroutines.*
 internal suspend fun verifySelectedPersonalMedia(media: PlaybackMedia): PlaybackResult = withContext(Dispatchers.IO) {
     val begin = System.nanoTime()
     try {
-        val selected = withTimeoutOrNull(8_000) {
-            val resolved = HerrinPersonalMediaProbe(strictHttpFailure=true).resolve(media)
-                ?: return@withTimeoutOrNull null
-            resolved.takeIf { HerrinRemoteMediaProbe(authorizeLocal={it==resolved.uri},strictHttpFailure=true).canRead(resolved) }
+        // Selected playback is not background discovery. Allow a cold NAS
+        // connection to establish and share the HTTP connection pool across
+        // the two existing validation stages. No second app-level attempt.
+        val client = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        var phase = "REDIRECT_AND_HEADERS"
+        val selected = withTimeoutOrNull(12_000) {
+            val headerStart = System.nanoTime()
+            val resolved = HerrinPersonalMediaProbe(client, strictHttpFailure = true).resolve(media)
+            RuntimeDiagnostics.record("PERSONAL", "MEDIA_HEADERS_RESULT",
+                "MS" to ((System.nanoTime() - headerStart) / 1_000_000L),
+                "READY" to if (resolved != null) 1L else 0L)
+            if (resolved == null) return@withTimeoutOrNull null
+            phase = "MEDIA_BYTES"
+            val bytesStart = System.nanoTime()
+            val result = HerrinRemoteMediaProbe(client, authorizeLocal = { it == resolved.uri },
+                strictHttpFailure = true,
+                evidence = { code, detail -> HerrinPlaybackDiagnosticJournal.record("PERSONAL", code, detail) })
+                .probe(resolved)
+            RuntimeDiagnostics.record("PERSONAL", "MEDIA_BYTES_RESULT",
+                "MS" to ((System.nanoTime() - bytesStart) / 1_000_000L),
+                evidence = org.json.JSONObject().put("result", result.name))
+            resolved.takeIf { result == HerrinRemoteMediaProbe.Result.MEDIA }
         }
+        if (selected == null) RuntimeDiagnostics.record("PERSONAL", "MEDIA_PREPARE_STAGE_FAILED",
+            evidence = org.json.JSONObject().put("phase", phase), level = "WARN")
         RuntimeDiagnostics.record("PERSONAL", if (selected != null) "MEDIA_PREPARED" else "MEDIA_PREPARE_REJECTED",
             "MS" to ((System.nanoTime() - begin) / 1_000_000L))
         if (selected != null) PlaybackResult.Ready(selected)
@@ -48,7 +74,12 @@ internal fun SelectedIndexedPersonalPlayback(id: String, retry: Int, streams: He
                 val source = PlaybackDiagnosticSession.stage("PERSONAL", "OPEN_INDEXED_CONNECTION") {
                     PersonalLibrary(context).play(id, streams)
                 }
-                if (source is PlaybackResult.Ready) verifySelectedPersonalMedia(source.media) else source
+                if (source is PlaybackResult.Ready) verifySelectedPersonalMedia(source.media)
+                else {
+                    RuntimeDiagnostics.record("PERSONAL", "INDEXED_CONNECTION_NOT_READY", level = "WARN",
+                        identity = id)
+                    source
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
