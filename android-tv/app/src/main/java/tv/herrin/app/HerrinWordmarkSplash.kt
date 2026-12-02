@@ -34,7 +34,9 @@ internal object WordmarkMotion {
     // Protect the most sensitive opening part of the reveal from constructing
     // the large home composition. Lightweight preference/text IO still starts
     // independently; the home remains prepared behind the startup curtain.
-    const val HOME_PREPARE_MS = 1100f
+    // Keep preparation inside the established early-reveal (850ms) contract.
+    // This is a scheduling bound, not a measured physical-TV optimum.
+    const val HOME_PREPARE_MS = 600f
     // V13 revised: the *entire* wordmark first feathers in at a comfortable
     // brightness; only after 2250ms may any letter begin to grow brighter.
     // Smoothly brighten to white, then keep the 2400ms breathing wave alive.
