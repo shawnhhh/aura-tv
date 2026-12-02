@@ -10,6 +10,21 @@ import java.io.File
 
 /** Actual original media bytes over loopback; not a third-party source claim. */
 class P0SelectedPersonalPlaybackTest {
+    @Test fun coldConnectionCanFinishWithinSelectedPlaybackBudgetWithoutReplay() = runBlocking {
+        val video = File("src/androidTest/assets/synthetic.mp4").readBytes()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Type", "video/mp4")
+                .setHeader("Content-Range", "bytes 0-0/${video.size}")
+                .setHeadersDelay(1900, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setBody(Buffer().write(video, 0, 1)))
+            server.enqueue(MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(video)))
+            val selected = verifySelectedPersonalMedia(PlaybackMedia(server.url("/cold.mp4").toString()))
+            assertTrue(selected is PlaybackResult.Ready)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
     @Test fun selectedPersonalFileMustPassHeadersAndActualMediaBytesBeforeReady()=runBlocking {
         val video=File("src/androidTest/assets/synthetic.mp4").readBytes()
         MockWebServer().use { server ->
