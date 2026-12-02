@@ -112,7 +112,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision<5 THEN 0 ELSE scrape_next END,identity_revision=5
+                    scrape_next=CASE WHEN identity_revision<6 THEN 0 ELSE scrape_next END,identity_revision=6
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -122,7 +122,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 5)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 6)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -169,13 +169,13 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         "SELECT * FROM media WHERE folder=? AND id>? AND status='available' AND manual=1 AND tmdb>0 AND scrape_code='MANUAL_MATCH' ORDER BY id LIMIT 200", arrayOf(folder, after))
     fun dueMetadata(folder: String, after: String, at: Long, manualOnly: Boolean): List<JSONObject> = rows(
         """SELECT * FROM media WHERE folder=? AND id>? AND status='available' AND scrape_next<=?
-            AND ((tmdb IS NULL AND manual=0) OR scrape_code IN ('MANUAL_MATCH','DETAILS_PENDING'))
+            AND ((tmdb IS NULL AND manual=0) OR scrape_code IN ('MANUAL_MATCH','DETAILS_PENDING','IDENTITY_RECHECK'))
             AND (CAST(? AS INTEGER)=0 OR manual=1) ORDER BY id LIMIT 32""", arrayOf(folder, after, at.toString(), if (manualOnly) "1" else "0"))
 
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<5 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<6 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -185,17 +185,29 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
                 val type = if (folder.type == "auto") if (parsed.season == null && parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 5)
+                    put("identity_revision", 6)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
                         put("season", parsed.season); put("episode", parsed.episode)
                         put("scrape_next", 0L)
-                    } else if (!row.has("episode") && parsed.episode != null) {
-                        put("season", parsed.season); put("episode", parsed.episode)
+                    } else {
+                        if (!row.has("episode") && parsed.episode != null) {
+                            put("season", parsed.season); put("episode", parsed.episode)
+                        }
+                        // An explicit on-disk identity is stronger than an old
+                        // automatic match. Keep existing metadata until a new
+                        // official detail has actually been verified.
+                        val oldType = runCatching { JSONObject(row.optString("metadata")).optString("identityType") }
+                            .getOrDefault("").ifBlank { row.optString("type") }
+                        val newType = when (type) { "anime", "tv" -> "tv"; "movie" -> "movie".takeIf { folder.type != "auto" }; else -> null }
+                        if (parsed.tmdb != null && newType != null &&
+                            (parsed.tmdb != row.optInt("tmdb") || oldType != newType)) {
+                            put("scrape_code", "IDENTITY_RECHECK"); put("scrape_next", 0L)
+                        }
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision<5", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<6", arrayOf(row.getString("id")))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -269,8 +281,13 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         val category = when (film.category) { "动漫" -> "anime"; "纪录片" -> "documentary"; else -> type }
         val values = ContentValues().apply {
             put("tmdb", tmdb); put("type", category); put("title", film.title); put("year", film.year)
+            val oldIdentityType = runCatching { JSONObject(row.optString("metadata")).optString("identityType") }
+                .getOrDefault("").ifBlank { row.optString("type") }
+            val changedIdentity = row.optInt("tmdb") > 0 &&
+                (row.optInt("tmdb") != tmdb || oldIdentityType != type)
             if (film.synopsis.isNotBlank()) put("synopsis", film.synopsis)
-            film.artworkUrl?.let { put("poster", it) }
+            else if (changedIdentity) putNull("synopsis")
+            film.artworkUrl?.let { put("poster", it) } ?: run { if (changedIdentity) putNull("poster") }
             put("metadata", PersonalMediaProjection.metadata(film, type).toString())
             put("scrape_code", if (detailsPending) "DETAILS_PENDING" else "MATCHED")
             put("scrape_next", if (detailsPending) retryAt else 0L)
