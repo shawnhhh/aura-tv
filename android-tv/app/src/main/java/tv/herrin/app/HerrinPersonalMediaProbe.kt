@@ -40,6 +40,7 @@ internal class HerrinPersonalMediaProbe(
                 header("Range", "bytes=0-0"); header("Accept-Encoding", "identity")
             }.build()
             var redirected: PlaybackMedia? = null
+            var declaredMime: String? = null
             val valid = try {
                 readSourceResponse(client, request) { response ->
                     if (response.code in setOf(301,302,303,307,308)) {
@@ -67,6 +68,7 @@ internal class HerrinPersonalMediaProbe(
                     if (response.code == 206 && !Regex("bytes 0-0/(?:[1-9][0-9]*|[*])")
                             .matches(response.header("Content-Range").orEmpty().trim())) return@readSourceResponse false
                     response.header("Content-Length")?.toLongOrNull()?.let { if (it <= 0) return@readSourceResponse false }
+                    declaredMime = PlaybackFormatRetry.declaredMime(type)
                     true
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -74,7 +76,7 @@ internal class HerrinPersonalMediaProbe(
                 if (strictHttpFailure && error is SourceHttpFailure) throw error
                 return@withContext null
             }
-            if (valid) return@withContext selected
+            if (valid) return@withContext selected.copy(declaredMime = declaredMime ?: selected.declaredMime)
             selected = redirected ?: return@withContext null
         }
         null

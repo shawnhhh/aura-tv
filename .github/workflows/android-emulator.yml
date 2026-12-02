@@ -129,6 +129,7 @@ jobs:
           path: |
             android-tv/build/emulator-evidence/player-baseline.json
             android-tv/build/emulator-evidence/test-evidence/**/p0-baseline-*.png
+            android-tv/build/emulator-evidence/test-evidence/**/herrin-diagnostic-sample.zip
             android-tv/app/build/outputs/androidTest-results/**/TEST-*.xml
           if-no-files-found: error
           retention-days: 14

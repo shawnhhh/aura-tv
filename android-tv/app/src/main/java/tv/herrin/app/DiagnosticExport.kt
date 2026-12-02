@@ -11,6 +11,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object DiagnosticExport {
     private val sections = linkedMapOf(
         "STARTUP" to "startup.jsonl", "PERFORMANCE" to "performance.jsonl", "NAVIGATION" to "navigation.jsonl",

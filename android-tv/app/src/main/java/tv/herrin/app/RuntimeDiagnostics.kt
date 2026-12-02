@@ -53,15 +53,17 @@ internal object RuntimeDiagnostics {
 
     @Volatile private var root: File? = null
     @Volatile private var lane: String = "main"
+    @Volatile private var recording = false
     private val started = System.currentTimeMillis()
     private val uuid = Regex("[a-f0-9-]{36}")
 
     @Synchronized fun start(context: Context, worker: Boolean) {
-        if (root != null) return
+        if (recording) return
         lane = if (worker) "spider" else "main"
-        root = File(context.noBackupFilesDir, "runtime-diagnostics")
+        recording = true
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            root = File(context.noBackupFilesDir, "runtime-diagnostics")
             while (!Thread.currentThread().isInterrupted) {
                 val first = try { queue.take() } catch (_: InterruptedException) { break }
                 val batch = mutableListOf(first)
@@ -75,7 +77,7 @@ internal object RuntimeDiagnostics {
                level: String = "INFO", session: String? = PlaybackDiagnosticSession.id(),
                parent: String? = null, identity: String? = null, error: Throwable? = null,
                evidence: JSONObject? = null) {
-        if (root == null || module !in modules) return
+        if (!recording || module !in modules) return
         // Reject free-form diagnostic text at the entry point. A few private
         // metadata call sites construct bounded evidence with DiagnosticPrivacy.sample.
         if (error == null && level != "ERROR" && queue.remainingCapacity() == 0) {

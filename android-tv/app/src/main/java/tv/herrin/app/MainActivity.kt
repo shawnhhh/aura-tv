@@ -4541,7 +4541,7 @@ private fun Herrin(startup: StartupPresentation) {
                         line.takeIf { it.startsWith("personal-file:") }?.removePrefix("personal-file:")
                             ?: film.id.removePrefix("personal-") else null
                 val personalPlayback = if (indexedPersonalId != null)
-                    SelectedIndexedPersonalPlayback(indexedPersonalId, playerRetryEpoch, smbSessions)
+                    SelectedIndexedPersonalPlayback(indexedPersonalId, playerRetryEpoch, smbSessions, playbackDiagnosticId)
                     else personalMedia?.let { SelectedPersonalPlayback(it,playerRetryEpoch) }
                 val personalWaiting = (personalMedia != null || indexedPersonalId != null) && personalPlayback == null
                 val licensed = if (screen != "player") null

@@ -45,27 +45,33 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         onDispose { lease?.close() }
     }
     LaunchedEffect(Unit) {
-        state.preferences = withContext(Dispatchers.IO) { coroutineScope {
-            val text = async { runCatching { prepareStartupText() } }
-            val profiles = async {
-                CatalogProfiles(context).also {
-                    state.profiles=it; state.initialProfiles=it.list(); state.initialProfileId=it.activeId()
+        val prepared = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val profiles = async {
+                    CatalogProfiles(context).let { Triple(it, it.list(), it.activeId()) }
                 }
-            }
-            val preferences = async {
-                Preferences(context).apply {
-                    tmdbReadToken
-                    // Some Android TV firmware sets the global animation scale
-                    // to zero by default, unintentionally replacing V13 with a
-                    // static wordmark. Honor the explicit Herrin preference only.
-                    state.reduced = reducedMotion
-                    state.allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
+                val preferences = async {
+                    Preferences(context).apply { tmdbReadToken }
                 }
+                val text = async { runCatching { prepareStartupText() } }
+                val prefs = preferences.await()
+                val reduced = prefs.reducedMotion
+                val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
+                text.await()
+                Triple(profiles.await(), prefs, reduced to allowSkip)
             }
-            profiles.await()
-            text.await()
-            preferences.await()
-        } }
+        }
+        val (profiles, prefs, motion) = prepared
+        // Publish once on the UI thread. Intermediate background writes used to
+        // invalidate the splash composition while its native layer was revealing.
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            state.profiles = profiles.first
+            state.initialProfiles = profiles.second
+            state.initialProfileId = profiles.third
+            state.reduced = motion.first
+            state.allowSkip = motion.second
+            state.preferences = prefs
+        }
     }
     LaunchedEffect(state.showing) {
         if (state.showing) return@LaunchedEffect

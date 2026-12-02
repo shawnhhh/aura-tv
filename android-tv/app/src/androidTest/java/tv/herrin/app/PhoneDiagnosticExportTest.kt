@@ -85,6 +85,19 @@ class PhoneDiagnosticExportTest {
             assertTrue(errors.contains("IllegalStateException") && errors.contains("frames"))
             assertFalse(files.values.any { it.decodeToString().contains(sensitive) })
             request("/diagnostics/clear", session).use { assertEquals(403, it.code) }
+            // Publish the actual HTTPS response from this controlled test session.
+            val sample = request("/diagnostics/export", session, JSONObject().put("operation", operation)).use {
+                assertEquals(200, it.code)
+                it.body!!.bytes()
+            }
+            val encoded = android.util.Base64.encodeToString(sample, android.util.Base64.NO_WRAP)
+            val inst = InstrumentationRegistry.getInstrumentation()
+            for (command in listOf("mkdir -p /data/local/tmp/herrin-test-evidence",
+                "printf %s '$encoded' | base64 -d > /data/local/tmp/herrin-test-evidence/herrin-diagnostic-sample.zip")) {
+                inst.uiAutomation.executeShellCommand(command).use { fd ->
+                    java.io.FileInputStream(fd.fileDescriptor).use { it.readBytes() }
+                }
+            }
         } finally {
             library.removeFolder(folder)
             library.close()
