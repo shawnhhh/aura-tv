@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalStoragePolicyTest {
+    @Test fun nestedEpisodeAndVersionDirectoriesKeepTheWorkAndRealCoordinate() {
+        val nested = PersonalStoragePolicy.parse("main.mkv",
+            "美剧/Family Guy/Season 10/第9集/4K")
+        val plain = PersonalStoragePolicy.parse("Family.Guy.S22E02.mkv", "美剧/Family Guy/Season 22")
+        assertEquals("Family Guy", nested.title)
+        assertEquals(10, nested.season)
+        assertEquals(9, nested.episode)
+        assertEquals(plain.workKey("tv"), nested.workKey("tv"))
+        assertNotNull(nested.workKey("tv"))
+        assertEquals("1917", PersonalStoragePolicy.parse("1917.mkv", "电影").title)
+    }
+
+    @Test fun unrelatedFolderDoesNotDonateItsReleaseYearOrOfficialIdentity() {
+        val parsed = PersonalStoragePolicy.parse("Another.Show.S01E02.mkv", "Series/Breaking Bad (2008) [tmdb-1396]/Season 01")
+        assertEquals("Another Show", parsed.title)
+        assertNull(parsed.year)
+        assertNull(parsed.tmdb)
+        assertNull(parsed.workKey("tv"))
+        val trusted = PersonalStoragePolicy.parse("02.mkv", "Series/Breaking Bad (2008) [tmdb-1396]/Season 01")
+        assertEquals(2008, trusted.seriesYear)
+        assertEquals(1396, trusted.tmdb)
+    }
+
     @Test fun seasonDirectoryYearsDoNotBecomeTheSeriesPremiereYear() {
         val season2 = PersonalStoragePolicy.parse("25 4K.mp4", "动漫/无职转生Ⅱ 到了异世界就拿出真本事 Part 2 (2024)")
         val season3 = PersonalStoragePolicy.parse("03 2Audio BiVerse HDR10P H265.mkv", "动漫/无职转生：到了异世界就拿出真本事 第三季 (2026)")
