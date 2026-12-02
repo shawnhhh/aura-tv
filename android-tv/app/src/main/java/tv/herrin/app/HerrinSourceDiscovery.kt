@@ -145,6 +145,13 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         snapshot
     }
 
+    /** A failed user preparation invalidates executable detail only. The
+     * verified media-free layout stays visible for explicit user retry. */
+    suspend fun discardLiveDetail(revision: String, key: String) = mutations.withLock {
+        if (snapshot.revision == revision) liveDetails.remove(key)
+        Unit
+    }
+
     suspend fun invalidateLayout(revision: String, key: String): Snapshot? = mutations.withLock {
         if (snapshot.revision != revision) return@withLock null
         liveDetails.remove(key)
