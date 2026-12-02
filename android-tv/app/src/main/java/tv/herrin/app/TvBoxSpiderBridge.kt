@@ -142,10 +142,11 @@ internal object SpiderVodCodec {
         // the player result supplies no explicit headers. Avoid key-by-key
         // merging: it could accidentally forward stale authentication values.
         val headers = responseHeaders.ifEmpty { siteHeaders }
-        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, hasOriginBoundHeaders(headers))
-        val uri = best.uri
-        val alternatives = candidates.map(PlayerUrl::uri).filter { it != uri }
         val originBound = hasOriginBoundHeaders(headers)
+        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, originBound)
+        val uri = best.uri
+        val alternatives = candidates.filter { it.uri != uri && (!originBound || sameMediaOrigin(uri, it.uri)) }
+            .map(PlayerUrl::uri)
         options.forEachIndexed { index, option ->
             RuntimeDiagnostics.record("PLAYBACK", "SPIDER_MEDIA_CANDIDATE", "ORDINAL" to index.toLong(),
                 "HEIGHT_CLAIM" to (option.height ?: -1).toLong(), "ELIGIBLE" to if (option in candidates) 1L else 0L,
@@ -153,7 +154,16 @@ internal object SpiderVodCodec {
                 "AUTHORIZATION_HEADER" to if (headers.keys.any { it.equals("Authorization", true) }) 1L else 0L,
                 "COOKIE_HEADER" to if (headers.keys.any { it.equals("Cookie", true) }) 1L else 0L,
                 "REFERER_HEADER" to if (headers.keys.any { it.equals("Referer", true) }) 1L else 0L,
-                "USER_AGENT_HEADER" to if (headers.keys.any { it.equals("User-Agent", true) }) 1L else 0L)
+                "USER_AGENT_HEADER" to if (headers.keys.any { it.equals("User-Agent", true) }) 1L else 0L,
+                evidence = JSONObject().put("reason", when {
+                    option !in candidates -> "UNSUPPORTED_DIRECT_FORMAT"
+                    option == best -> "SELECTED"
+                    originBound && !sameMediaOrigin(preferred.uri, option.uri) -> "ORIGIN_BOUND_CREDENTIALS"
+                    needsWebParser -> "PARSER_ORDER"
+                    option.height == null -> "NO_EXPLICIT_QUALITY"
+                    preferred.height == null && option.height < 720 -> "PREVIEW_CANNOT_REPLACE_UNKNOWN"
+                    else -> "LOWER_OR_EQUAL_QUALITY"
+                }))
         }
         SpiderPlaybackEvidence.quality(candidates.size, best.height)
         val subtitles = subtitles(data, allowHttp)
@@ -233,7 +243,11 @@ internal object SpiderVodCodec {
     private fun playerUrls(raw: Any?): List<PlayerUrl> = when (raw) {
         is String -> listOf(PlayerUrl(raw))
         is JSONArray -> (0 until minOf(raw.length(), 32)).map { index ->
-            PlayerUrl(raw.optString(index), raw.optString(index - 1).let(::quality))
+            val previous = raw.optString(index - 1)
+            // An unlabelled URL array is also valid. Never interpret a quality
+            // marker in the preceding URL's path/query as this URL's label.
+            val label = previous.takeUnless { it.contains("://") || it.startsWith("//") }
+            PlayerUrl(raw.optString(index), label?.let(::quality))
         }
         is JSONObject -> {
             val choices = raw.optJSONArray("values") ?: JSONArray()
