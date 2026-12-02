@@ -72,6 +72,12 @@ class PhoneDiagnosticExportTest {
             }
             val manifest = JSONObject(files.getValue("manifest.json").decodeToString())
             assertEquals(BuildConfig.SOURCE_COMMIT, manifest.getJSONObject("device").getString("sourceCommit"))
+            val counts = manifest.getJSONObject("moduleCounts")
+            assertTrue(counts.getInt("PLAYBACK") >= 2)
+            assertEquals(0, counts.getInt("GROUPING"))
+            val unobserved = manifest.getJSONArray("unobservedModules")
+            assertTrue((0 until unobserved.length()).any { unobserved.getString(it) == "GROUPING" })
+            assertFalse((0 until unobserved.length()).any { unobserved.getString(it) == "PLAYBACK" })
             val entries = manifest.getJSONArray("files")
             repeat(entries.length()) { i ->
                 val file = entries.getJSONObject(i)
