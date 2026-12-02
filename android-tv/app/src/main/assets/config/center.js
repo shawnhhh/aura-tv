@@ -359,8 +359,7 @@ async function pollDiagnosticExport(){
 exportLink.onclick=()=>{
  if(!exportJob||exportJob.clicked)return false;
  exportJob.clicked=true;exportStatus('正在下载…');
- // Let the user-activated native navigation consume the link first.
- setTimeout(hideExportLink,0);
+ // Leave href in place while the browser begins its native navigation.
  clearTimeout(exportTimer);exportTimer=setTimeout(pollDiagnosticExport,1800);
  return true;
 };

@@ -9,6 +9,7 @@ on:
       - '.github/workflows/android-emulator.yml'
       - '.github/workflows/p0-playback.yml'
       - '.github/workflows/android-startup.yml'
+      - '.github/workflows/herrin-diagnostic-zip.yml'
   workflow_dispatch:
 permissions:
   contents: read
