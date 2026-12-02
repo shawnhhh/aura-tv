@@ -18,7 +18,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Install Android SDK
+        run: |
+          sdk_manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)
+          test -x "$sdk_manager"
+          "$sdk_manager" 'platforms;android-35' 'build-tools;35.0.0'
       - name: JVM, lint and Debug build
         run: |
           gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests tv.herrin.app.DiagnosticExportJobTest --tests tv.herrin.app.ConfigPairingSessionTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
