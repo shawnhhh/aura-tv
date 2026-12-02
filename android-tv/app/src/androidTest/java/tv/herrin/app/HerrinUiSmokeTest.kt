@@ -822,34 +822,37 @@ ${server.url("/news.mp4")}
             }.isSuccess }
             val aReadsBeforeRetry = details.count { it == "a:local-a" }
             val bReadsBeforeFailure = details.count { it == "b:local-b" }
+            val mediaBeforeFailure = mediaCalls.get()
             failChosenB.set(true)
             list.performScrollToNode(hasTestTag("source-region"))
             compose.onNodeWithTag("source-node-menu").performClick()
             compose.onNodeWithTag("source-node-$bNode").performClick()
             playFirstEpisode()
             compose.waitUntil(10000) { details.count { it == "b:local-b" } > bReadsBeforeFailure }
+            // A failed explicit rebind retires the executable route, not the
+            // previously verified layout. H-023 forbids automatic playback or
+            // switching to another provider after that failed attempt.
             compose.waitUntil(10000) { runCatching {
-                compose.onNodeWithTag("source-node-menu").assertTextEquals("CMS A ▾")
+                list.performScrollToNode(hasTestTag("detail-play-cta"))
+                compose.onNodeWithText("暂时无法播放").assertIsDisplayed()
             }.isSuccess }
-            compose.onNodeWithText("暂无可用线路").assertDoesNotExist()
-            compose.onNodeWithText("请选择片源线路").assertDoesNotExist()
-            compose.onNodeWithTag("detail-play-cta").assertDoesNotExist()
+            compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
+            list.performScrollToNode(hasTestTag("source-region"))
+            compose.onNodeWithTag("source-node-menu").assertTextEquals("CMS B ▾")
+            compose.onNodeWithTag("source-node-menu").performClick()
+            compose.onNodeWithTag("source-node-$bNode").assertExists()
+            compose.onNodeWithTag("source-node-$aNode").assertExists()
+            assertEquals("Failure must not automatically open media", mediaBeforeFailure, mediaCalls.get())
+            assertEquals("Failure must not automatically rebind the same node",
+                bReadsBeforeFailure + 1, details.count { it == "b:local-b" })
+            assertEquals("Failure must not rebind a different node",
+                aReadsBeforeRetry, details.count { it == "a:local-a" })
             failChosenB.set(false)
             val mediaBeforeRetry = mediaCalls.get()
-            compose.onNodeWithTag("source-node-menu").performClick()
-            compose.onNodeWithTag("source-node-$bNode").assertDoesNotExist()
-            compose.onNodeWithTag("source-node-search-again").performClick()
-            compose.waitUntil(10000) { runCatching {
-                compose.onNodeWithTag("source-node-menu").assertTextEquals("CMS B ▾")
-            }.isSuccess }
-            compose.waitUntil(10000) { runCatching {
-                list.performScrollToNode(hasText("线路 1"))
-                compose.onNodeWithText("线路 1").assertIsDisplayed()
-            }.isSuccess }
+            compose.onNodeWithTag("source-node-$bNode").performClick()
             compose.onNodeWithTag("source-node-menu").assertTextEquals("CMS B ▾")
-            assertEquals("Retrying a layout must not resolve media",mediaBeforeRetry,mediaCalls.get())
+            assertEquals("Selecting the retained node must remain media-free", mediaBeforeRetry, mediaCalls.get())
             val beforeRetryFrame = frames()
-            compose.onNodeWithText("线路 1").performClick()
             playFirstEpisode()
             awaitSelectedFrame(beforeRetryFrame)
             try {
