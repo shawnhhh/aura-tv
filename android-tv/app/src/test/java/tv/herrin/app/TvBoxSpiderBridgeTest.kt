@@ -11,6 +11,23 @@ import java.lang.reflect.InvocationTargetException
 class TvBoxSpiderBridgeTest {
     private val site = TvBoxSite("测试站", true, key = "video", spiderApi = "csp_Demo")
 
+    @Test fun unlabelledUrlsNeverInheritQualityFromThePreviousUrl() {
+        val first = "https://video.example/2160p/movie.m3u8"
+        val second = "https://video.example/preview.m3u8"
+        val result = SpiderVodCodec.player("""{"url":["$first","$second"]}""", false) as PlaybackResult.Ready
+        assertEquals(first, result.media.uri)
+        assertEquals(listOf(second), result.media.alternateUris)
+    }
+
+    @Test fun originBoundCredentialsExcludeForeignAlternativeUrls() {
+        val result = SpiderVodCodec.player("""{"url":["260p","https://video.example/preview.m3u8",
+            "2160p","https://foreign.example/4k.m3u8","1080p","https://video.example/full.m3u8"],
+            "header":{"Cookie":"fixture"}}""", false) as PlaybackResult.Ready
+        assertEquals("https://video.example/full.m3u8", result.media.uri)
+        assertEquals(listOf("https://video.example/preview.m3u8"), result.media.alternateUris)
+        assertFalse(result.media.safeNotFoundFallback)
+    }
+
     @Test fun usesHighestExplicitVariantWithPortableUserAgentOnly() {
         val raw = """{"url":["260p","https://preview.example/v.mp4","4K","https://cdn.example/v.mp4"],"header":{"user-agent":"fixture"}}"""
         val ready = SpiderVodCodec.player(raw, false) as PlaybackResult.Ready
