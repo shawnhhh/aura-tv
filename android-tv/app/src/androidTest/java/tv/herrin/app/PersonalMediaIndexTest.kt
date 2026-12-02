@@ -147,4 +147,36 @@ class PersonalMediaIndexTest {
         assertNull(PersonalMediaMatching.choose(identity,listOf(film.copy(year="2023")),discovery))
         assertNull(PersonalMediaMatching.choose(identity.copy(names=listOf("進擊的巨人 III")),listOf(film),discovery))
     }
+
+    @Test fun explicitIdentityConflictQueuesOnlyAutomaticRowsAndKeepsOldDetailsUntilVerified() {
+        val index = PersonalMediaIndex(InstrumentationRegistry.getInstrumentation().targetContext)
+        val connection = UUID.randomUUID().toString()
+        val folderId = index.folder(connection, "Movies", "movie")
+        try {
+            val folder = index.folders(connection).single()
+            index.record(folder, PersonalRemoteFile("Movies/Example [tmdb-42].mkv", false, 100, "v1"), 1)
+            index.record(folder, PersonalRemoteFile("Movies/Another [tmdb-43].mkv", false, 100, "v1"), 1)
+            val rows = index.media(folderId)
+            val auto = (0 until rows.length()).map(rows::getJSONObject).first { it.getString("name").startsWith("Example") }
+            val manual = (0 until rows.length()).map(rows::getJSONObject).first { it.getString("name").startsWith("Another") }
+            val old = Film("tmdb-movie-99", "Old match", "", "电影", "2020", "Old synopsis",
+                R.drawable.photofilm_orbit, artworkUrl = "https://image.tmdb.org/t/p/w500/old.jpg")
+            index.matched(auto.getString("id"), old, 99, "movie")
+            index.correct(manual.getString("id"), 88, "movie", "Manual title")
+            index.writableDatabase.execSQL("UPDATE media SET identity_revision=5 WHERE folder=?", arrayOf(folderId))
+            assertEquals(1, index.refreshWorkLayout(folder))
+            val pending = index.find(auto.getString("id"))!!
+            assertEquals("IDENTITY_RECHECK", pending.getString("scrape_code"))
+            assertEquals(99, pending.getInt("tmdb"))
+            assertEquals("Old synopsis", pending.getString("synopsis"))
+            assertEquals(88, index.find(manual.getString("id"))!!.getInt("tmdb"))
+            val verified = old.copy(id = "tmdb-movie-42", title = "Correct match", synopsis = "", artworkUrl = null)
+            assertTrue(index.acceptMatch(pending, verified, 42, "movie", true, 1000))
+            val corrected = index.find(auto.getString("id"))!!
+            assertEquals(42, corrected.getInt("tmdb"))
+            assertFalse(corrected.has("poster"))
+            assertFalse(corrected.has("synopsis"))
+            assertEquals(0, index.refreshWorkLayout(folder))
+        } finally { index.removeFolder(folderId); index.close() }
+    }
 }
