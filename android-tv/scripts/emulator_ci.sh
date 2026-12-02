@@ -107,7 +107,8 @@ python3 - <<'PYINDEX'
 from pathlib import Path
 text=Path('build/emulator-evidence/index-recent-preflight.txt').read_text()
 # Includes the work-index upgrade and physical TV edit/Back cases.
-assert 'OK (37 tests)' in text and 'INSTRUMENTATION_CODE: -1' in text,text
+# Includes the two new automatic identity correction regression cases.
+assert 'OK (39 tests)' in text and 'INSTRUMENTATION_CODE: -1' in text,text
 assert 'FAILURES!!!' not in text and 'INSTRUMENTATION_FAILED' not in text,text
 PYINDEX
 # Explicit repair preflight: observe this real production decoder case before
