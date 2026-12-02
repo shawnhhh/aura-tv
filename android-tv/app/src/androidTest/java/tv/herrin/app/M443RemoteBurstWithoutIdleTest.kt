@@ -40,6 +40,7 @@ class M443RemoteBurstWithoutIdleTest {
         compose.waitForIdle()
         compose.onNodeWithTag("card-orbit").assertIsFocused()
 
+        val before = RemoteInteractionDiagnostics.summary().getLong("eventCount")
         val started = SystemClock.elapsedRealtimeNanos()
         repeat(60) {
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(
@@ -51,6 +52,12 @@ class M443RemoteBurstWithoutIdleTest {
         compose.waitUntil(8_000) {
             runCatching { compose.onNodeWithTag("card-orbit").assertIsFocused() }.isSuccess
         }
+        val report = RemoteInteractionDiagnostics.summary()
+        assertTrue("120 physical Down/Up pairs must reach the Activity",
+            report.getLong("eventCount") - before >= 240L)
+        assertTrue("D-pad dispatch must be measured", report.getJSONObject("dispatch").getInt("samples") >= 240)
+        assertTrue("Focus measurement must include real poster movement",
+            report.getJSONObject("focus").getInt("samples") > 0)
         val totalMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000
         val metrics = "m443_rapid_burst_events=120 last_focus_correct=1 " +
             "burst_to_final_focus_ms=$totalMs"

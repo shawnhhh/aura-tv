@@ -111,14 +111,23 @@ class Preferences(context: Context) : FavoritesStore {
     var tmdbReadToken: String
         get() {
             tokenCache?.let { return it }
-            val stored = if (prefs.getBoolean("tmdb_token_saved", false)) tokenVault.load().second else ""
+            // The vault commits independently. A process death before the
+            // old marker was persisted must not make its credentials invisible.
+            val stored = tokenVault.loadPayload()
             val legacy = prefs.getString("tmdb_read_token", "").orEmpty()
+            if (stored != null) {
+                if (legacy.isNotBlank()) prefs.edit().remove("tmdb_read_token").apply()
+                return stored.substringAfter('\u0000', "").also { tokenCache = it }
+            }
             if (legacy.isNotBlank() && tokenVault.save("", legacy)) {
                 prefs.edit().remove("tmdb_read_token").putBoolean("tmdb_token_saved", true).commit()
                 tokenCache = legacy
                 return legacy
             }
-            return stored.ifBlank { legacy }.also { tokenCache = it }
+            RuntimeDiagnostics.record("SETTINGS", "TMDB_CREDENTIAL_STATE",
+                "LEGACY_PRESENT" to if (legacy.isNotBlank()) 1L else 0L,
+                "VAULT_MARKER" to if (prefs.getBoolean("tmdb_token_saved", false)) 1L else 0L)
+            return legacy.also { tokenCache = it }
         }
         set(value) {
             check(tokenVault.save("", value.trim())) { "Credential storage unavailable" }

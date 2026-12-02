@@ -13,11 +13,19 @@ internal class UiFrameDiagnostics(private val window: Window, private val refres
     private var platformDropped = 0L
     private val revealFrames=ArrayList<Long>(300)
     private var revealReported=false
+    private var firstFrameReported = false
     private val initialGcTime = android.os.Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull()
     private val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
         val rate = refreshRate().takeIf { it.isFinite() && it > 0 } ?: 60f
+        if (!firstFrameReported) {
+            firstFrameReported = true
+            RuntimeDiagnostics.record("STARTUP", "WINDOW_FIRST_RENDERED_FRAME",
+                "DURATION_NS" to metrics.getMetric(FrameMetrics.TOTAL_DURATION),
+                "VSYNC_NS" to metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP))
+        }
         val sample = Sample(metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
             metrics.getMetric(FrameMetrics.TOTAL_DURATION), 1_000_000_000.0 / rate)
+        RemoteInteractionDiagnostics.windowFrame(sample.duration, sample.budget)
         synchronized(samples) {
             if(!StartupTiming.wordmarkIsComplete() &&revealFrames.size<600)revealFrames.add(sample.duration)
             else if(!revealReported &&revealFrames.isNotEmpty()){
@@ -27,7 +35,7 @@ internal class UiFrameDiagnostics(private val window: Window, private val refres
                 RuntimeDiagnostics.record("PERFORMANCE", "STARTUP_FRAME_DISTRIBUTION",
                     "COUNT" to values.size.toLong(), "P50_US" to (p(50) * 1000).toLong(),
                     "P95_US" to (p(95) * 1000).toLong(), "P99_US" to (p(99) * 1000).toLong(),
-                    "OVER_BUDGET" to values.count { it > sample.budget }.toLong(),
+                    "MAX_US" to (values.last() / 1000), "OVER_BUDGET" to values.count { it > sample.budget }.toLong(),
                     "CALLBACK_DROPS" to platformDropped)
                 android.util.Log.i("HerrinStartupFrames","count=${values.size} p50_ms=${p(50)} p95_ms=${p(95)} p99_ms=${p(99)} over_budget=${values.count{it>sample.budget}}")
             }

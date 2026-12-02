@@ -20,6 +20,17 @@ jobs:
   diagnostic-zip:
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[diagnostic-zip]')
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
+  diagnostic-api28:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
+    with:
+      api_level: 28
+  diagnostic-api34:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
+    with:
+      api_level: 34
+      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest
   verification-scope:
     if: github.ref != 'refs/heads/codex/herrin-p0-live-playback-20261110' || !contains(github.event.head_commit.message, '[diagnostic-zip]')
     runs-on: ubuntu-latest

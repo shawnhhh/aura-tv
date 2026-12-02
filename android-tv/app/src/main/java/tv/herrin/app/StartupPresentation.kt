@@ -16,6 +16,7 @@ internal class StartupPresentation {
     var diagnostics = false
     var nativeElapsedMs = 0f
     var nativeAnimationTime: (() -> Float)? = null
+    var releaseLowPriorityWork: (() -> Unit)? = null
     var onComposeWordmarkDrawn: (() -> Unit)? = null
     // Activity owns this transient callback; no cache/network work on window focus.
     var restoreBrowseFocus:(()->Boolean)?=null
@@ -41,19 +42,25 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
     val state = remember { initial ?: StartupPresentation() }
     val context = LocalContext.current
     DisposableEffect(state, state.showing) {
-        val lease = if (state.showing) StartupBackgroundWork.hold() else null
+        val lease = if (state.showing && initial == null) StartupBackgroundWork.hold() else null
         onDispose { lease?.close() }
     }
     LaunchedEffect(Unit) {
         val prepared = withContext(Dispatchers.IO) {
             coroutineScope {
-                val profiles = async {
+                fun <T> stage(name: String, work: () -> T): T {
+                    val started = System.nanoTime()
+                    return try { work() } finally {
+                        RuntimeDiagnostics.record("STARTUP", name, "MS" to (System.nanoTime() - started) / 1_000_000)
+                    }
+                }
+                val profiles = async { stage("CATALOG_PROFILES_PREPARED") {
                     CatalogProfiles(context).let { Triple(it, it.list(), it.activeId()) }
-                }
-                val preferences = async {
+                } }
+                val preferences = async { stage("PREFERENCES_PREPARED") {
                     Preferences(context).apply { tmdbReadToken }
-                }
-                val text = async { runCatching { prepareStartupText() } }
+                } }
+                val text = async { stage("TEXT_PREPARED") { runCatching { prepareStartupText() } } }
                 val prefs = preferences.await()
                 val reduced = prefs.reducedMotion
                 val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
@@ -111,6 +118,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             onReady = { state.exiting = true },
             onFinished = {
                 state.showing = false
+                state.releaseLowPriorityWork?.invoke()
                 context.getSharedPreferences("herrin", 0).edit().putBoolean("startup_v13_completed", true).apply()
             }, homeReady = state.homeReady,
             onVisible = { state.prepareHome = true },wordmarkWidthDp=state.wordmarkWidthDp,

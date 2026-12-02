@@ -62,7 +62,7 @@ internal object PersonalMediaProjection {
         val matchedCategory = meta.optString("displayCategory").takeIf {
             row.optInt("tmdb") > 0 && it in setOf("电影", "剧集", "动漫", "综艺", "纪录片")
         }
-        return Film("personal-index:" + versions.first().getString("id"), row.optString("title").ifBlank { row.getString("name") },
+        return Film("personal-index:" + versions.first().getString("id"), row.optString("title").ifBlank { "未识别影片" },
             row.optString("name"), matchedCategory ?: when {
                 type == "anime" || genres.any { it.equals("Animation", true) || it == "动画" } -> "动漫"
                 type == "documentary" || genres.any { it.equals("Documentary", true) || it == "纪录片" } -> "纪录片"
@@ -157,13 +157,12 @@ internal object PersonalMediaProjection {
                         "personal-index:" + SourceHealthIndex.digest(best.work)
                     else -> best.base.id
                 }
-                RuntimeDiagnostics.record("GROUPING", "PERSONAL_WORK_PROJECTED",
-                    "PARTS" to parts.size.toLong(), "EPISODES" to episodes.size.toLong(),
-                    "VERSIONS" to episodes.sumOf { it.lines.size }.toLong(),
-                    "SEASONS" to parts.mapNotNull { it.season }.distinct().size.toLong(),
-                    identity = identity, evidence = JSONObject().put("matched", identity.startsWith("tmdb-"))
-                        .put("category", DiagnosticPrivacy.sample(best.base.category))
-                        .put("conflictingLocalIdentities", identifications[best.work].orEmpty().size > 1))
+                val versions = episodes.sumOf { it.lines.size }
+                val signature = episodes.fold(best.base.category.hashCode()) { hash, episode ->
+                    episode.lines.fold(31 * hash + episode.number) { next, line -> 31 * next + line.id.hashCode() }
+                }
+                RuntimeDiagnostics.workProjected(identity, signature, parts.size, episodes.size, versions,
+                    best.base.category, identifications[best.work].orEmpty().size > 1)
                 best.base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes,
                     indexedAliases = legacyIds + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
             }

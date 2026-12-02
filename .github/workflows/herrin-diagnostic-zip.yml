@@ -1,5 +1,13 @@
 name: HERRIN Diagnostic ZIP
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      api_level:
+        type: number
+        default: 30
+      test_classes:
+        type: string
+        default: tv.herrin.app.PhoneDiagnosticExportTest
 permissions:
   contents: read
 jobs:
@@ -31,18 +39,18 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: HTTPS and real ZIP regression on TV API30
+      - name: HTTPS diagnostics on Android API ${{ inputs.api_level }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           working-directory: android-tv
-          api-level: 30
-          target: android-tv
-          arch: x86
-          profile: tv_1080p
+          api-level: ${{ inputs.api_level }}
+          target: ${{ inputs.api_level == 30 && 'android-tv' || 'default' }}
+          arch: ${{ inputs.api_level == 34 && 'x86_64' || 'x86' }}
+          profile: ${{ inputs.api_level == 30 && 'tv_1080p' || 'pixel_2' }}
           ram-size: 3072M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: |
-            gradle --max-workers=2 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=tv.herrin.app.PhoneDiagnosticExportTest
+            gradle --max-workers=2 :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=${{ inputs.test_classes }}"
             mkdir -p build
             adb logcat -d -v raw -s HerrinZipFixture:I '*:S' > build/herrin-zip-sample.log
       - name: Recover and validate the controlled ZIP sample
@@ -69,13 +77,13 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app-debug.apk > APK_SIGNER.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: HERRIN-diagnostic-zip-debug-apk
+          name: HERRIN-diagnostic-zip-debug-apk-api${{ inputs.api_level }}
           path: android-tv/app/build/outputs/apk/debug/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: HERRIN-diagnostic-zip-verification
+          name: HERRIN-diagnostic-zip-verification-api${{ inputs.api_level }}
           path: |
             android-tv/app/build/reports/
             android-tv/app/build/test-results/

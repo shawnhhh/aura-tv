@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalStoragePolicyTest {
+    @Test fun subtitleResolutionOnlyNamesUseTheirDirectoryRatherThanBecomeTitles() {
+        val movie = PersonalStoragePolicy.parse("1080p 字幕.mkv", "电影/The Odyssey (2026)")
+        assertEquals("The Odyssey", movie.title)
+        assertEquals(2026, movie.year)
+        assertTrue(PersonalStoragePolicy.parse("1080p 字幕.mkv", "电影").title.isBlank())
+        val episode = PersonalStoragePolicy.parse("内嵌双语字幕.mkv", "剧集/Family Guy/Season 22/第14集")
+        assertEquals("Family Guy", episode.title)
+        assertEquals(22, episode.season)
+        assertEquals(14, episode.episode)
+        assertEquals("Blade Runner 2049", PersonalStoragePolicy.parse("Blade.Runner.2049.mkv").title)
+    }
+
     @Test fun nestedEpisodeAndVersionDirectoriesKeepTheWorkAndRealCoordinate() {
         val nested = PersonalStoragePolicy.parse("main.mkv",
             "美剧/Family Guy/Season 10/第9集/4K")

@@ -43,11 +43,21 @@ internal fun configurationQr(value: String, pixels: Int = 480): Bitmap {
     return Bitmap.createBitmap(colors, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
 }
 
+/** A confirmed phone belongs to the TV Activity, independently of the QR dialog. */
+internal class LanConfigLifetime {
+    var retained: LanConfigServer? = null
+    fun close(reason: String) {
+        retained?.end(reason)
+        retained = null
+    }
+}
+
 /** Separate modal window: QR and controls never live inside the settings LazyColumn. */
 @Composable
 internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     serverFactory: (Context, (String) -> Unit) -> LanConfigServer = ::openLanConfigServer,
-    qrFactory: ((String) -> Bitmap)? = null) {
+    qrFactory: ((String) -> Bitmap)? = null,
+    lifetime: LanConfigLifetime? = null) {
     val context = LocalContext.current
     val qrSize = 232.dp
     val qrPixels = with(LocalDensity.current) { qrSize.roundToPx() }
@@ -55,6 +65,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     var server by remember { mutableStateOf<LanConfigServer?>(null) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pending by remember { mutableStateOf(false) }
+    var connected by remember { mutableStateOf(false) }
     var epoch by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("正在开启临时 HTTPS 服务…") }
@@ -62,14 +73,15 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(epoch) {
         var created: LanConfigServer? = null
-        bitmap = null; failed = false; pending = false
+        bitmap = null; failed = false; pending = false; connected = false
         message = "正在开启临时 HTTPS 服务…"
         // Publish the modal's skeleton before certificate/KeyStore or interface work starts.
         withFrameNanos { }
         val diagnosticStart = android.os.SystemClock.elapsedRealtime()
         HerrinPlaybackDiagnosticJournal.record("CONFIG", "DIALOG_VISIBLE")
         try {
-            val started = withContext(Dispatchers.IO) {
+            val existing = lifetime?.retained?.takeIf { it.hasPairedPhone() }
+            val started = existing ?: withContext(Dispatchers.IO) {
                 serverFactory(context) { module -> main.post { callback(module) } }
                     .also { created = it }.apply { start(5000, true) }
             }
@@ -77,14 +89,22 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
             HerrinPlaybackDiagnosticJournal.record("CONFIG", "HTTPS_LISTENING",
                 "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
             server = started
-            bitmap = withContext(Dispatchers.Default) {
-                qrFactory?.invoke(started.qr) ?: configurationQr(started.qr, qrPixels)
+            if (existing == null) {
+                bitmap = withContext(Dispatchers.Default) {
+                    qrFactory?.invoke(started.qr) ?: configurationQr(started.qr, qrPixels)
+                }
+                RuntimeDiagnostics.record("SETTINGS", "PHONE_QR_VISIBLE",
+                    "MS" to (android.os.SystemClock.elapsedRealtime() - diagnosticStart))
             }
-            HerrinPlaybackDiagnosticJournal.record("CONFIG", "QR_VISIBLE",
-                "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
             message = "请用手机扫码，再在电视上确认配对。"
             while (!started.expired()) {
                 pending = started.pairing.pending()
+                connected = started.hasPairedPhone()
+                if (connected) {
+                    lifetime?.retained = started
+                    bitmap = null
+                    message = "手机已连接"
+                }
                 delay(350)
             }
             message = "会话已结束，请重新开启"
@@ -95,7 +115,9 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
         } catch (_: Exception) {
             failed = true; message = "服务启动或二维码生成失败。请重试，或使用遥控器手动配置。"
         } finally {
-            created?.end()
+            val opened = created
+            if (opened != null && lifetime != null && opened.keepsApprovedPhone()) lifetime.retained = opened
+            else opened?.end()
             // A cancelled attempt must not clear the next attempt's UI.
             if (server === created) {
                 server = null; bitmap = null; pending = false
@@ -104,12 +126,11 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     }
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) server?.end()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) server?.end("PHONE_ACTIVITY_STOPPED")
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            server?.end()
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -122,7 +143,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                         val qr = bitmap
                         if (qr != null) Image(qr.asImageBitmap(), "手机扫码配置二维码",
                             Modifier.fillMaxSize().testTag("phone-config-qr"), filterQuality = FilterQuality.None)
-                        else Text(if (failed) "二维码不可用" else "正在准备二维码…", color = Color.Black)
+                        else Text(if (connected) "手机已连接" else if (failed) "二维码不可用" else "正在准备二维码…", color = Color.Black)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("共用配对会话：TMDB、影视源、直播、NAS / 云盘。", fontSize = 16.sp, color = Color.White)
@@ -135,9 +156,13 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (pending) TvButton("确认此手机配对", Modifier.testTag("phone-config-approve")) { server?.pairing?.confirm() }
+                    if (pending) TvButton("确认此手机配对", Modifier.testTag("phone-config-approve")) { server?.confirmPairing() }
                     if (failed) TvButton("重试", Modifier.testTag("phone-config-retry")) { epoch++ }
-                    TvButton("结束配置", Modifier.testTag("phone-config-close"), onClick = onDismiss)
+                    TvButton("结束配置", Modifier.testTag("phone-config-close"), ) {
+                        server?.end("PHONE_EXPLICITLY_ENDED")
+                        lifetime?.close("PHONE_EXPLICITLY_ENDED")
+                        onDismiss()
+                    }
                 }
             }
         }

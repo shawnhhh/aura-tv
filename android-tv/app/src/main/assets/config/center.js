@@ -3,6 +3,18 @@ let pairing=location.hash.slice(1),session='',tab='sources',protocol='WebDAV',di
 history.replaceState(null,'',location.pathname);
 const $=s=>document.querySelector(s);
 const status=$('#status');
+const managementStorage='herrin-management-session';
+function savedManagement(){try{return sessionStorage.getItem(managementStorage)||''}catch(_){return ''}}
+function rememberManagement(value){try{if(value)sessionStorage.setItem(managementStorage,value);else sessionStorage.removeItem(managementStorage)}catch(_){}}
+let lastActivityPing=-Infinity;
+function phoneActivity(event){
+ if(!event.isTrusted||!session||document.hidden||performance.now()-lastActivityPing<15000)return;
+ lastActivityPing=performance.now();
+ call('/session/activity').catch(()=>{lastActivityPing=-Infinity});
+}
+for(const event of ['pointerdown','touchstart','input','keydown','scroll'])
+ document.addEventListener(event,phoneActivity,{capture:true,passive:true});
+
 const busyOwners=new Map(),inFlightRequests=new Set();
 function notice(message,owner){
  // A background request must never display a result in a different module or ended session.
@@ -58,6 +70,27 @@ function switchTab(target){
  if(target==='diagnostics'){refreshDiagnostics();pollDiagnosticExport()}
 }
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
+async function openManagement(){
+  pairing='';status.textContent='';
+  const config=await call('/status');
+  $('#sources [name=url]').value=config.tvbox||'';
+  $('#live [name=m3u]').value=config.m3u||'';
+  $('#live [name=epg]').value=config.epg||'';
+  $('#trust').hidden=true;$('#manager').hidden=false;
+  switchTab('sources');
+}
+async function resumeManagement(){
+ const saved=savedManagement();
+ if(!saved||pairing||session)return;
+ session=saved;
+ try{await call('/session/resume');await openManagement()}
+ catch(error){
+  if(error.message==='SESSION_EXPIRED'||error.message==='HTTP_403'){
+   rememberManagement('');status.textContent='管理会话已结束，请在电视重新配对';
+  }else status.textContent='暂时无法连接电视，可刷新重连';
+  session='';
+ }
+}
 $('#pair').onclick=async()=>{
  if(!$('#verified').checked){status.textContent='请核对电视证书指纹';return}
  if($('#pair').disabled)return;
@@ -67,13 +100,8 @@ $('#pair').onclick=async()=>{
    const p=await call('/pair',{pairing});session=p.session||'';
    if(!session){status.textContent='请在电视确认配对';await new Promise(r=>setTimeout(r,1500))}
   }
-  pairing='';status.textContent='';
-  const config=await call('/status');
-  $('#sources [name=url]').value=config.tvbox||'';
-  $('#live [name=m3u]').value=config.m3u||'';
-  $('#live [name=epg]').value=config.epg||'';
-  $('#trust').hidden=true;$('#manager').hidden=false;
-  switchTab('sources');
+  rememberManagement(session);
+  await openManagement();
  }catch(error){if(!error.stale)status.textContent=session?'连接失败，请重试':'配对失败，请在电视重新扫码'}finally{busy(b,false)}
 };
 async function watchSource(id,ownerModule,ownerForm){
@@ -222,12 +250,12 @@ $('#personal-directory-previous').onclick=()=>{directoryPage=Math.max(0,director
 $('#personal-directory-next').onclick=()=>{directoryPage++;showPersonalDirectory()};
 $('#end').onclick=async()=>{
  directoryBrowseToken++;personalRefreshToken++;
- const ending=call('/end');session='';resetDiagnosticExport();advanceModuleScope(true);
+ const ending=call('/end');session='';rememberManagement('');resetDiagnosticExport();advanceModuleScope(true);
  clearTimeout(toastTimer);$('#module-toast').hidden=true;$('#manager').hidden=true;status.textContent='会话已结束';
  // The old logout response has no authority to close a subsequently paired session.
  try{await ending}catch(_){/* The local session is closed even if the TV is unreachable. */}
 };
-setInterval(()=>{if(session)call('/status').catch(()=>{})},45000);
+window.addEventListener('pageshow',resumeManagement);
 switchProtocol('WebDAV');
 
 
@@ -267,6 +295,19 @@ async function refreshDiagnostics(){
 ${result.version} · ${result.sha}
 ${device.player} · ${(result.retainedBytes/1048576).toFixed(1)} MB · 待写入 ${result.queueDepth} · 待记录丢弃 ${result.queueDropsPending}`;
   visibleDiagnostics=result.events||[];
+  const stats=result.remotePerformance;
+  const startup=visibleDiagnostics.find(event=>event.event==='HOME_INTERACTIVE')?.fields;
+  const metrics=$('#diagnostic-performance');
+  const show=part=>part?.samples?`P50 ${(part.p50/1000).toFixed(1)} / P95 ${(part.p95/1000).toFixed(1)} ms`:'暂无样本';
+  metrics.hidden=!stats&&!startup;
+  metrics.textContent=[
+   stats&&`遥控器 ${stats.eventCount} 个事件 · ${stats.displayMode}
+系统分发 ${show(stats.delivery)} · 应用处理 ${show(stats.dispatch)}
+焦点更新 ${show(stats.focus)} · 焦点 CPU 绘制 ${show(stats.focusCpuDraw)}
+超预算窗口帧 ${stats.longWindowFrames} · 面板呈现时间未观测`,
+   startup&&`冷启动 · 首次 CPU 绘制 ${startup.FIRST_DRAW_MS} ms · 首页可操作 ${startup.MS} ms`
+  ].filter(Boolean).join('\n');
+
   const list=$('#diagnostic-events');
   const open=new Set([...list.querySelectorAll('details[open]')].map(el=>el.dataset.event));
   const fragment=document.createDocumentFragment();
@@ -309,7 +350,7 @@ function resetDiagnosticExport(){
  clearTimeout(exportTimer);exportJob=null;hideExportLink();exportButtons(false);
 }
 function exportError(error){
- if(error.message==='HTTP_403')return '会话已失效，请重新配对';
+ if(['HTTP_403','SESSION_EXPIRED'].includes(error.message))return '会话已失效，请重新配对';
  if(error.message==='EXPORT_EXPIRED')return '报告已失效，请重新导出';
  if(error.message==='EXPORT_BUSY')return '电视已有导出任务，请稍后再试';
  return '无法联系电视，正在重新查询导出状态';
@@ -348,7 +389,7 @@ async function pollDiagnosticExport(){
   }
  }catch(error){
   if(exportJob===job&&!error.stale&&error.message!=='EXPORT_NOT_READY'){
-   if(error.message==='HTTP_403'||error.message==='EXPORT_EXPIRED')resetDiagnosticExport();
+   if(['HTTP_403','SESSION_EXPIRED','EXPORT_EXPIRED'].includes(error.message))resetDiagnosticExport();
    exportStatus(exportError(error));
   }
  }finally{
@@ -376,7 +417,7 @@ async function prepareDiagnosticExport(scoped){
   pollDiagnosticExport();
  }catch(error){
   exportButtons(false);
-  if(!error.stale)exportStatus(error.message==='HTTP_403'||error.message==='EXPORT_BUSY'?exportError(error):'无法开始导出，请重试');
+  if(!error.stale)exportStatus(['HTTP_403','SESSION_EXPIRED','EXPORT_BUSY'].includes(error.message)?exportError(error):'无法开始导出，请重试');
  }finally{exportStarting=false}
 }
 $('#diagnostic-export').onclick=()=>prepareDiagnosticExport(false);

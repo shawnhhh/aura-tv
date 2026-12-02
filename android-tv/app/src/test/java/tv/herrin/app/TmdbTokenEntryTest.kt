@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TmdbTokenEntryTest {
+    @Test fun distinguishesV3KeysFromBearerCopyAndUsesTheCorrectTransport() {
+        val key = "deadbeef".repeat(4)
+        val bearer = "AAA.AAA.".repeat(10)
+        val route = "https://api.tmdb.org/3/search/multi?query=fixture"
+        assertEquals(key, TmdbTokenEntry.assemble(key, emptyList(), false))
+        assertEquals(bearer, TmdbTokenEntry.assemble(" Bearer $bearer ", emptyList(), false))
+        assertTrue(TmdbTokenEntry.isApiKey(key))
+        assertFalse(TmdbTokenEntry.isApiKey(bearer))
+        assertEquals("$route&api_key=$key", TmdbTokenEntry.requestUrl(route, key))
+        assertEquals(route, TmdbTokenEntry.requestUrl(route, bearer))
+    }
+
     @Test fun splitPartsNeedNotBeFull200Characters() {
         val token = "A".repeat(137) + "B".repeat(69) + "C".repeat(63)
         assertEquals(token, TmdbTokenEntry.assemble("",

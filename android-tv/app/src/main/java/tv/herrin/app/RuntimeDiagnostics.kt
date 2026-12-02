@@ -109,6 +109,40 @@ internal object RuntimeDiagnostics {
         }
     }
 
+    private val groupingLock = Any()
+    private val projectedWorks = object : LinkedHashMap<String, Int>(128, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 4096
+    }
+    private var groupingWindowStart = 0L
+    private var groupingUnchanged = 0L
+
+    fun workProjected(identity: String, signature: Int, parts: Int, episodes: Int, versions: Int,
+                      category: String, conflicting: Boolean) {
+        if (!recording) return
+        val now = SystemClock.elapsedRealtime()
+        var first = 0L
+        var count = 0L
+        val changed = synchronized(groupingLock) {
+            if (groupingWindowStart == 0L) groupingWindowStart = now
+            val state = 31 * (31 * signature + parts) + conflicting.hashCode()
+            val emit = projectedWorks.put(identity, state) != state
+            if (!emit) groupingUnchanged++
+            if (groupingUnchanged > 0 && now - groupingWindowStart >= 60_000L) {
+                first = groupingWindowStart
+                count = groupingUnchanged
+                groupingUnchanged = 0L
+                groupingWindowStart = now
+            }
+            emit
+        }
+        if (count > 0) record("GROUPING", "UNCHANGED_PROJECTIONS", "COUNT" to count,
+            "FIRST_UPTIME_MS" to first, "LAST_UPTIME_MS" to now)
+        if (changed) record("GROUPING", "PERSONAL_WORK_PROJECTED",
+            "PARTS" to parts.toLong(), "EPISODES" to episodes.toLong(), "VERSIONS" to versions.toLong(),
+            identity = identity, evidence = JSONObject().put("matched", identity.startsWith("tmdb-"))
+                .put("category", DiagnosticPrivacy.sample(category)).put("conflictingLocalIdentities", conflicting))
+    }
+
     private inline fun <T> locked(block: (File) -> T): T = mutex.withLock {
         val dir = checkNotNull(root)
         dir.mkdirs()
@@ -146,6 +180,11 @@ internal object RuntimeDiagnostics {
     }
 
     fun clear() = locked { dir ->
+        synchronized(groupingLock) {
+            projectedWorks.clear()
+            groupingWindowStart = 0L
+            groupingUnchanged = 0L
+        }
         File(dir, "cleared").writeText("")
         check(File(dir, "cleared").setLastModified(System.currentTimeMillis()))
         dir.listFiles().orEmpty().filter { it.extension == "jsonl" }.forEach { check(it.delete()) }

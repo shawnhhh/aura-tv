@@ -12,7 +12,7 @@ internal class LanConfigServer(
     private val context: Context, val host: String,
     private val applied: (String) -> Unit
 ) : NanoHTTPD(host, 0) {
-    val pairing = ConfigPairingSession(maxLifetimeMs = 30 * 60_000L)
+    val pairing = ConfigPairingSession()
     private val exports = DiagnosticExportJob(
         generate = { id, operation, includeMedia, compressing ->
             DiagnosticExport.write(context, operation, includeMedia, id, compressing)
@@ -23,6 +23,13 @@ internal class LanConfigServer(
         }
     )
     private var clearConfirmation: Pair<String, Long>? = null
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal fun hasPairedPhone(): Boolean = !closed.get() && pairing.paired()
+    internal fun keepsApprovedPhone(): Boolean = !closed.get() && pairing.wasApproved() && !expired()
+    internal fun confirmPairing() {
+        pairing.confirm()
+        RuntimeDiagnostics.record("SETTINGS", "PHONE_PAIR_CONFIRMED")
+    }
     private val endingResponse = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reaper by lazy { java.util.Timer("lan-config-expiry", true) }
     internal val certificate = LanTlsIdentity(context).load(host)
@@ -35,7 +42,7 @@ internal class LanConfigServer(
         makeSecure(tls.sslContext().serverSocketFactory, null)
         reaper.scheduleAtFixedRate(object : java.util.TimerTask() {
             override fun run() { val activeExport = exports.keepsSession()
-                if (pairing.expired() && !activeExport && !endingResponse.get()) end() }
+                if (pairing.expired() && !activeExport && !endingResponse.get()) end("PHONE_SESSION_EXPIRED") }
         }, 250L, 250L)
     }
     private fun Response.secureHeaders() = apply {
@@ -118,7 +125,7 @@ internal class LanConfigServer(
             } else newFixedLengthResponse(code, type, body)
             return result.secureHeaders()
         }
-        if (session.headers["host"] != "$host:$listeningPort")
+        if (closed.get() || session.headers["host"] != "$host:$listeningPort")
             return response(Response.Status.FORBIDDEN, "{}")
         val route = session.uri
         if (session.method == Method.GET && route == "/diagnostics/download") {
@@ -149,15 +156,23 @@ internal class LanConfigServer(
             val input = JSONObject(LanJsonBody.read(session.inputStream, length.toInt()))
             if (session.uri == "/pair") {
                 val key = input.optString("pairing")
-                if (!pairing.request(key)) return response(Response.Status.FORBIDDEN, "{}")
+                if (!pairing.request(key)) return response(Response.Status.FORBIDDEN, """{"code":"PAIRING_EXPIRED"}""")
                 val grant = pairing.claim(key)
+                if (grant != null) RuntimeDiagnostics.record("SETTINGS", "PHONE_SESSION_ESTABLISHED")
                 return response(Response.Status.OK, JSONObject().put("pending", grant == null)
                     .put("session", grant ?: "").toString())
             }
-            if (!pairing.authorized(sessionKey) && !exportOwner) {
+            val background = route in setOf("/status", "/sources/status", "/diagnostics/view",
+                "/diagnostics/export/status", "/diagnostics/export/ticket", "/session/resume")
+            if (!pairing.authorized(sessionKey, interactive = !background) && !exportOwner) {
                 if (route.startsWith("/diagnostics/export"))
                     RuntimeDiagnostics.record("SETTINGS", "ZIP_AUTH_DENIED", "STATUS" to 403L)
-                return response(Response.Status.FORBIDDEN, "{}")
+                RuntimeDiagnostics.record("SETTINGS", "PHONE_SESSION_AUTH_DENIED", identity = route)
+                return response(Response.Status.FORBIDDEN, """{"code":"SESSION_EXPIRED"}""")
+            }
+            if (route == "/session/activity" || route == "/session/resume") {
+                RuntimeDiagnostics.record("SETTINGS", if (route == "/session/activity") "PHONE_ACTIVITY" else "PHONE_SESSION_RESUMED")
+                return response(Response.Status.OK, """{"ok":true}""")
             }
             if (session.uri.startsWith("/diagnostics/")) {
                 return when (session.uri) {
@@ -167,6 +182,7 @@ internal class LanConfigServer(
                         input.optString("operation").take(36), input.optLong("afterMs").coerceAtLeast(0),
                         input.optString("query").take(100)).also {
                         it.put("device", DiagnosticExport.device(context))
+                        it.put("remotePerformance", RemoteInteractionDiagnostics.summary())
                     }.toString())
                     "/diagnostics/export" -> {
                         val operation = input.optString("operation")
@@ -275,8 +291,8 @@ internal class LanConfigServer(
                     .put("smb",HerrinSmbConfigStore(context).publicConfig()).put("nasProtocol", "WebDAV")
                 "/tmdb/test" -> JSONObject().put("result", TmdbConnectivityProbe.checkDetailed(prefs.tmdbReadToken).text)
                 "/tmdb" -> {
-                    val token = input.getString("token").trim()
-                    require(token.isEmpty() || TmdbTokenEntry.assemble(token, emptyList(), false) != null)
+                    val raw = input.getString("token").trim()
+                    val token = if (raw.isEmpty()) "" else requireNotNull(TmdbTokenEntry.assemble(raw, emptyList(), false))
                     if (token.isNotBlank()) prefs.tmdbReadToken = token
                     require(prefs.tmdbReadToken.isNotBlank())
                     applied("tmdb"); JSONObject().put("ok", true)
@@ -335,5 +351,12 @@ internal class LanConfigServer(
     private fun exportState(state: DiagnosticExportJob.State) = JSONObject().put("job", state.id)
         .put("phase", state.phase.name).put("failure", state.failure).put("bytes", state.bytes).toString()
 
-    fun end() { pairing.close(); exports.close(); reaper.cancel(); stop() }
+    fun end(reason: String = "PHONE_SESSION_ENDED") {
+        if (!closed.compareAndSet(false, true)) return
+        pairing.close()
+        exports.close()
+        reaper.cancel()
+        stop()
+        RuntimeDiagnostics.record("SETTINGS", reason)
+    }
 }

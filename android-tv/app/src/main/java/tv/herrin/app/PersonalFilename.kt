@@ -30,7 +30,7 @@ internal object PersonalFilename {
     private val bracketNoise = Regex("""(?i)\[[^]]*(?:字幕|sub|rip|web|x26|hevc|4k|1080|2160|[a-f0-9]{8})[^]]*]""")
     private val numeric = Regex("""(?i)(\d{1,3})(?:v\d)?""")
     private val idTag = Regex("""(?i)[\[{](tmdb|imdb)(?:id)?[=:-]((?:tt)?\d{1,10})[\]}]""")
-    private val releaseOnly = Regex("""(?i)(?:[ ._\[\]-]*(?:\d{3,4}p|4k|uhd|hdr10(?:p|\+)?|hdr|dv|remux|blu[ ._-]?ray|web[ ._-]?(?:dl|rip)|[2-9]audio|biverse|[hx][ ._-]?26[45]|hevc|av1|10bit|aac|truehd|flac))+[ ._\[\]-]*""")
+    private val releaseOnly = Regex("""(?i)(?:[ ._\[\]-]*(?:\d{3,4}p|4k|uhd|hdr10(?:p|\+)?|hdr|dv|remux|blu[ ._-]?ray|web[ ._-]?(?:dl|rip)|[2-9]audio|biverse|[hx][ ._-]?26[45]|hevc|av1|10bit|aac|truehd|flac|(?:内嵌|內嵌)(?:中文字幕|双语字幕|雙語字幕|字幕|中字)?|(?:中英|双语|雙語|中文|硬|软|軟)?字幕|中字|[1-9][ ._-][0-9]))+[ ._\[\]-]*""")
 
     fun parse(name: String, parentPath: String): PersonalStoragePolicy.Name {
         val raw = normalized(name.substringBeforeLast('.'))
@@ -71,7 +71,8 @@ internal object PersonalFilename {
         if (marker != null) stripped = stripped.replace(Regex("""^\[[^]]{1,80}]\s*"""), "")
         val numberedRelease = Regex("""^\[[^]]{1,80}]\s+(.+)$""").matchEntire(stripped)
             ?.groupValues?.get(1)?.let(::clean)?.takeIf(numeric::matches)
-        val cleaned = numberedRelease ?: clean(stripped)
+        val technicalOnly = releaseOnly.matches(stripped) || qualityFolder.matches(stripped)
+        val cleaned = if (technicalOnly) "" else numberedRelease ?: clean(stripped)
         val numberedFile = numeric.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()
         val episode = when (marker) {
             paired -> paired?.groupValues?.get(2)?.toIntOrNull()
@@ -111,7 +112,8 @@ internal object PersonalFilename {
         val suffix = segment ?: confirmedPart
         val seasonTitle = if (season != null) clean(fileTitle.replace(romanSeason, "")
             .replace(Regex("""(?i)\s+part\s+\d{1,2}$"""), "")) else fileTitle
-        val title = (suffix?.let { fileTitle.take(it.range.first).trim() } ?: seasonTitle).ifBlank { raw }
+        val title = (suffix?.let { fileTitle.take(it.range.first).trim() } ?: seasonTitle)
+            .ifBlank { raw.takeUnless { technicalOnly || episodeOnly }.orEmpty() }
         val variants = (title.split(Regex("""\s*[|／/]\s*|\s+[-–—]\s+""")) +
             listOfNotNull(cleaned.takeIf { seasonWork && numberedFile == null },
                 parentTitle.takeIf { parentTitle != title && parentTitle.any(Char::isLetter) &&
@@ -194,7 +196,10 @@ internal object PersonalFilename {
         val plain = value.replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(audioLayout, " ").replace(releaseNoise, " ")
             .replace(embeddedSubs, " ")
             .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
-        val release = year.findAll(plain).lastOrNull { it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) }
+        val release = year.findAll(plain).lastOrNull {
+            it.range.first > 0 && plain.take(it.range.first).any(Char::isLetter) &&
+                it.groupValues[1].toInt() <= java.time.Year.now().value + 1
+        }
         // ArtworkTitle also handles isolated resolution/codec/language markers.
         return ArtworkTitle.searchQuery(release?.let { plain.replaceRange(it.range, " ") } ?: plain)
             .trim(' ', '-', '[', ']', '(', ')')

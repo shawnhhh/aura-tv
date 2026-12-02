@@ -8,18 +8,25 @@ package tv.herrin.app
 internal object TmdbTokenEntry {
     const val PART_LIMIT = 200
     const val MAX_LENGTH = PART_LIMIT * 3
+    private val apiKey = Regex("^[0-9a-fA-F]{32}$")
+    private val bearerPrefix = Regex("^Bearer[ \t]+", RegexOption.IGNORE_CASE)
     private val validToken = Regex("^[A-Za-z0-9._~-]{40,$MAX_LENGTH}$")
 
     fun assemble(single: String, pieces: List<String>, split: Boolean): String? {
-        val token = if (!split) single.trim() else {
+        val token = if (!split) single.trim().replaceFirst(bearerPrefix, "") else {
             if (pieces.size != 3 || pieces.any { it.length > PART_LIMIT }) return null
             val trimmed = pieces.map { it.trim() }
             if (trimmed[0].isEmpty() || (trimmed[1].isEmpty() && trimmed[2].isNotEmpty()))
                 return null
             trimmed.joinToString("")
         }
-        return token.takeIf { validToken.matches(it) }
+        return token.takeIf { isApiKey(it) || validToken.matches(it) }
     }
+
+    fun isApiKey(value: String): Boolean = apiKey.matches(value)
+
+    fun requestUrl(url: String, value: String): String =
+        if (isApiKey(value)) url + (if ('?' in url) "&" else "?") + "api_key=" + value else url
 
     /** Switch between full and segmented entry without silently losing chars. */
     fun split(value: String): List<String> {

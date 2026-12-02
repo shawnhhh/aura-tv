@@ -105,16 +105,31 @@ internal object DiagnosticExport {
             if (unobserved.isNotEmpty()) knownMissing += "modules_without_retained_events"
             if (unreadableRecords > 0) knownMissing += "malformed_retained_records"
 
+            val mediaReport = JSONObject().put("status", "not_requested")
             if (includeMedia) {
                 val inventory = File(scratch, "media_inventory.csv")
                 val matches = File(scratch, "matching_results.csv")
-                val mediaCount = inventory(context, inventory, matches)
-                RuntimeDiagnostics.record("SETTINGS", "ZIP_PRIVATE_INVENTORY", "ROWS" to mediaCount,
-                    session = exportId)
-                paths[inventory.name] = inventory
-                paths[matches.name] = matches
-
+                var rows = 0L
+                try {
+                    inventory(context, inventory, matches) { rows++ }
+                    mediaReport.put("status", "complete").put("rows", rows)
+                    RuntimeDiagnostics.record("SETTINGS", "ZIP_PRIVATE_INVENTORY", "ROWS" to rows, session = exportId)
+                } catch (cancelled: InterruptedException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    active()
+                    val status = if (rows == 0L) "unavailable" else "partial"
+                    mediaReport.put("status", status).put("writtenRows", rows)
+                        .put("reason", error.javaClass.simpleName)
+                    knownMissing += "private_media_inventory_$status"
+                    RuntimeDiagnostics.record("SETTINGS", "ZIP_PRIVATE_INVENTORY_INCOMPLETE", "ROWS" to rows,
+                        session = exportId, level = "WARN", error = error)
+                }
+                if (inventory.isFile) paths[inventory.name] = inventory
+                if (matches.isFile) paths[matches.name] = matches
             } else knownMissing += "private_media_inventory_not_requested"
+            paths["remote_performance.json"] = File(scratch, "remote_performance.json")
+                .apply { writeText(RemoteInteractionDiagnostics.summary().toString(2)) }
             paths["device.json"] = File(scratch, "device.json").apply { writeText(device.toString(2)) }
             paths["summary.txt"] = File(scratch, "summary.txt").apply {
                 writeText(buildString {
@@ -123,6 +138,7 @@ internal object DiagnosticExport {
                     counts.forEach { (name, count) -> appendLine("$name $count") }
                     appendLine("队列丢弃 $dropped，已记录轮转 $rotations，较早文件淘汰字节 $evictedBytes")
                     if (unobserved.isNotEmpty()) appendLine("本次未观测模块：" + unobserved.joinToString("、"))
+                    if (includeMedia) appendLine("私人媒体清单 " + mediaReport.toString())
                     appendLine("仅导出应用已观测的数据。")
                 })
             }
@@ -157,7 +173,7 @@ internal object DiagnosticExport {
                     .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
                     .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)
                     .put("coverage", "retained_event_snapshot").put("unreadableRetainedRecords", unreadableRecords)
-                    .put("files", fileList).toString(2).toByteArray())
+                    .put("mediaInventory", mediaReport).put("files", fileList).toString(2).toByteArray())
                 zip.closeEntry()
             }
             RuntimeDiagnostics.record("SETTINGS", "ZIP_COMPRESSED", "EVENTS" to counts.values.sum().toLong(),
@@ -170,20 +186,20 @@ internal object DiagnosticExport {
         } finally { scratch.deleteRecursively() }
     }
 
-    private fun inventory(context: Context, files: File, matches: File): Long = files.bufferedWriter().use { inventory ->
+    private fun inventory(context: Context, files: File, matches: File, onRow: () -> Unit) = files.bufferedWriter().use { inventory ->
         matches.bufferedWriter().use { match ->
             inventory.appendLine("file,connection,connection_name,folder,relative_path,name,extension,bytes")
             match.appendLine("file,tmdb,type,title,year,season,episode,confidence,manual,poster,synopsis,work,algorithm,result")
-            var count = 0L
             val connections = PersonalConnections(context).list().associate { it.id to it.name }
-            PersonalMediaIndex(context).use { index ->
+            // API 28 SQLiteOpenHelper exposes close() but does not implement AutoCloseable.
+            val index = PersonalMediaIndex(context)
+            try {
                 var after = ""
                 while (true) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException("Export retired")
                     val page = index.mediaAfter(after)
                     if (page.isEmpty()) break
                     for (row in page) {
-                        count++
                         val id = DiagnosticPrivacy.identity(row.getString("id"))
                         val connection = row.getString("connection")
                         val folder = DiagnosticPrivacy.identity(row.getString("folder"))
@@ -195,11 +211,13 @@ internal object DiagnosticExport {
                             row.optString("synopsis").isNotBlank().toString(),
                             row.optString("work_key").takeIf(String::isNotBlank)?.let(DiagnosticPrivacy::identity).orEmpty(),
                             row.optString("identity_revision"), row.optString("scrape_code")))
+                        onRow()
                     }
                     after = page.last().getString("id")
                 }
+            } finally {
+                index.close()
             }
-            count
         }
     }
 

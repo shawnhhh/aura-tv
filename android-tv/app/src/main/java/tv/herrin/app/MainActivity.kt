@@ -165,6 +165,11 @@ class MainActivity : ComponentActivity() {
     private var frameDiagnostics: UiFrameDiagnostics? = null
     private var presentation:StartupPresentation?=null
     private var startupWordmark: StartupWordmarkView? = null
+    private var startupWorkLease: AutoCloseable? = null
+    private fun releaseStartupWork() {
+        startupWorkLease?.close()
+        startupWorkLease = null
+    }
     internal var dispatchingBackKey: Long? = null
         private set
     // This is cleared by the real V13/home handoff, never by network prefetch.
@@ -182,6 +187,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onDestroy() {
+        releaseStartupWork()
         frameDiagnostics?.close()
         frameDiagnostics = null
         startupWordmark = null
@@ -191,9 +197,11 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         StartupTiming.start()
+        startupWorkLease = StartupBackgroundWork.hold()
         super.onCreate(savedInstanceState)
         val startup=StartupPresentation().apply {
             surfaceReady = false
+            releaseLowPriorityWork = this@MainActivity::releaseStartupWork
             // Explicit debug-only diagnostics; no consumer navigation entry.
             diagnostics = intent.action == "tv.herrin.app.DIAGNOSTICS" &&
                 applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -243,8 +251,12 @@ class MainActivity : ComponentActivity() {
         val originalCallback = window.callback
         window.callback = object : android.view.Window.Callback by originalCallback {
             override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                val input = RemoteInteractionDiagnostics.begin(event)
                 if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK &&
-                    event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
+                    event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount > 0) {
+                    RemoteInteractionDiagnostics.finish(input, true)
+                    return true
+                }
                 if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount >= 0)
                     RemoteFocusLatencyProbe.keyDown(event.keyCode)
                 RemoteTrace.event { "ACTIVITY before code=${event.keyCode} action=${event.action} windowFocus=${hasWindowFocus()} viewFocus=${currentFocus?.javaClass?.simpleName}" }
@@ -255,11 +267,7 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     dispatchingBackKey = null
                 }
-                if (event.keyCode in setOf(4, 19, 20, 21, 22, 23, 66, 85, 89, 90) &&
-                    event.action == android.view.KeyEvent.ACTION_UP) {
-                    RuntimeDiagnostics.record("FOCUS", "REMOTE_KEY", "KEY" to event.keyCode.toLong(),
-                        "HANDLED" to if (handled) 1L else 0L, "DOWN_MS" to event.downTime)
-                }
+                RemoteInteractionDiagnostics.finish(input, handled)
                 RemoteTrace.event { "ACTIVITY after code=${event.keyCode} action=${event.action} handled=$handled" }
                 return handled
             }
@@ -267,6 +275,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         startupRoot.addView(nativeWordmark, android.widget.FrameLayout.LayoutParams(-1, -1))
         setContentView(startupRoot)
+        startupRoot.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                @Suppress("DEPRECATION")
+                RemoteInteractionDiagnostics.display(right - left, bottom - top, windowManager.defaultDisplay.refreshRate)
+            }
+        }
         // Register before the first window traversal, not after the first
         // native glyphs. The previous observer missed the opening reveal.
         frameDiagnostics = UiFrameDiagnostics(window) {
@@ -281,6 +295,7 @@ class MainActivity : ComponentActivity() {
 internal fun TvButton(label: String, modifier: Modifier = Modifier, reduced: Boolean = false,
                      selected: Boolean = false, quiet: Boolean = false, onFocus: () -> Unit = {}, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val focusTarget = remember { Any() }
     val shape = RoundedCornerShape(24.dp)
     // Native focus switches immediately. Only the *visual transform* animates,
     // using an interruptible spring in a GPU layer (no relayout or D-pad delay).
@@ -309,7 +324,14 @@ internal fun TvButton(label: String, modifier: Modifier = Modifier, reduced: Boo
             scaleY = scale
             translationY = -liftPx * ((scale - 1f) / (focusedScale - 1f)).coerceIn(0f, 1f)
         }
-        .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+        .onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) { RemoteInteractionDiagnostics.focused(focusTarget); onFocus() }
+        }
+        .drawWithContent {
+            drawContent()
+            if (focused) RemoteInteractionDiagnostics.drawn(focusTarget)
+        }
         .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp,
             if (focused) Color.White else if (selected) Color(0xFF7C9BBC) else Color.Transparent, shape)
         .clip(shape).background(fill)
@@ -325,6 +347,7 @@ internal fun TvNavTab(
     label: String, modifier: Modifier = Modifier, reduced: Boolean = false,
     selected: Boolean = false, onFocus: () -> Unit = {}, onClick: () -> Unit
 ) {
+    val focusTarget = remember { Any() }
     var focused by remember { mutableStateOf(false) }
     val focusScale by animateFloatAsState(
         if (focused && !reduced) 1.018f else 1f,
@@ -338,7 +361,14 @@ internal fun TvNavTab(
     }
     val textColor = if (focused) Color(0xFF151515) else if (selected) Color(0xFFF5F5F5) else Color(0xFFBFC3CA)
     Box(modifier.graphicsLayer { scaleX = focusScale; scaleY = focusScale }
-        .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+        .onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) { RemoteInteractionDiagnostics.focused(focusTarget); onFocus() }
+        }
+        .drawWithContent {
+            drawContent()
+            if (focused) RemoteInteractionDiagnostics.drawn(focusTarget)
+        }
         .clip(RoundedCornerShape(22.dp))
         .background(fill)
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
@@ -502,6 +532,18 @@ private fun Herrin(startup: StartupPresentation) {
     val prefs = remember(startup.preferences) { requireNotNull(startup.preferences) }
     val uiScope = rememberCoroutineScope()
     var lanConfigOpen by remember { mutableStateOf(false) }
+    val phoneLifetime = remember { LanConfigLifetime() }
+    val phoneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(phoneLifecycle, phoneLifetime) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) phoneLifetime.close("PHONE_ACTIVITY_STOPPED")
+        }
+        phoneLifecycle.addObserver(observer)
+        onDispose {
+            phoneLifecycle.removeObserver(observer)
+            phoneLifetime.close("PHONE_ACTIVITY_DISPOSED")
+        }
+    }
     val phoneTokenReload = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     var exitConfirmation by remember { mutableStateOf(false) }
     var lastExitDismissedAt by remember { zeroLongState() }
@@ -1334,9 +1376,17 @@ private fun Herrin(startup: StartupPresentation) {
             else TmdbProbeState.CHECKING
         tmdbProbeMessage = tmdbConnectivity.text
         CrashJournal.stage("PROBE")
-        val report = if (metadataToken.isBlank())
+        suspend fun probe() = if (metadataToken.isBlank())
             TmdbProbeReport(TmdbProbeState.NOT_CONFIGURED)
         else withContext(Dispatchers.IO) { TmdbConnectivityProbe.checkDetailed(metadataToken, MetadataFetchers.current) }
+        var report = probe()
+        if (report.state in setOf(TmdbProbeState.CONNECTION_FAILED, TmdbProbeState.SERVER_UNAVAILABLE)) {
+            delay(1_200L)
+            report = probe()
+        }
+        RuntimeDiagnostics.record("NAVIGATION", "TMDB_PROBE_RESULT",
+            "HAS_CREDENTIAL" to if (metadataToken.isNotBlank()) 1L else 0L,
+            evidence = org.json.JSONObject().put("result", report.state.name))
         tmdbConnectivity = report.state
         tmdbProbeMessage = report.text
         if (report.state == TmdbProbeState.CONNECTED) {
@@ -1352,7 +1402,17 @@ private fun Herrin(startup: StartupPresentation) {
         HerrinTmdbDiscovery(fetcher = MetadataFetchers.current, cacheDir = java.io.File(context.filesDir, "tmdb-home-pages"),
             browseClassification = { type, id, genres -> tmdbBrowseRepository.cachedClassification(type, id, genres, metadataToken) })
     }
-    val tmdbBrowseState = remember(metadataToken, tmdbBrowseRepository) { TmdbBrowseState(tmdbBrowseRepository, metadataToken) }
+    val retainedTmdbRows = remember { mutableMapOf<String, TmdbRailState>() }
+    val tmdbBrowseState = remember(metadataToken, tmdbBrowseRepository) {
+        TmdbBrowseState(tmdbBrowseRepository, metadataToken, retainedTmdbRows.toMap())
+    }
+    LaunchedEffect(tmdbBrowseState) {
+        snapshotFlow { tmdbBrowseState.rows.toMap() }.collect { rows ->
+            retainedTmdbRows.putAll(rows.filterValues { it.entries.isNotEmpty() })
+        }
+    }
+    val tmdbAuthBlocked = tmdbConnectivity in setOf(TmdbProbeState.CHECKING, TmdbProbeState.UNAUTHORIZED,
+        TmdbProbeState.INVALID_FORMAT, TmdbProbeState.RATE_LIMITED)
     LaunchedEffect(tmdbBrowseState) {
         snapshotFlow { tmdbBrowseState.allFilms() }.collect { tmdbState.tmdbBrowseIndex = it }
     }
@@ -1415,8 +1475,6 @@ private fun Herrin(startup: StartupPresentation) {
     LaunchedEffect(metadataToken) {
         CrashJournal.stage("CACHE")
         tmdbState.cacheHydrated=false
-        tmdbState.tmdbBrowseIndex = emptyList()
-        tmdbState.tmdbTop250Films = emptyList()
         if (metadataToken.isNotBlank()) {
             val saved = withContext(Dispatchers.IO) { TvBoxCatalogSnapshot(context, Long.MAX_VALUE).load("tmdb-library", "selected") }
             saved.filter { tmdbDiscovery.identity(it) != null }.forEach { tmdbState.tmdbResolved.putIfAbsent(it.id, it) }
@@ -1424,7 +1482,8 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbBrowseState.hydrate(TmdbBrowsePage.HOME)
             tmdbState.tmdbBrowseIndex = tmdbBrowseState.allFilms()
             tmdbState.cacheHydrated=true
-            tmdbState.tmdbTop250Films = withContext(Dispatchers.IO) { tmdbDiscovery.cachedTop250(metadataToken) }
+            val cachedTop = withContext(Dispatchers.IO) { tmdbDiscovery.cachedTop250(metadataToken) }
+            if (cachedTop.isNotEmpty()) tmdbState.tmdbTop250Films = cachedTop
         }
         // Empty is a valid offline result only after the bounded local read;
         // before that it cannot signal that the cached homepage is ready.
@@ -1434,19 +1493,19 @@ private fun Herrin(startup: StartupPresentation) {
         TmdbBrowsePage.from(category)?.let { tmdbBrowseState.hydrate(it) }
     }
     // Fetch only the selected page's independent rails, after cache hydration and first paint.
-    LaunchedEffect(category, metadataToken, tmdbConnectivity, startup.networkReady, tmdbProbeEpoch, tmdbState.cacheHydrated) {
+    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, startup.networkReady, tmdbProbeEpoch, tmdbState.cacheHydrated) {
         val page = TmdbBrowsePage.from(category) ?: return@LaunchedEffect
         if (!startup.networkReady || !tmdbState.cacheHydrated ||
-            tmdbConnectivity != TmdbProbeState.CONNECTED || metadataToken.isBlank()) return@LaunchedEffect
+            tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         tmdbState.tmdbDiscoveryStatus = "正在更新 TMDB 栏目，已有缓存保持可浏览"
         // Category entry and cancelled/restarted effects reuse fresh pages.
         // Explicit rail retry still forces a refresh through TmdbBrowseState.retry.
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
-    LaunchedEffect(screen, category, metadataToken, tmdbConnectivity, startup.showing, tmdbState.cacheHydrated) {
+    LaunchedEffect(screen, category, metadataToken, tmdbAuthBlocked, startup.showing, tmdbState.cacheHydrated) {
         if (screen != "browse" || startup.showing || !tmdbState.cacheHydrated ||
-            tmdbConnectivity != TmdbProbeState.CONNECTED || metadataToken.isBlank()) return@LaunchedEffect
+            tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         delay(650)
         val visible = TmdbBrowsePage.from(category)
         if (visible != null) snapshotFlow {
@@ -1474,19 +1533,21 @@ private fun Herrin(startup: StartupPresentation) {
                 "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}")
         }
     }
+    var top250RequestedToken by remember { mutableStateOf<String?>(null) }
     var top250Loading by remember { mutableStateOf(false) }
-    LaunchedEffect(category, metadataToken, tmdbConnectivity, tmdbState.tmdbTop250RetryEpoch, startup.networkReady) {
+    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, tmdbState.tmdbTop250RetryEpoch, startup.networkReady) {
         if(!startup.networkReady)return@LaunchedEffect
         if (category != "Top 250") return@LaunchedEffect
         if (metadataToken.isBlank()) {
             tmdbState.tmdbTop250Status = "未配置 TMDB 访问令牌，请在设置中配置后重试"
             return@LaunchedEffect
         }
-        if (tmdbConnectivity != TmdbProbeState.CONNECTED) {
+        if (tmdbAuthBlocked) {
             tmdbState.tmdbTop250Status = tmdbProbeMessage
             return@LaunchedEffect
         }
-        if (tmdbState.tmdbTop250Films.size >= 250) return@LaunchedEffect
+        if (tmdbState.tmdbTop250Films.size >= 250 && top250RequestedToken == metadataToken) return@LaunchedEffect
+        top250RequestedToken = metadataToken
         tmdbState.tmdbTop250Status = "正在载入 TMDB 高分榜，请稍候…"
         top250Loading = true
         val shelf = try {
@@ -1715,21 +1776,29 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.sourceDiscoveries[filmId]?.spiderPaused = false
     }
     val playbackRecoveryLookup = screen == "player" && tmdbState.automaticSearch != null
-    LaunchedEffect(detailLookup, playbackRecoveryLookup, filmId, lookupFilm?.title,lookupFilm?.subtitle,lookupFilm?.year,lookupFilm?.tmdbTvId,tvBoxSingle,
+    LaunchedEffect(detailLookup, playbackRecoveryLookup, filmId, lookupFilm != null, tvBoxSingle,
         tvBoxWarehouses, personalSourceConfigEpoch, tmdbState.tmdbLookupEpoch,sourceSearchForeground) {
         val searchTicket=tmdbState.tmdbSearchGeneration.incrementAndGet()
         val consentAtStart=spiderBridge.configurationTicket()
         tmdbState.tmdbSearchRunning=false
-        if(!sourceSearchForeground)return@LaunchedEffect
+        if (!sourceSearchForeground) {
+            if (detailLookup) RuntimeDiagnostics.record("DETAIL", "LOOKUP_NOT_FOREGROUND", identity = filmId)
+            return@LaunchedEffect
+        }
         tmdbState.sourceSearchJob=kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val recoveryRequest = tmdbState.automaticSearch?.takeIf { it.film == filmId && screen == "player" }
-        if ((!detailLookup && recoveryRequest == null) || !filmId.startsWith("tmdb-")) return@LaunchedEffect
-        val tmdbFilm = lookupFilm ?: return@LaunchedEffect
-        val tmdbKey = tmdbDiscovery.identity(tmdbFilm) ?: return@LaunchedEffect
+        if (!detailLookup && recoveryRequest == null) return@LaunchedEffect
+        val tmdbFilm = lookupFilm
+        val tmdbKey = tmdbFilm?.let(tmdbDiscovery::identity)
+        if (tmdbFilm == null || tmdbKey == null) {
+            RuntimeDiagnostics.record("DETAIL", if (tmdbFilm == null) "LOOKUP_NO_METADATA" else "LOOKUP_NO_TMDB_ID",
+                identity = filmId)
+            return@LaunchedEffect
+        }
         val targetId = tmdbFilm.id
         val searchIdentity = HerrinFilmIdentity(
             tmdbKey.second, tmdbKey.first,
-            listOf(tmdbFilm.title, tmdbFilm.subtitle.takeUnless { "集 · " in it }.orEmpty()).filter(String::isNotBlank),
+            listOf(tmdbFilm.title, tmdbFilm.originalDisplay?.title.orEmpty(), tmdbFilm.subtitle.takeUnless { "集 · " in it }.orEmpty()).filter(String::isNotBlank),
             tmdbFilm.year.toIntOrNull(), season = recoveryRequest?.coordinate?.season,
             episode = recoveryRequest?.coordinate?.episode
         )
@@ -1745,6 +1814,9 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.tmdbSearchRunning=true;tmdbState.tmdbStageStarted=tmdbState.tmdbSearchStarted
         tmdbState.tmdbSourceStatus = "正在快速检索 SMB／WebDAV及已授权影视点…"
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "TMDB_SEARCH_STARTED")
+        val lookupSession = PlaybackDiagnosticSession.newId()
+        RuntimeDiagnostics.record("DETAIL", "LOOKUP_STARTED", identity = targetId,
+            session = lookupSession, parent = playbackDiagnosticId)
         val currentTvbox = tvBoxSingle
         val trustedSpiderRoot = prefs.tvBoxTrustedSpiderRootUrl
         val trustedSpiderJar = prefs.tvBoxTrustedSpiderJarSpec
@@ -1775,7 +1847,7 @@ private fun Herrin(startup: StartupPresentation) {
                 }
             }
         }
-        val searchOutput=try { withTimeoutOrNull(if(detailLookup) Long.MAX_VALUE else budgetMs) { withContext(Dispatchers.IO+SpiderSearchAuthority(consentAtStart)+PlaybackDiagnosticSession.context(playbackDiagnosticId)) {
+        val searchOutput=try { withTimeoutOrNull(if(detailLookup) Long.MAX_VALUE else budgetMs) { withContext(Dispatchers.IO+SpiderSearchAuthority(consentAtStart)+PlaybackDiagnosticSession.context(lookupSession)) {
             val adapters = mutableListOf<HerrinFilmSource>()
             adapters += PersonalLibrary(context).sources(smbSessions)
             val preferredSite = currentTvbox?.sites?.firstOrNull {
@@ -1865,6 +1937,8 @@ private fun Herrin(startup: StartupPresentation) {
                 val preferredNode = preferredSite?.let { HerrinDiscoveryNodes.id(approvedRoot, it,
                     if(it.spiderApi != null) currentTvbox?.spiderJar else null) }
                 val discovery = tmdbState.discoveryFor(targetId)
+                RuntimeDiagnostics.record("DETAIL", "LOOKUP_PLAN_READY", "NODES" to nodes.size.toLong(),
+                    "WAREHOUSES_PENDING" to unresolvedWarehouses.size.toLong(), identity = targetId, session = lookupSession)
                 val rankedNodes = nodes.map { it to index.rank(it.id) }.sortedByDescending { it.second }.map { it.first }
                 discovery.search(planRevision, rankedNodes, preferredNode,
                     tmdbState.discoverySpiderLock, diagnose = { event ->
@@ -2511,7 +2585,7 @@ private fun Herrin(startup: StartupPresentation) {
     } else tmdbBrowseState.films(tmdbBrowsePage)
     val categoryHero = BrowseHeroSelection.select(categoryHeroFilms, heroSelections[category])
     val displayFilm = if (screen == "browse" && category !in setOf("直播", "我的"))
-        categoryHero ?: Film("loading-$category", "正在加载$category", "", category, "", "", R.drawable.photofilm_orbit)
+        categoryHero ?: Film("loading-$category", "", "", category, "", "", R.drawable.photofilm_orbit)
         else showGroup?.displayFilm ?: film
     LaunchedEffect(category, categoryHero?.id, screen) {
         if (screen == "browse" && category !in setOf("直播", "我的") && categoryHero != null) filmId = categoryHero.id
@@ -3132,6 +3206,7 @@ private fun Herrin(startup: StartupPresentation) {
         screen = "detail"
     }
     fun details(f: Film) {
+        if (tmdbDiscovery.identity(f) != null) tmdbState.tmdbResolved.putIfAbsent(f.id, f)
         tmdbState.directPlayFilm = null
         tmdbState.discoveryRecovery = null
         tmdbState.rejectedDiscoveryHits.clear()
@@ -3426,6 +3501,7 @@ private fun Herrin(startup: StartupPresentation) {
     // LaunchedEffect must not leave a fast Back using the previous film's origin.
     val playbackReturn = if (screen in setOf("player", "play-intent")) lastNonPlayback else committedReturnContext
     SideEffect {
+        RemoteInteractionDiagnostics.page(screen, category)
         if (committedReturnContext.screen !in setOf("player", "play-intent")) lastNonPlayback = committedReturnContext
     }
     LaunchedEffect(screen) { if (screen != "player") recentIndexEpoch++ }
@@ -3803,7 +3879,7 @@ private fun Herrin(startup: StartupPresentation) {
                     category == "我的" -> "my-manage-personal-sources"
                     category == "Top 250" -> if (railFilms.isEmpty()) null else
                         "card-${displayKey(railFilms.getOrNull(railState.firstVisibleItemIndex) ?: railFilms.first())}"
-                    tmdbPrimary && catalogFilms.isEmpty() -> "tmdb-home-retry"
+                    tmdbPrimary && categoryHero == null -> "nav-$category"
                     sourceConfigured && catalogFilms.isEmpty() -> null
                     films.isNotEmpty() -> "details"
                     else -> null
@@ -4063,10 +4139,13 @@ private fun Herrin(startup: StartupPresentation) {
                     } else {
                         val compactHero = LocalConfiguration.current.screenHeightDp < 620
                         Spacer(Modifier.height(if (compactHero) 66.dp else 88.dp))
-                        if (tmdbPrimary && catalogFilms.isEmpty()) {
-                            Text("暂无影片", color = Color(0xFFBFC3CA))
-                            TvButton("重试 TMDB 首页", Modifier.testTag("tmdb-home-retry").focusRequester(requester("tmdb-home-retry"))) { tmdbProbeEpoch++ }
-                        }
+                        if (tmdbPrimary && categoryHero == null) {
+                            val rows = independentPage?.let { TmdbRailSpec.forPage(it) }.orEmpty().map(tmdbBrowseState::row)
+                            if (rows.any { it.loading } || (!tmdbAuthBlocked && rows.isNotEmpty() &&
+                                    rows.none { it.error || it.page > 0 }))
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else if (!tmdbAuthBlocked && rows.all { !it.error }) Text("暂无影片", color = Color(0xFFBFC3CA))
+                        } else {
                         Text(displayFilm.title, modifier = Modifier.widthIn(max = 560.dp)
                             .testTag("hero-title-${displayFilm.id}"),
                             fontSize = if (compactHero) 46.sp else 51.sp, fontWeight = FontWeight.SemiBold,
@@ -4100,6 +4179,7 @@ private fun Herrin(startup: StartupPresentation) {
                                     Modifier.focusProperties { down = firstPosterTarget } else Modifier)
                                 .focusRequester(requester("details"))) { details(displayFilm) }
                         Spacer(Modifier.height(25.dp))
+                        }
                     }
                     if (!isSearch && category == "我的") {
                         val shelves = remember(recentIndexFilms, myRecent, favorites, films, myPersonal, showCatalog, resolvedSnapshot) {
@@ -5328,6 +5408,17 @@ private fun Herrin(startup: StartupPresentation) {
                             (providerFilms == null || film.id.startsWith("tmdb-") || film.id.startsWith("personal-")))
                         if (screen != "player") item(key = "detail-favorite") {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val scrollDetailTop: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = { event ->
+                                    if (screen == "detail" && event.type == KeyEventType.KeyDown &&
+                                        event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP &&
+                                        settingsListState.canScrollBackward) {
+                                        detailFocusJob[0]?.cancel()
+                                        detailFocusJob[0] = uiScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                            settingsListState.scrollToItem(0)
+                                        }
+                                        true
+                                    } else false
+                                }
                                 if (canPlayDetail) TvButton(DetailPlayLabel.text(
                                     season = groupResume?.first?.season ?: seasonResume?.entry?.season ?: detailSeason?.number ?:
                                         SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.first ?:
@@ -5339,7 +5430,8 @@ private fun Herrin(startup: StartupPresentation) {
                                     positionMs = groupResume?.second?.positionMs ?: seasonResume?.position?.positionMs ?: resume?.positionMs ?:
                                         tmdbState.automaticResume?.takeIf { it.film == film.id && it.episode == episode && it.line == line }?.position
                                 ), modifier = Modifier.testTag("detail-play-cta").focusRequester(requester("detail-play-cta"))
-                                    .focusProperties { right = requester("detail-favorite") },
+                                    .focusProperties { right = requester("detail-favorite") }
+                                    .onPreviewKeyEvent(scrollDetailTop),
                                     selected = true, reduced = reduceMotion,
                                     onFocus = { if (screen == "detail") focusId = "detail-play-cta" }) {
                                     // Touch and accessibility activation can arrive without a focus event.
@@ -5384,6 +5476,7 @@ private fun Herrin(startup: StartupPresentation) {
                             TvButton(if (groupFavorited) "♥ 已收藏 · 取消" else "♡ 添加收藏",
                                 modifier = Modifier.testTag("detail-favorite")
                                     .focusRequester(requester("detail-favorite"))
+                                    .onPreviewKeyEvent(scrollDetailTop)
                                     .focusProperties { if (canPlayDetail) left = requester("detail-play-cta") }
                                     .onGloballyPositioned { detailFavoriteAttached = true }
                                     .onFocusChanged {
@@ -5769,7 +5862,7 @@ private fun Herrin(startup: StartupPresentation) {
             lanConfigOpen = false
             (context as? android.app.Activity)?.finish()
         })
-        if (lanConfigOpen) LanConfigDialog(onDismiss = { lanConfigOpen = false }, onApplied = { module ->
+        val onPhoneApplied by rememberUpdatedState<(String) -> Unit>({ module ->
             when (module) {
                 "tmdb" -> {
                     phoneTokenReload[0]?.cancel()
@@ -5798,6 +5891,8 @@ private fun Herrin(startup: StartupPresentation) {
                 "nas" -> { personalSourceConfigEpoch++ }
             }
         })
+        if (lanConfigOpen) LanConfigDialog(onDismiss = { lanConfigOpen = false },
+            onApplied = { onPhoneApplied(it) }, lifetime = phoneLifetime)
         if (showPlaybackFailure && screen in setOf("detail", "browse"))
             Box(Modifier.fillMaxSize().padding(30.dp), contentAlignment = Alignment.TopEnd) {
                 Text("暂时无法播放", Modifier.testTag("playback-terminal-notice")
@@ -6183,6 +6278,7 @@ private fun LiveTvSurface(
 
 @Composable
 internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: () -> Unit, onClick: () -> Unit, progress: Float? = null) {
+    val focusTarget = remember { Any() }
     var focused by remember { mutableStateOf(false) }
     // Keep artwork dimensions fixed. Enlarging the whole focus target used to
     // crop neighboring cards and made TV posters appear to change size.
@@ -6201,12 +6297,16 @@ internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: (
             RemoteTrace.event { "POSTER ${film.id} focus=$focused" }
             if (it.isFocused) {
                 RemoteFocusLatencyProbe.posterFocused(film.id)
+                RemoteInteractionDiagnostics.focused(focusTarget)
                 onFocus()
             }
         }
         .drawWithContent {
             drawContent()
-            if (focused) RemoteFocusLatencyProbe.posterDrawn(film.id)
+            if (focused) {
+                RemoteFocusLatencyProbe.posterDrawn(film.id)
+                RemoteInteractionDiagnostics.drawn(focusTarget)
+            }
         }
         .border(if (focused) 2.dp else 1.dp, stroke, shape)
         .clip(shape).background(Color(0xFF101821))

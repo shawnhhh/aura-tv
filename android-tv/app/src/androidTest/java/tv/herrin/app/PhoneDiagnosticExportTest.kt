@@ -167,6 +167,9 @@ class PhoneDiagnosticExportTest {
                 assertEquals(file.getString("sha256"), MessageDigest.getInstance("SHA-256").digest(bytes)
                     .joinToString("") { "%02x".format(it) })
             }
+            assertEquals("complete", manifest.getJSONObject("mediaInventory").getString("status"))
+            assertTrue(manifest.getJSONObject("mediaInventory").getLong("rows") >= 1L)
+            assertTrue(files.containsKey("remote_performance.json"))
             assertTrue(files.getValue("media_inventory.csv").decodeToString().contains(path))
             assertTrue(files.getValue("playback.jsonl").decodeToString().contains("FIXTURE_PREPARE"))
             val errors = files.getValue("exceptions.jsonl").decodeToString()

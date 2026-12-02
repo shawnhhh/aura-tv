@@ -83,7 +83,8 @@ private fun TmdbBrowsePageRails(
                     modifier = Modifier.testTag("tmdb-heading-$key"))
                 if (films.isEmpty()) {
                     if (status?.loading == true) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else Text(if (key == "recent") "暂无最近播放" else "暂无影片",
+                    else if (key == "recent" || status?.let { it.page > 0 && !it.error } == true)
+                        Text(if (key == "recent") "暂无最近播放" else "暂无影片",
                         color = Color(0xFFB8BEC8), fontSize = 14.sp)
                 }
                 LaunchedEffect(status?.unknown) {
@@ -151,8 +152,11 @@ private fun TmdbBrowsePageRails(
                                                     currentLists.firstOrNull { it.first == "recent" }?.second?.isNotEmpty() == true)
                                             val targetRail = state.scrolls.getOrPut(targetKey) { LazyListState() }
                                             // scrollToItem can suspend or be cancelled on category change.
-                                            targetRail.scrollToItem(n)
-                                            withFrameNanos { }
+                                            if (targetRail.firstVisibleItemIndex != n || targetRail.firstVisibleItemScrollOffset != 0 ||
+                                                !state.isPosterAttached(targetTag)) {
+                                                targetRail.scrollToItem(n)
+                                                withFrameNanos { }
+                                            }
                                             val sameTarget = currentLists.firstOrNull { it.first == targetKey }
                                                 ?.second?.getOrNull(n)?.id == id
                                             if (sameTarget && state.isPosterAttached(targetTag) &&

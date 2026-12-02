@@ -13,8 +13,12 @@ internal data class TmdbRailState(
 
 /** Each rail owns its page/error/cache. Focused rails publish refreshes only after focus leaves. */
 @Stable
-internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: String) {
-    val rows = mutableStateMapOf<String, TmdbRailState>()
+internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: String,
+                              previous: Map<String, TmdbRailState> = emptyMap()) {
+    val rows = mutableStateMapOf<String, TmdbRailState>().apply {
+        putAll(previous.filterValues { it.entries.isNotEmpty() }
+            .mapValues { it.value.copy(page = 0, loading = false, error = false) })
+    }
     val scrolls = mutableMapOf<String, LazyListState>()
     // A cached row entry is NOT necessarily a composed LazyRow poster.
     // Mark only truly laid-out poster controls as safe explicit D-pad targets.
@@ -120,6 +124,7 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         currentCoroutineContext().ensureActive()
         if (page > 1 && !force && row(spec).page >= page) return@withLock
         rows[spec.key] = row(spec).copy(loading = true, error = false)
+        val start = System.nanoTime()
         val publisher = currentCoroutineContext()
         try {
             suspend fun request() = repository.load(spec, page, token, force) { preview ->
@@ -139,6 +144,9 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
                 request()
             }
             currentCoroutineContext().ensureActive()
+            RuntimeDiagnostics.record("NAVIGATION", "TMDB_RAIL_READY", "PAGE" to page.toLong(),
+                "RESULTS" to batch.entries.size.toLong(), "MS" to (System.nanoTime() - start) / 1_000_000,
+                identity = spec.key, evidence = org.json.JSONObject().put("rail", spec.key))
             failedPages.remove(spec.key)
             if (page == 1 && focused == spec.key && row(spec).entries.isNotEmpty()) {
                 pending[spec.key] = batch
@@ -147,7 +155,10 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         } catch (cancel: CancellationException) {
             rows[spec.key] = row(spec).copy(loading = false)
             throw cancel
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            RuntimeDiagnostics.record("NAVIGATION", "TMDB_RAIL_FAILED", "PAGE" to page.toLong(),
+                "MS" to (System.nanoTime() - start) / 1_000_000, identity = spec.key, error = failure,
+                level = "WARN", evidence = org.json.JSONObject().put("rail", spec.key))
             failedPages[spec.key] = page
             rows[spec.key] = row(spec).copy(loading = false, error = true)
         }
