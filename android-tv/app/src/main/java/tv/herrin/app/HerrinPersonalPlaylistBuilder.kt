@@ -31,7 +31,7 @@ internal object HerrinPersonalPlaylistBuilder {
         val groups = if (tv) valid.groupBy {
             val season = it.first.season ?: if (stable) 0 else 1
             val number = it.first.episode ?: if (stable) 0 else 1
-            Triple(season, number, if (stable && (season == 0 || number == 0))
+            Triple(season, number, if (stable && (it.first.season == null || number == 0))
                 it.first.sourceId + ":" + it.first.film.id else "")
         }.toSortedMap(compareBy<Triple<Int, Int, String>> { it.first }.thenBy { it.second }.thenBy { it.third })
         else mapOf(Triple(1, 1, "") to valid)
@@ -69,11 +69,13 @@ internal object HerrinPersonalPlaylistBuilder {
                     ?: "原画"
                 val hdr = if (offer.hdrClaim) " HDR（源标称）" else ""
                 val display = if (media.uri.startsWith("personal-index:"))
-                    offer.film.subtitle.ifBlank { quality }.take(100) else "个人媒体 · " + quality + hdr
+                    "版本 ${index + 1}" + (offer.resolutionClaim?.let { " · $quality" } ?: "")
+                    else "个人媒体 · " + quality + hdr
                 PlaybackLine(id, display, media.uri)
             }
             PlaybackEpisode(ordinal,
-                if (!tv) "正片" else if (coordinate.first > 0 && coordinate.second > 0)
+                if (!tv) "正片" else if (coordinate.second > 0 &&
+                    (coordinate.first > 0 || entries.first().first.season == 0))
                     "S" + coordinate.first + "E" + coordinate.second
                 else if (coordinate.second > 0) "第${coordinate.second}集"
                 else entries.first().first.film.subtitle.ifBlank { entries.first().first.film.title },
