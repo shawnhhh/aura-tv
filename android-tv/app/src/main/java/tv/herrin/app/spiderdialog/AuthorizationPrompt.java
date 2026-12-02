@@ -18,7 +18,7 @@ public final class AuthorizationPrompt {
         return instruction(qr, original, false);
     }
 
-    static String instruction(String qr, String original, boolean hasImage) {
+    public static String instruction(String qr, String original, boolean hasImage) {
         boolean scanning = qr != null && !qr.isBlank() || hasImage && original != null && SCAN.matcher(original).find();
         String provider = provider(qr);
         if (provider != null) return "请使用" + provider + "扫码授权";
