@@ -2787,10 +2787,12 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val currentEpisode = film.playbackEpisodes.firstOrNull { it.number == episode }
     val currentLines = currentEpisode?.lines.orEmpty()
-    val personalConnectionNames by produceState<Map<String, String>>(emptyMap(), personalSourceConfigEpoch) {
-        value = withContext(Dispatchers.IO) {
+    var personalConnectionNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(context, personalSourceConfigEpoch) {
+        val connectionNames = withContext(Dispatchers.IO) {
             PersonalLibrary(context).connections.list().filter { it.enabled }.associate { it.id to it.name }
         }
+        personalConnectionNames = connectionNames
     }
     val localIndexLayout = remember(film, personalConnectionNames) {
         PersonalMediaPlaybackEntry.snapshot(film, personalConnectionNames)
