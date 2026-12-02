@@ -86,6 +86,7 @@ internal class PersonalMetadataScraper(
             "SEASON" to (parsed.season ?: -1).toLong(), "EPISODE" to (parsed.episode ?: -1).toLong(),
             identity = row.getString("id"), evidence = JSONObject()
                 .put("original", DiagnosticPrivacy.sample(row.getString("name")))
+                .put("directory", DiagnosticPrivacy.sample(row.getString("path").substringBeforeLast('/', "")))
                 .put("title", DiagnosticPrivacy.sample(parsed.title))
                 .put("aliases", JSONArray(parsed.aliases.map(DiagnosticPrivacy::sample))))
         val candidate: Film?
@@ -128,6 +129,26 @@ internal class PersonalMetadataScraper(
                         cached
                     } else {
                         val result = match(names, year, type)
+                        val candidates = result.evidence
+                        RuntimeDiagnostics.record("SCRAPING", "MATCH_DECISION",
+                            "CANDIDATES" to candidates.size.toLong(), identity = row.getString("id"),
+                            evidence = JSONObject().put("reason", result.reason)
+                                .put("algorithm", "multi-evidence-v1")
+                                .put("expectedNames", JSONArray(names.map(DiagnosticPrivacy::sample)))
+                                .put("expectedYear", year ?: JSONObject.NULL)
+                                .put("expectedType", type ?: JSONObject.NULL))
+                        // Emit separate bounded records so a large candidate set
+                        // cannot make the complete evidence exceed the event limit.
+                        for (item in candidates) {
+                            RuntimeDiagnostics.record("SCRAPING", "MATCH_CANDIDATE",
+                                "TMDB" to item.id.toLong(), "SCORE" to item.score.toLong(),
+                                "SIMILARITY" to item.titleSimilarity.toLong(),
+                                "SUPPORTING_NAMES" to item.supportingNames.toLong(),
+                                identity = row.getString("id"),
+                                evidence = JSONObject().put("type", item.type).put("reason", item.reason)
+                                    .put("yearMatch", item.yearMatch).put("typeMatch", item.typeMatch)
+                                    .put("selected", result.film?.let(discovery::identity) == (item.type to item.id)))
+                        }
                         if (result.ambiguous) return "SCRAPE_AMBIGUOUS"
                         candidate = result.film ?: return "SCRAPE_NO_MATCH"
                         discovery.identity(candidate) ?: return "SCRAPE_INVALID_ID"
@@ -173,15 +194,17 @@ internal class PersonalMetadataScraper(
         val collected = mutableListOf<Film>()
         collected += search(primary, "zh-CN")
         val initial = PersonalMediaMatching.decide(names, year, type, collected, discovery, allowApproximate = false)
-        if (initial.film != null || initial.ambiguous) return initial
+        if (initial.ambiguous || (initial.film != null && year != null && type != null)) return initial
         // Original and alternative localized titles, with a strict per-work request cap.
         val secondary = names.drop(1).firstOrNull() ?: primary
         collected += search(secondary, "en-US")
         collected += search(primary, "zh-TW")
+        // A third independently parsed name may be the only localized title.
+        names.getOrNull(2)?.takeIf { it != primary && it != secondary }?.let { collected += search(it, "zh-CN") }
         val words = primary.trim().split(Regex("""\s+"""))
         if (words.size >= 3 && words.all { it.matches(Regex("[A-Za-z]+")) })
             collected += search(words.dropLast(1).joinToString(" "), "en-US")
-        if (year != null && type != null && primary.length in 4..24 && collected.isEmpty()) {
+        if (primary.length in 5..24 && collected.isEmpty()) {
             // Broaden the query only. Matching still requires the same release
             // year, media type and full title evidence.
             val prefix = primary.dropLast(1).trim()
