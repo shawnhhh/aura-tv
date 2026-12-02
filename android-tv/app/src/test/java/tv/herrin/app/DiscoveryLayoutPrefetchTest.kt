@@ -243,4 +243,31 @@ class DiscoveryLayoutPrefetchTest {
         assertEquals(4, snapshot.readyRoutes.size)
     }
 
+
+    @Test fun executablePrefetchIsConsumedOnceButVerifiedLayoutSurvivesRebindFailure() = runBlocking {
+        var reads = 0
+        var fail = false
+        val node = HerrinSourceDiscovery.Node("node", "CMS", HerrinSourceType.TVBOX_CMS,
+            { listOf(offer("a")) }, {
+                reads++
+                if (fail) null else detail(it, 2)
+            })
+        val service = HerrinSourceDiscovery()
+        var snapshot = HerrinSourceDiscovery.Snapshot("", 0)
+        service.search("r", listOf(node), null, Mutex()) { snapshot = it }
+        val hit = snapshot.readyHits.single()
+        assertEquals(1, reads)
+        assertNotNull(service.recentDetail("r", hit))
+        assertNull(service.recentDetail("r", hit))
+        fail = true
+        assertNull(hit.loadDetails())
+        assertEquals(2, reads)
+        service.discardLiveDetail("r", hit.key)
+        service.search("r", listOf(node), null, Mutex()) { snapshot = it }
+        assertEquals(2, reads)
+        assertEquals(listOf(hit.key), snapshot.readyHits.map { it.key })
+        fail = false
+        assertNotNull(hit.loadDetails())
+        assertEquals(3, reads)
+    }
 }
