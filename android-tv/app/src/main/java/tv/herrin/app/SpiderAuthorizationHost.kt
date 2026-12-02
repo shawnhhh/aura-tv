@@ -111,16 +111,16 @@ internal fun SpiderAuthorizationHost() {
             .testTag("spider-authorization-dialog"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(if (bitmap != null) "扫码授权" else "网盘访问授权",
                 style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = "授权二维码",
+                modifier = Modifier.size(240.dp).testTag("spider-authorization-qr"))
             Text(current.options.instruction.ifBlank {
                 when {
                     current.options.inputs.isNotEmpty() -> "请填写来源要求的授权信息。"
-                    bitmap != null -> "请按来源要求扫描二维码。"
+                    bitmap != null -> "请扫描二维码授权"
                     else -> "请按来源要求完成授权。"
                 }
             },
                 color = Color.White, modifier = Modifier.testTag("spider-authorization-status"))
-            if (bitmap != null) Image(bitmap.asImageBitmap(), contentDescription = "授权二维码",
-                modifier = Modifier.size(240.dp).testTag("spider-authorization-qr"))
             current.options.inputs.forEachIndexed { index, input ->
                 if(input.type == "select") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
