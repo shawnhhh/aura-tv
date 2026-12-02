@@ -28,6 +28,7 @@ class P0RecentPlaybackReturnTest {
             val inst=InstrumentationRegistry.getInstrumentation()
             val c=inst.targetContext
             HerrinPlaybackDiagnosticJournal.clear()
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             c.getSharedPreferences("herrin-watch-history",0).edit().clear().commit()
             java.io.File(c.filesDir,"tmdb-home-pages").deleteRecursively(); clearTmdbBrowseTestCache(c)
@@ -62,6 +63,7 @@ class P0RecentPlaybackReturnTest {
         override fun after() {
             server.shutdown()
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             c.getSharedPreferences("herrin-watch-history",0).edit().clear().commit()
         }

@@ -50,6 +50,12 @@ jobs:
           ram-size: 3072M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: |
+            # API 34 uses a phone image; match the existing TV-sized startup viewport
+            # so the D-pad test operates on visible TV cards, not a phone-density rail.
+            if [ "${{ inputs.api_level }}" = "34" ]; then
+              adb shell wm size 1920x1080
+              adb shell wm density 240
+            fi
             gradle --max-workers=2 :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=${{ inputs.test_classes }}"
             mkdir -p build
             adb logcat -d -v raw -s HerrinZipFixture:I '*:S' > build/herrin-zip-sample.log

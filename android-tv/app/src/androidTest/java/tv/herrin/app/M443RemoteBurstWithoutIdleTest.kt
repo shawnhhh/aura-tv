@@ -22,8 +22,11 @@ import org.junit.runner.RunWith
 class M443RemoteBurstWithoutIdleTest {
     @get:Rule(order = 0) val reset = object : ExternalResource() {
         override fun before() {
-            InstrumentationRegistry.getInstrumentation().targetContext
-                .getSharedPreferences("herrin", 0).edit().clear().commit()
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            // A new test must reset both stores; production intentionally recovers
+            // committed vault credentials even if the legacy saved marker is absent.
+            HerrinPersonalCredentialStore(context, "tmdb").clear()
+            context.getSharedPreferences("herrin", 0).edit().clear().commit()
         }
     }
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
