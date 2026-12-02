@@ -49,7 +49,7 @@ jobs:
         run: |
           python3 - <<'PYTHON'
           import base64, pathlib, re, zipfile
-          rows = re.findall(r'^ZIP_SAMPLE (\\d+) (\\d+) ([A-Za-z0-9+/=]+)$',
+          rows = re.findall(r'^ZIP_SAMPLE ([0-9]+) ([0-9]+) ([A-Za-z0-9+/=]+)$',
                             pathlib.Path('build/herrin-zip-sample.log').read_text(), re.M)
           assert rows, 'No ZIP sample from the HTTPS instrumentation test'
           expected = int(rows[-1][1])
