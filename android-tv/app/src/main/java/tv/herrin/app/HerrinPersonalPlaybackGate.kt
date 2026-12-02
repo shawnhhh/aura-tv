@@ -5,7 +5,7 @@ import kotlinx.coroutines.*
 
 /** Playback stage only. Discovery/episode listing never probes a whole library. */
 internal suspend fun verifySelectedPersonalMedia(media: PlaybackMedia): PlaybackResult = withContext(Dispatchers.IO) {
-    val begin = android.os.SystemClock.elapsedRealtime()
+    val begin = System.nanoTime()
     try {
         val selected = withTimeoutOrNull(8_000) {
             val resolved = HerrinPersonalMediaProbe(strictHttpFailure=true).resolve(media)
@@ -13,7 +13,7 @@ internal suspend fun verifySelectedPersonalMedia(media: PlaybackMedia): Playback
             resolved.takeIf { HerrinRemoteMediaProbe(authorizeLocal={it==resolved.uri},strictHttpFailure=true).canRead(resolved) }
         }
         RuntimeDiagnostics.record("PERSONAL", if (selected != null) "MEDIA_PREPARED" else "MEDIA_PREPARE_REJECTED",
-            "MS" to (android.os.SystemClock.elapsedRealtime() - begin))
+            "MS" to ((System.nanoTime() - begin) / 1_000_000L))
         if (selected != null) PlaybackResult.Ready(selected)
         else PlaybackResult.Unavailable("PERSONAL_READ_FAILED")
     } catch(cancelled: CancellationException) { throw cancelled

@@ -33,7 +33,11 @@ public final class AuthorizationPrompt {
                     if (matched != null) { matched = null; break; }
                     matched = name;
                 }
-                return matched != null ? "请使用" + matched + "扫码授权" : "请扫描二维码授权";
+                if (matched != null) return "请使用" + matched + "扫码授权";
+                // Some unknown providers require their own app, even though
+                // the host cannot identify which one. Keep that operation.
+                if (text.contains("来源应用") && SCAN.matcher(text).find()) return "请打开来源应用扫码。";
+                return "请扫描二维码授权";
             }
             for (String clause : text.split("[\\r\\n。；;，,]+")) {
                 String clean = clause.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
