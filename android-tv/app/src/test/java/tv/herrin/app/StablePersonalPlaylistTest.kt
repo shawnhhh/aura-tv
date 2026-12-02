@@ -35,4 +35,17 @@ class StablePersonalPlaylistTest {
         assertEquals(1, playlist.episodes.single().lines.map { it.title }.distinct().size)
         assertEquals(2, playlist.episodes.single().lines.map { it.id }.distinct().size)
     }
+
+    @Test fun explicitSpecialsKeepSeasonZeroAndDistinctVersionRoutes() {
+        val playlist = HerrinPersonalPlaylistBuilder.createStable(
+            listOf(offer("a", 0, 2).copy(resolutionClaim = 2160), offer("b", 0, 2))) {
+            PlaybackResult.Ready(PlaybackMedia("personal-index:${it.film.id}"))
+        }
+        val episode = playlist.episodes.single()
+        assertEquals("S0E2", episode.title)
+        assertEquals(listOf("版本 1 · 4K", "版本 2"), episode.lines.map { it.title })
+        assertEquals(2, playlist.mediaByLine.size)
+        assertTrue(episode.lines.none { it.title.contains("file-") })
+        assertEquals(0, SeasonEpisodes.explicitEpisode(episode.title, allowSpecials = true)?.first)
+    }
 }
