@@ -41,19 +41,25 @@ internal class PersonalMetadataScraper(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (auth: ArtworkAuthenticationFailure) {
+                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_AUTH_FAILED", identity = row.getString("id"), error = auth, level = "ERROR")
                 log("SCRAPE_AUTH_FAILED")
                 stopped = true
                 return false
             } catch (limited: ArtworkRateLimitFailure) {
+                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RATE_LIMITED", identity = row.getString("id"), error = limited, level = "WARN")
                 log("SCRAPE_RATE_LIMITED")
                 stopped = true
                 return false
             } catch (http: ArtworkHttpStatusFailure) {
+                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_HTTP_FAILURE", "STATUS" to http.status.toLong(),
+                    identity = row.getString("id"), error = http, level = "WARN")
                 log("SCRAPE_HTTP_${http.status}")
                 "SCRAPE_HTTP_FAILURE"
-            } catch (_: java.io.IOException) {
+            } catch (failure: java.io.IOException) {
+                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_NETWORK_FAILURE", identity = row.getString("id"), error = failure, level = "WARN")
                 "SCRAPE_NETWORK_FAILURE"
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RESPONSE_INVALID", identity = row.getString("id"), error = failure, level = "ERROR")
                 "SCRAPE_RESPONSE_INVALID"
             }
             coroutineContext.ensureActive()
@@ -151,6 +157,8 @@ internal class PersonalMetadataScraper(
                     external
                 } else {
                     if (parsed.imdb == null && index.reuseWorkMetadata(row)) {
+                        RuntimeDiagnostics.record("SCRAPING", "MATCH_REUSED_WORK", identity = row.getString("id"),
+                            evidence = JSONObject().put("workKey", DiagnosticPrivacy.identity(row.optString("work_key"))))
                         publish()
                         return null
                     }
@@ -159,6 +167,8 @@ internal class PersonalMetadataScraper(
                     val year = if (type == "tv") parsed.seriesYear else row.optInt("year").takeIf { it > 0 }
                     val cached = names.singleOrNull()?.let { name -> year?.let { index.verifiedIdentity(name, it, type) } }
                     if (cached != null) {
+                        RuntimeDiagnostics.record("SCRAPING", "MATCH_REUSED_OFFICIAL_NAME", "TMDB" to cached.second.toLong(),
+                            identity = row.getString("id"), evidence = JSONObject().put("type", cached.first))
                         candidate = null
                         cached
                     } else {
@@ -283,6 +293,11 @@ internal class PersonalMetadataScraper(
     private suspend fun official(identity: Pair<String, Int>): Film? {
         details[identity]?.let { return it }
         val result = paced { discovery.identified(identity.first, identity.second, token) } ?: return null
+        if (discovery.identity(result) != identity) {
+            RuntimeDiagnostics.record("SCRAPING", "OFFICIAL_IDENTITY_MISMATCH", "EXPECTED_ID" to identity.second.toLong(),
+                "RETURNED_ID" to (discovery.identity(result)?.second ?: 0).toLong(), level = "WARN")
+            return null
+        }
         if (details.size >= 128) details.remove(details.keys.first())
         details[identity] = result
         return result
