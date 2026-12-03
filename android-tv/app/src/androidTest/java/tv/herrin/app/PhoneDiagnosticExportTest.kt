@@ -157,6 +157,11 @@ class PhoneDiagnosticExportTest {
             val counts = manifest.getJSONObject("moduleCounts")
             assertTrue(counts.getInt("PLAYBACK") >= 2)
             assertEquals(0, counts.getInt("GROUPING"))
+            val exceptions = manifest.getJSONObject("exceptionCounts")
+            assertEquals(counts.getInt("EXCEPTIONS"), exceptions.getInt("original"))
+            assertTrue(exceptions.getInt("derived") >= 1)
+            assertEquals(files.getValue("exceptions.jsonl").decodeToString().lineSequence().count { it.isNotBlank() },
+                exceptions.getInt("total"))
             val unobserved = manifest.getJSONArray("unobservedModules")
             assertTrue((0 until unobserved.length()).any { unobserved.getString(it) == "GROUPING" })
             assertFalse((0 until unobserved.length()).any { unobserved.getString(it) == "PLAYBACK" })

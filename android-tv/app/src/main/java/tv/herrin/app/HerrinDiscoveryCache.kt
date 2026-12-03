@@ -176,6 +176,8 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
         } ?: fallback
         internal fun stableNode(node: HerrinSourceDiscovery.Node) = SourceHealthIndex.digest(node.id)
         internal fun work(identity: HerrinFilmIdentity, root: String) = SourceHealthIndex.digest(
-            listOf(identity.mediaType, identity.tmdbId, identity.season, identity.episode, root).joinToString("\u0000"))
+            listOf(identity.mediaType, identity.personalWorkKey ?: identity.tmdbId ?: listOf(
+                identity.names.firstOrNull()?.let(ArtworkTitle::normalize), identity.year
+            ).joinToString(":"), identity.season, identity.episode, root).joinToString("\u0000"))
     }
 }

@@ -16,11 +16,18 @@ internal object RemoteInteractionDiagnostics {
         @Volatile var drawUs: Long? = null
         @Volatile var handled = false
         @Volatile var superseded = false
+        @Volatile var endedBy: String? = null
         var target: Any? = null
     }
 
     private val inputs = ArrayDeque<Input>()
     private val frames = ArrayDeque<Long>()
+    private const val INPUT_WINDOW = 512
+    private const val FRAME_WINDOW = 600
+    private const val SLOW_US = 300_000L
+    private var totalFrames = 0L
+    private var recentLongFrames = 0
+    private val overBudget = ArrayDeque<Boolean>()
     private var page = "startup"
     private var display = ""
     private var serial = 0L
@@ -34,7 +41,7 @@ internal object RemoteInteractionDiagnostics {
     @Synchronized fun page(screen: String, category: String) {
         val next = if (screen == "browse") "$screen/$category" else screen
         if (next == page) return
-        pending?.takeIf { it.drawUs == null }?.superseded = true
+        pending?.endedBy = "page_change"
         pending = null
         page = next
     }
@@ -51,18 +58,25 @@ internal object RemoteInteractionDiagnostics {
             key != KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) return null
         val now = System.nanoTime()
         val direction = key in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT
-        val reversed = direction && now - previousDown in 0..400_000_000L &&
+        val reversed = direction && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            now - previousDown in 0..750_000_000L &&
             (formerDirection == key - 1 && (key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_DPAD_RIGHT) ||
                 key == formerDirection - 1 && (formerDirection == KeyEvent.KEYCODE_DPAD_DOWN || formerDirection == KeyEvent.KEYCODE_DPAD_RIGHT))
         val input = Input(++serial, key, event.action, event.repeatCount,
             (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L), now, page, reversed)
-        if (inputs.size >= 512) inputs.removeFirst()
+        if (inputs.size >= INPUT_WINDOW) inputs.removeFirst()
         inputs.addLast(input)
         if (direction && event.action == KeyEvent.ACTION_DOWN) {
-            pending?.takeIf { it.drawUs == null }?.let { it.superseded = true; pendingReplaced++ }
+            pending?.takeIf { it.drawUs == null }?.let {
+                it.superseded = true
+                it.endedBy = "next_direction"
+                pendingReplaced++
+            }
             pending = input
-            formerDirection = key
-            previousDown = now
+            if (event.repeatCount == 0) {
+                formerDirection = key
+                previousDown = now
+            }
         }
         return input
     }
@@ -86,7 +100,7 @@ internal object RemoteInteractionDiagnostics {
     @Synchronized fun focused(target: Any) {
         val input = pending ?: return
         val elapsed = (System.nanoTime() - input.running) / 1000
-        if (elapsed !in 0..300_000) return
+        if (elapsed < 0 || input.focusUs != null) return
         input.target = target
         input.focusUs = elapsed
     }
@@ -95,16 +109,26 @@ internal object RemoteInteractionDiagnostics {
         val input = pending ?: return
         if (input.target !== target || input.drawUs != null) return
         val elapsed = (System.nanoTime() - input.running) / 1000
-        if (elapsed in 0..300_000) input.drawUs = elapsed
+        if (elapsed >= 0) input.drawUs = elapsed
+        input.endedBy = "target_drawn"
         input.target = null
         pending = null
     }
 
     @Synchronized fun windowFrame(durationNs: Long, budgetNs: Double) {
         if (durationNs <= 0) return
-        if (frames.size >= 600) frames.removeFirst()
+        if (frames.size >= FRAME_WINDOW) {
+            frames.removeFirst()
+            if (overBudget.removeFirst()) recentLongFrames--
+        }
         frames.addLast(durationNs / 1000)
-        if (durationNs > budgetNs) frameBudgetExceeded++
+        val late = durationNs > budgetNs
+        overBudget.addLast(late)
+        totalFrames++
+        if (late) {
+            frameBudgetExceeded++
+            recentLongFrames++
+        }
     }
 
     internal fun distribution(values: List<Long>): JSONObject {
@@ -115,14 +139,34 @@ internal object RemoteInteractionDiagnostics {
     }
 
     private data class Snapshot(val recent: List<Input>, val frames: List<Long>, val page: String, val display: String,
-                                val count: Long, val handled: Long, val replaced: Long, val longFrames: Long)
+                                val count: Long, val handled: Long, val replaced: Long, val longFrames: Long,
+                                val totalFrames: Long, val recentLongFrames: Int, val pending: Input?)
     fun summary(): JSONObject {
         // Keep the focus/input lock out of sorting and report serialization.
         val snapshot = synchronized(this) {
-            Snapshot(inputs.toList(), frames.toList(), page, display, serial, handledCount, pendingReplaced, frameBudgetExceeded)
+            Snapshot(inputs.toList(), frames.toList(), page, display, serial, handledCount, pendingReplaced,
+                frameBudgetExceeded, totalFrames, recentLongFrames, pending)
         }
         val recent = snapshot.recent
         val down = recent.filter { it.action == KeyEvent.ACTION_DOWN }
+        val directionDown = down.filter { it.key in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT }
+        val now = System.nanoTime()
+        val coverage = JSONObject()
+            .put("inputCapacity", INPUT_WINDOW).put("retainedInputs", recent.size)
+            .put("firstId", recent.firstOrNull()?.sequence).put("lastId", recent.lastOrNull()?.sequence)
+            .put("down", down.size).put("up", recent.count { it.action == KeyEvent.ACTION_UP })
+            .put("repeatedDown", down.count { it.repeats > 0 }).put("directionDown", directionDown.size)
+            .put("focusObserved", directionDown.count { it.focusUs != null })
+            .put("focusNotObserved", directionDown.count { it.focusUs == null })
+            .put("drawNotObservedAfterFocus", directionDown.count { it.focusUs != null && it.drawUs == null })
+            .put("superseded", directionDown.count { it.superseded })
+            .put("pageChange", directionDown.count { it.endedBy == "page_change" })
+            .put("dispatchReturnedFalse", recent.count { it.dispatchUs != null && !it.handled })
+            .put("unfinishedDirection", if (snapshot.pending != null) 1 else 0)
+            .put("pendingOver300ms", snapshot.pending?.let { now - it.running > SLOW_US * 1000L } == true)
+            .put("focusOver300ms", down.count { (it.focusUs ?: 0L) > SLOW_US })
+            .put("drawOver300ms", down.count { (it.drawUs ?: 0L) > SLOW_US })
+            .put("directionWithoutFocus", directionDown.count { it.focusUs == null && it.endedBy != null })
         val detail = recent.filter { it.dispatchUs != null && it.sequence % 32 == 0L ||
             it.superseded && (it.dispatchUs ?: 0L) > 16_000 ||
             (it.drawUs ?: 0L) >= 50_000 || it.reverse }.takeLast(64)
@@ -130,7 +174,10 @@ internal object RemoteInteractionDiagnostics {
             .put("eventCount", snapshot.count).put("handled", snapshot.handled)
             .put("unhandled", snapshot.count - snapshot.handled).put("targetsSuperseded", snapshot.replaced)
             .put("screenPresentation", "unobservable_without_system_trace")
-            .put("longWindowFrames", snapshot.longFrames)
+            .put("longWindowFrames", snapshot.longFrames).put("totalWindowFrames", snapshot.totalFrames)
+            .put("recentLongWindowFrames", snapshot.recentLongFrames)
+            .put("windowFrameCapacity", FRAME_WINDOW)
+            .put("coverage", coverage)
             .put("delivery", distribution(recent.map { it.deliveryMs * 1000 }))
             .put("dispatch", distribution(recent.mapNotNull { it.dispatchUs }))
             .put("focus", distribution(down.mapNotNull { it.focusUs }))
@@ -141,7 +188,7 @@ internal object RemoteInteractionDiagnostics {
                 JSONObject().put("id", input.sequence).put("page", input.page).put("key", input.key)
                     .put("action", input.action).put("repeat", input.repeats).put("deliveryUs", input.deliveryMs * 1000)
                     .put("dispatchUs", input.dispatchUs).put("focusUs", input.focusUs).put("cpuDrawUs", input.drawUs)
-                    .put("handled", input.handled).put("superseded", input.superseded).put("reverse", input.reverse)
+                    .put("endedBy", input.endedBy).put("handled", input.handled).put("superseded", input.superseded).put("reverse", input.reverse)
             }))
     }
 }

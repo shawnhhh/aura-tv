@@ -42,6 +42,8 @@ REQUIRED_CLASSES = (
     "M438SingleWarehousePerformanceTest",
     "M442RemoteBurstPerformanceTest",
     "M443RemoteBurstWithoutIdleTest",
+    "DecemberThreeLibraryTest",
+    "DecemberThreeDetailTest",
     "M445FrameBaselineTest",
     "M449SettingsNoIdleBurstTest",
     "M453BufferingRemoteFocusInstrumentedTest",

@@ -61,6 +61,7 @@ internal object DiagnosticExport {
             var rotations = 0L
             var evictedBytes = 0L
             var unreadableRecords = 0L
+            var derivedExceptions = 0
             val paths = sections.values.associateWith { File(scratch, it) }.toMutableMap()
             paths["runtime.log"] = File(scratch, "runtime.log")
             val writers = paths.mapValues { it.value.bufferedWriter() }
@@ -82,15 +83,23 @@ internal object DiagnosticExport {
                         first = minOf(first, time)
                         last = maxOf(last, time)
                         counts[module] = (counts[module] ?: 0) + 1
-                        if (!includeMedia && module == "SCRAPING" && event.optString("event") == "NAME_PARSED") {
-                            for (key in listOf("original", "relativePath", "directoryTitle", "fileTitle"))
-                                event.optJSONObject("evidence")?.remove(key)
+                        if (!includeMedia && module == "SCRAPING") {
+                            val evidence = event.optJSONObject("evidence")
+                            for (key in listOf("original", "relativePath", "directoryTitle", "fileTitle",
+                                    "expectedNames", "query", "directoryKey"))
+                                evidence?.remove(key)
+                            if (event.optString("event") == "NAME_PARSED") {
+                                evidence?.remove("title")
+                                evidence?.remove("aliases")
+                            }
                         }
                         val line = event.toString()
                         writers.getValue("runtime.log").appendLine(line)
                         writers.getValue(file).appendLine(line)
-                        if (module != "EXCEPTIONS" && event.has("causeChain"))
+                        if (module != "EXCEPTIONS" && event.has("causeChain")) {
                             writers.getValue("exceptions.jsonl").appendLine(line)
+                            derivedExceptions++
+                        }
                     }
                     unreadableRecords = snapshot.unreadableRecords
                 }
@@ -136,6 +145,7 @@ internal object DiagnosticExport {
                     appendLine("HERRIN ${BuildConfig.VERSION_NAME} ${BuildConfig.SOURCE_COMMIT}")
                     appendLine("记录范围：${if (session.isEmpty()) "全部保留日志" else "所选会话"}")
                     counts.forEach { (name, count) -> appendLine("$name $count") }
+                    appendLine("异常文件：原始模块 ${counts.getValue("EXCEPTIONS")}，其他模块派生 $derivedExceptions")
                     appendLine("队列丢弃 $dropped，已记录轮转 $rotations，较早文件淘汰字节 $evictedBytes")
                     if (unobserved.isNotEmpty()) appendLine("本次未观测模块：" + unobserved.joinToString("、"))
                     if (includeMedia) appendLine("私人媒体清单 " + mediaReport.toString())
@@ -169,6 +179,8 @@ internal object DiagnosticExport {
                     .put("startedMs", first.takeUnless { it == Long.MAX_VALUE } ?: 0L)
                     .put("endedMs", last).put("exportedMs", System.currentTimeMillis())
                     .put("session", session.ifEmpty { null }).put("moduleCounts", JSONObject(counts))
+                    .put("exceptionCounts", JSONObject().put("original", counts.getValue("EXCEPTIONS"))
+                        .put("derived", derivedExceptions).put("total", counts.getValue("EXCEPTIONS") + derivedExceptions))
                     .put("unobservedModules", JSONArray(unobserved))
                     .put("knownMissing", JSONArray(knownMissing)).put("reportedDrops", dropped)
                     .put("reportedRotations", rotations).put("reportedEvictedBytes", evictedBytes)

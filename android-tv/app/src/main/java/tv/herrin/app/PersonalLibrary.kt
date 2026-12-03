@@ -26,10 +26,13 @@ internal class PersonalLibrary(context: Context) {
                 index.candidates(c.id, identity).mapNotNull { row ->
                     if(row.getString("folder") !in enabled || (row.getString("type") == "video" && row.optInt("tmdb") <= 0)) return@mapNotNull null
                     val offer = offer(c, row, id)
-                    if(row.optInt("tmdb") > 0) offer.takeIf { row.optInt("tmdb") == identity.tmdbId && offer.mediaType == identity.mediaType }?.let {
+                    val sameWork = identity.personalWorkKey != null && identity.personalWorkKey == row.optString("work_key")
+                    val rowId = row.optInt("tmdb").takeIf { it > 0 }
+                    if (offer.mediaType == identity.mediaType &&
+                        (rowId != null && rowId == identity.tmdbId || sameWork && rowId == null)) offer.let {
                         it.copy(film = it.film.copy(title = identity.names.first(), year = identity.year?.toString().orEmpty()))
                     }
-                    else offer.takeIf { HerrinFilmIdentityMatch.matches(identity, it) }
+                    else offer.takeIf { rowId == null && HerrinFilmIdentityMatch.matches(identity, it) }
                 }
             }
             override fun episodeMedia(offer: HerrinSourceMovie): PlaybackResult =

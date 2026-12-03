@@ -46,12 +46,14 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         onDispose { lease?.close() }
     }
     LaunchedEffect(Unit) {
+        val startupSession = StartupTiming.session
         val prepared = withContext(Dispatchers.IO) {
             coroutineScope {
                 fun <T> stage(name: String, work: () -> T): T {
                     val started = System.nanoTime()
                     return try { work() } finally {
-                        RuntimeDiagnostics.record("STARTUP", name, "MS" to (System.nanoTime() - started) / 1_000_000)
+                        RuntimeDiagnostics.record("STARTUP", name, "MS" to (System.nanoTime() - started) / 1_000_000,
+                            session = startupSession)
                     }
                 }
                 val profiles = async { stage("CATALOG_PROFILES_PREPARED") {
@@ -60,11 +62,9 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
                 val preferences = async { stage("PREFERENCES_PREPARED") {
                     Preferences(context).apply { tmdbReadToken }
                 } }
-                val text = async { stage("TEXT_PREPARED") { runCatching { prepareStartupText() } } }
                 val prefs = preferences.await()
                 val reduced = prefs.reducedMotion
                 val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
-                text.await()
                 Triple(profiles.await(), prefs, reduced to allowSkip)
             }
         }
@@ -78,6 +78,16 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             state.reduced = motion.first
             state.allowSkip = motion.second
             state.preferences = prefs
+        }
+    }
+    LaunchedEffect(state.prepareHome) {
+        if (!state.prepareHome) return@LaunchedEffect
+        val startupSession = StartupTiming.session
+        withContext(Dispatchers.IO) {
+            val started = System.nanoTime()
+            val prepared = runCatching { prepareStartupText() }.isSuccess
+            RuntimeDiagnostics.record("STARTUP", "TEXT_PREPARED", "MS" to (System.nanoTime() - started) / 1_000_000,
+                "READY" to if (prepared) 1L else 0L, session = startupSession)
         }
     }
     LaunchedEffect(state.showing) {

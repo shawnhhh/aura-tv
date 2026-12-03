@@ -26,10 +26,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -70,7 +72,10 @@ fun FilmArtwork(film: Film, modifier: Modifier, contentScale: ContentScale = Con
             val bitmap = poster.asImageBitmap()
             if (poster.width >= 960 && poster.width.toFloat() / poster.height >= 1.28f) {
                 // A real wide backdrop can safely fill the television viewport.
-                Image(bitmap, film.title, Modifier.fillMaxSize().alpha(posterAlpha),
+                Image(bitmap, film.title, Modifier.fillMaxSize().graphicsLayer {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    alpha = posterAlpha
+                },
                     contentScale = ContentScale.Crop)
             } else {
                 // A 32dp full-screen RenderEffect blur forces an expensive
@@ -123,8 +128,18 @@ fun PosterArtwork(film: Film, modifier: Modifier, reduced: Boolean = false) {
             // Fill the entire 217 x 116 dp card; title and release date
             // now overlay its bottom gradient in Poster(), with no opaque footer.
             // Crop from the centre rather than distorting image proportions.
+            val drawReported = remember(poster) { booleanArrayOf(false) }
             Image(poster.asImageBitmap(), film.title,
-                Modifier.fillMaxSize().alpha(posterAlpha)
+                Modifier.fillMaxSize().graphicsLayer {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    alpha = posterAlpha
+                }.drawWithContent {
+                    drawContent()
+                    if (!drawReported[0] && posterAlpha > 0f) {
+                        drawReported[0] = true
+                        RuntimeDiagnostics.record("NAVIGATION", "POSTER_CPU_DRAWN", identity = film.id)
+                    }
+                }
                     .testTag("poster-remote-ready"),
                 contentScale = ContentScale.Crop)
         }
@@ -174,13 +189,17 @@ private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap?
         val target = url ?: return@LaunchedEffect
         val allowHttp = film.id.startsWith("tvbox-") || film.spiderVodId != null
         val cancelled = { requestJob?.isActive == false }
-        val cached = withContext(Dispatchers.IO) { cache.load(target, allowHttp, hero, cancelled, allowNetwork = false) }
+        val cached = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+            cache.load(target, allowHttp, hero, cancelled, allowNetwork = false)
+        }
         if (cached != null) { poster = cached; return@LaunchedEffect }
         if (hero && target.startsWith("https://image.tmdb.org/t/p/original/")) {
-            val preview = withContext(Dispatchers.IO) { cache.load(target.replace("/original/", "/w1280/"), hero = true, cancelled = cancelled) }
+            val preview = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                cache.load(target.replace("/original/", "/w1280/"), hero = true, cancelled = cancelled)
+            }
             if (preview != null) poster = preview
         }
-        val upgraded = withContext(Dispatchers.IO) { cache.load(target, allowHttp, hero, cancelled) }
+        val upgraded = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { cache.load(target, allowHttp, hero, cancelled) }
         if (upgraded != null) poster = upgraded
 
     }
@@ -217,10 +236,19 @@ class AuthorizedPosterCache(
     )
 
     fun load(raw: String, allowHttp: Boolean = false, hero: Boolean = false,
-             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true): Bitmap? = try {
+             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false): Bitmap? = try {
         active.incrementAndGet()
-        try { loadChecked(raw, allowHttp, hero, cancelled, allowNetwork) } finally { active.decrementAndGet() }
-    } catch (_: java.io.IOException) { null }
+        try { loadChecked(raw, allowHttp, hero, cancelled, allowNetwork, prefetch) } finally { active.decrementAndGet() }
+    } catch (failure: java.io.IOException) {
+        val event = when {
+            cancelled() || Thread.currentThread().isInterrupted -> "POSTER_CANCELLED"
+            failure is java.net.SocketTimeoutException -> "POSTER_TIMEOUT"
+            else -> "POSTER_IO_FAILED"
+        }
+        RuntimeDiagnostics.record("NAVIGATION", event, error = failure,
+            level = if (event == "POSTER_CANCELLED") "DEBUG" else "WARN")
+        null
+    }
       catch (_: SecurityException) { null }
       catch (_: InterruptedException) { Thread.currentThread().interrupt(); null }
       catch (_: OutOfMemoryError) {
@@ -231,7 +259,7 @@ class AuthorizedPosterCache(
       }
 
     private fun loadChecked(raw: String, allowHttp: Boolean = false, hero: Boolean = false,
-             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true): Bitmap? {
+             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false): Bitmap? {
         if (cancelled()) return null
         val url = (if (allowHttp) TvBoxUrl.normalize(raw, true) else AuthorizedUrls.https(raw))
             ?: return null
@@ -275,9 +303,10 @@ class AuthorizedPosterCache(
             // Limit image network/decoder contention on resource-constrained
             // Android TVs. Do not expose cookies or trigger Spider scripts.
             if (!allowNetwork) return null
-            if (!networkSlots.acquire(hero = hero, cancelled = cancelled)) return null
+            if (!networkSlots.acquire(hero = hero, cancelled = cancelled, prefetch = prefetch)) return null
             try {
                 if (cancelled()) return null
+                val networkStarted = System.nanoTime()
                 val connection = openConnection(url).apply {
                     connectTimeout = 7000
                     readTimeout = 8000
@@ -285,7 +314,12 @@ class AuthorizedPosterCache(
                     setRequestProperty("Accept", "image/jpeg,image/png,image/webp")
                 }
                 try {
-                    if (connection.responseCode != 200) return null
+                    val status = connection.responseCode
+                    if (status != 200) {
+                        RuntimeDiagnostics.record("NAVIGATION", "POSTER_HTTP_FAILED", "HTTP" to status.toLong(),
+                            "MS" to (System.nanoTime() - networkStarted) / 1_000_000, level = "WARN")
+                        return null
+                    }
                     val type = connection.contentType?.lowercase()?.substringBefore(';') ?: return null
                     if (type !in setOf("image/jpeg", "image/png", "image/webp")) return null
                     val data = java.io.ByteArrayOutputStream()
@@ -301,7 +335,13 @@ class AuthorizedPosterCache(
                     }
                     val bytes = data.toByteArray()
                     if (cancelled()) return null
-                    val bitmap = decode(bytes, hero, cancelled) ?: return null
+                    val networkMs = (System.nanoTime() - networkStarted) / 1_000_000
+                    val decodeStarted = System.nanoTime()
+                    val bitmap = decode(bytes, hero, cancelled)
+                    RuntimeDiagnostics.record("NAVIGATION", if (bitmap == null) "POSTER_DECODE_UNAVAILABLE" else "POSTER_DECODED",
+                        "NETWORK_MS" to networkMs, "DECODE_MS" to (System.nanoTime() - decodeStarted) / 1_000_000,
+                        "BYTES" to bytes.size.toLong(), "PREFETCH" to if (prefetch) 1L else 0L)
+                    if (bitmap == null) return null
                     if (cancelled()) {
                         bitmap.recycle()
                         return null

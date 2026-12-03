@@ -580,9 +580,16 @@ internal object NetworkArtworkFetcher : ArtworkJsonFetcher {
                 data.toString(Charsets.UTF_8.name())
             }
         } catch (error: java.io.IOException) {
-            RuntimeDiagnostics.record("NAVIGATION", "TMDB_HTTP_FAILURE",
+            val event = when {
+                Thread.currentThread().isInterrupted -> "TMDB_REQUEST_CANCELLED"
+                error is java.net.SocketTimeoutException -> "TMDB_HTTP_TIMEOUT"
+                error is java.io.InterruptedIOException -> "TMDB_IO_INTERRUPTED"
+                else -> "TMDB_HTTP_FAILURE"
+            }
+            RuntimeDiagnostics.record("NAVIGATION", event,
                 "MS" to (System.nanoTime() - started) / 1_000_000, session = requestId,
-                identity = java.net.URI(url).path, level = "WARN", error = error)
+                identity = java.net.URI(url).path, level = if (event == "TMDB_REQUEST_CANCELLED") "DEBUG" else "WARN",
+                error = error)
             throw error
         } finally { connection.disconnect() }
     }

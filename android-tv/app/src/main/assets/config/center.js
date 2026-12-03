@@ -301,11 +301,12 @@ ${device.player} · ${(result.retainedBytes/1048576).toFixed(1)} MB · 待写入
   const show=part=>part?.samples?`P50 ${(part.p50/1000).toFixed(1)} / P95 ${(part.p95/1000).toFixed(1)} ms`:'暂无样本';
   metrics.hidden=!stats&&!startup;
   metrics.textContent=[
-   stats&&`遥控器 ${stats.eventCount} 个事件 · ${stats.displayMode}
+   stats&&`遥控器累计 ${stats.eventCount} 个事件 · ${stats.displayMode}
+本次统计 ${stats.coverage?.retainedInputs??'—'} 个输入 · 焦点未观测 ${stats.coverage?.focusNotObserved??'—'} · 已更新焦点但未观测绘制 ${stats.coverage?.drawNotObservedAfterFocus??'—'}
 系统分发 ${show(stats.delivery)} · 应用处理 ${show(stats.dispatch)}
 焦点更新 ${show(stats.focus)} · 焦点 CPU 绘制 ${show(stats.focusCpuDraw)}
-超预算窗口帧 ${stats.longWindowFrames} · 面板呈现时间未观测`,
-   startup&&`冷启动 · 首次 CPU 绘制 ${startup.FIRST_DRAW_MS} ms · 首页可操作 ${startup.MS} ms`
+超预算窗口帧 ${stats.recentLongWindowFrames??stats.longWindowFrames}/${stats.windowFrame?.samples??'—'} · 面板呈现时间未观测`,
+   startup&&`最近一次启动 · 首次 CPU 绘制 ${startup.FIRST_DRAW_MS} ms · 首页可操作 ${startup.MS} ms`
   ].filter(Boolean).join('\n');
 
   const list=$('#diagnostic-events');

@@ -112,7 +112,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision<7 THEN 0 ELSE scrape_next END,identity_revision=7
+                    scrape_next=CASE WHEN identity_revision<8 THEN 0 ELSE scrape_next END,identity_revision=8
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -122,7 +122,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 7)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 8)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -155,8 +155,14 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     fun candidates(connection: String, identity: HerrinFilmIdentity): List<JSONObject> {
         val names = identity.names.take(8).map { "%" + it.replace("%", "\\%").replace("_", "\\_") + "%" }
         val clause = names.joinToString(" OR ") { "title LIKE ? ESCAPE '\\'" }
-        return rows("SELECT * FROM media WHERE connection=? AND status='available' AND (tmdb=? OR ($clause)) LIMIT 200",
-            (listOf(connection, identity.tmdbId.toString()) + names).toTypedArray())
+        val stable = if (identity.personalWorkKey != null || identity.tmdbId != null)
+            rows("""SELECT * FROM media WHERE connection=? AND status='available' AND
+                (tmdb=? OR work_key=?) ORDER BY id LIMIT 10000""",
+                arrayOf(connection, identity.tmdbId?.toString().orEmpty(), identity.personalWorkKey.orEmpty()))
+        else emptyList()
+        val named = rows("SELECT * FROM media WHERE connection=? AND status='available' AND ($clause) LIMIT 200",
+            (listOf(connection) + names).toTypedArray())
+        return (stable + named).distinctBy { it.getString("id") }
     }
     fun unmatched(folder: String, after: String = ""): List<JSONObject> = rows(
         "SELECT * FROM media WHERE folder=? AND id>? AND status='available' AND tmdb IS NULL AND manual=0 ORDER BY id LIMIT 200", arrayOf(folder, after))
@@ -175,7 +181,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<7 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<8 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -185,14 +191,14 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
                 val type = if (folder.type == "auto") if (parsed.season == null && parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 7)
+                    put("identity_revision", 8)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
                         put("season", parsed.season); put("episode", parsed.episode)
                         put("scrape_next", 0L)
                     } else {
-                        if (!row.has("episode") && parsed.episode != null) {
+                        if (parsed.episode != null) {
                             put("season", parsed.season); put("episode", parsed.episode)
                         }
                         if (row.optString("scrape_code") != "IDENTITY_RECHECK" &&
@@ -212,10 +218,15 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         }
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision<7", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<8", arrayOf(row.getString("id")))
             }
+            // A former cursor can point past reparsed files. Let the persisted
+            // queue consume new evidence after any page commits or process death.
+            db.execSQL("UPDATE folders SET scrape_after='' WHERE id=?", arrayOf(folder.id))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        RuntimeDiagnostics.record("PERSONAL", "WORK_LAYOUT_MIGRATED", "FILES" to page.size.toLong(),
+            "REVISION" to 8L, identity = folder.id)
         return page.size
     }
 

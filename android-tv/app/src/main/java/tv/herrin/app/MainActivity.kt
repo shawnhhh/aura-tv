@@ -106,6 +106,9 @@ internal object LaunchMotion {
  * Measure cold starts on TCL separately; Compose timing excludes process spawn. */
 internal object StartupTiming {
     private var startedAt = 0L
+    private var activityCount = 0
+    @Volatile var session = ""; private set
+    @Volatile var launchKind = ""; private set
     @Volatile var lastComposeReadyMs = -1L; private set
     @Volatile private var first = -1L
     @Volatile private var visible = -1L
@@ -117,17 +120,28 @@ internal object StartupTiming {
     @Volatile private var brandHandoff = -1L
     private fun phase(name: String, value: Long) {
         Log.i("HerrinStartupPhase", "phase=$name activity_to_phase_ms=$value")
-        RuntimeDiagnostics.record("STARTUP", name.uppercase(java.util.Locale.ROOT), "MS" to value)
+        RuntimeDiagnostics.record("STARTUP", name.uppercase(java.util.Locale.ROOT), "MS" to value, session = session)
     }
     fun homeStart(){if(homeStarted<0){homeStarted=SystemClock.uptimeMillis()-startedAt;phase("home_init",homeStarted)}}
     fun artworkStart(){if(artworkStarted<0){artworkStarted=SystemClock.uptimeMillis()-startedAt;phase("artwork",artworkStarted)}}
     fun networkStart(){if(networkStarted<0){networkStarted=SystemClock.uptimeMillis()-startedAt;phase("network",networkStarted)}}
     fun brandExit(){if(brandHandoff<0){brandHandoff=SystemClock.uptimeMillis()-startedAt;phase("system_brand_exit",brandHandoff)}}
     fun wordmarkIsComplete()=complete>=0
-    fun start() {
+    fun start(restored: Boolean) {
         startedAt = SystemClock.uptimeMillis()
-        processToActivity = startedAt - android.os.Process.getStartUptimeMillis()
-        phase("process_to_activity", processToActivity)
+        activityCount++
+        session = "startup-${android.os.Process.myPid()}-${startedAt}-${activityCount}"
+        launchKind = when {
+            activityCount == 1 && restored -> "process_recreated"
+            activityCount == 1 -> "process_cold"
+            restored -> "activity_recreated"
+            else -> "activity_warm"
+        }
+        processToActivity = if (activityCount == 1)
+            startedAt - android.os.Process.getStartUptimeMillis() else -1L
+        RuntimeDiagnostics.record("STARTUP", "LAUNCH_STARTED", "COLD_PROCESS" to if (activityCount == 1) 1L else 0L,
+            session = session, evidence = org.json.JSONObject().put("kind", launchKind))
+        if (processToActivity >= 0) phase("process_to_activity", processToActivity)
         first = -1; visible = -1; complete = -1; lastComposeReadyMs = -1
         homeStarted=-1;artworkStarted=-1;networkStarted=-1;brandHandoff=-1
     }
@@ -139,7 +153,8 @@ internal object StartupTiming {
         lastComposeReadyMs = SystemClock.uptimeMillis() - startedAt
         Log.i("HerrinStartup", summary())
         RuntimeDiagnostics.record("STARTUP", "HOME_INTERACTIVE", "MS" to lastComposeReadyMs,
-            "FIRST_DRAW_MS" to first, "FIRST_GLYPH_MS" to visible, "SYSTEM_HANDOFF_MS" to brandHandoff)
+            "FIRST_DRAW_MS" to first, "FIRST_GLYPH_MS" to visible, "SYSTEM_HANDOFF_MS" to brandHandoff,
+            session = session, evidence = org.json.JSONObject().put("kind", launchKind))
     }
     fun summary() = "process_to_activity_ms=$processToActivity activity_to_first_draw_ms=$first " +
         "first_draw_to_wordmark_ms=${if (first >= 0 && visible >= 0) visible-first else -1} " +
@@ -196,7 +211,7 @@ class MainActivity : ComponentActivity() {
         presentation=null
     }
     override fun onCreate(savedInstanceState: Bundle?) {
-        StartupTiming.start()
+        StartupTiming.start(restored = savedInstanceState != null)
         startupWorkLease = StartupBackgroundWork.hold()
         super.onCreate(savedInstanceState)
         val startup=StartupPresentation().apply {
@@ -218,7 +233,7 @@ class MainActivity : ComponentActivity() {
                 startupRoot.post {
                     nativeWordmark.handOff()
                     RuntimeDiagnostics.record("STARTUP", "NATIVE_COMPOSE_HANDOFF",
-                        "ANIMATION_MS" to nativeWordmark.elapsedMs.toLong())
+                        "ANIMATION_MS" to nativeWordmark.elapsedMs.toLong(), session = StartupTiming.session)
                     startup.nativeAnimationTime = null
                     startupRoot.removeView(nativeWordmark)
                     startupWordmark = null
@@ -1540,7 +1555,7 @@ private fun Herrin(startup: StartupPresentation) {
                 val cache = AuthorizedPosterCache(context.applicationContext)
                 for (entry in filmsToWarm) {
                     val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
-                    if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false })
+                    if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
                 }
             }
             HerrinPlaybackDiagnosticJournal.record("CONFIG", "BROWSE_PREFETCH_PAGE",
@@ -1780,7 +1795,16 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.tmdbLookupEpoch++
     }
     PersonalLibraryIndexChanges(personalIndexRevision, screen, tmdbState, currentScreen = { screen })
-    val lookupFilm = tmdbState.tmdbResolved[filmId] ?: (tmdbState.tmdbBrowseIndex + tmdbState.tmdbTop250Films + recentIndexFilms).firstOrNull { it.id == filmId }
+    var detailOrigin by remember { mutableStateOf<Film?>(null) }
+    val lookupFilm = if (screen in setOf("detail", "play-intent", "player")) {
+        tmdbState.tmdbResolved[filmId] ?: detailOrigin?.takeIf { it.id == filmId }
+            ?: tmdbState.tmdbBrowseIndex.firstOrNull { it.id == filmId }
+            ?: tmdbState.tmdbTop250Films.firstOrNull { it.id == filmId }
+            ?: recentIndexFilms.firstOrNull { it.id == filmId }
+    } else null
+    val lookupIdentity = remember(lookupFilm, tmdbDiscovery) {
+        lookupFilm?.let { HerrinDetailSearch.identity(it, tmdbDiscovery.identity(it)) }
+    }
     // Capture the same value as the effect key. Lifecycle observers can publish
     // STARTED during apply, before the old (false-keyed) effect is launched.
     val sourceSearchForeground=tmdbState.sourceForeground
@@ -1790,7 +1814,7 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.sourceDiscoveries[filmId]?.spiderPaused = false
     }
     val playbackRecoveryLookup = screen == "player" && tmdbState.automaticSearch != null
-    LaunchedEffect(detailLookup, playbackRecoveryLookup, filmId, lookupFilm != null, tvBoxSingle,
+    LaunchedEffect(detailLookup, playbackRecoveryLookup, filmId, lookupIdentity != null, tvBoxSingle,
         tvBoxWarehouses, personalSourceConfigEpoch, tmdbState.tmdbLookupEpoch,sourceSearchForeground) {
         val searchTicket=tmdbState.tmdbSearchGeneration.incrementAndGet()
         val consentAtStart=spiderBridge.configurationTicket()
@@ -1803,19 +1827,14 @@ private fun Herrin(startup: StartupPresentation) {
         val recoveryRequest = tmdbState.automaticSearch?.takeIf { it.film == filmId && screen == "player" }
         if (!detailLookup && recoveryRequest == null) return@LaunchedEffect
         val tmdbFilm = lookupFilm
-        val tmdbKey = tmdbFilm?.let(tmdbDiscovery::identity)
-        if (tmdbFilm == null || tmdbKey == null) {
-            RuntimeDiagnostics.record("DETAIL", if (tmdbFilm == null) "LOOKUP_NO_METADATA" else "LOOKUP_NO_TMDB_ID",
+        if (tmdbFilm == null || lookupIdentity == null) {
+            RuntimeDiagnostics.record("DETAIL", if (tmdbFilm == null) "LOOKUP_NO_METADATA" else "LOOKUP_NO_TRUSTED_IDENTITY",
                 identity = filmId)
             return@LaunchedEffect
         }
         val targetId = tmdbFilm.id
-        val searchIdentity = HerrinFilmIdentity(
-            tmdbKey.second, tmdbKey.first,
-            listOf(tmdbFilm.title, tmdbFilm.originalDisplay?.title.orEmpty(), tmdbFilm.subtitle.takeUnless { "集 · " in it }.orEmpty()).filter(String::isNotBlank),
-            tmdbFilm.year.toIntOrNull(), season = recoveryRequest?.coordinate?.season,
-            episode = recoveryRequest?.coordinate?.episode
-        )
+        val searchIdentity = lookupIdentity.copy(season = recoveryRequest?.coordinate?.season,
+            episode = recoveryRequest?.coordinate?.episode)
         val extended=tmdbState.tmdbExtendedRequest==targetId
         tmdbState.tmdbExtendedRequest=null
         // Same film/config resumes the immutable plan after lifecycle cancellation.
@@ -1829,7 +1848,8 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.tmdbSourceStatus = "正在快速检索 SMB／WebDAV及已授权影视点…"
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "TMDB_SEARCH_STARTED")
         val lookupSession = PlaybackDiagnosticSession.newId()
-        RuntimeDiagnostics.record("DETAIL", "LOOKUP_STARTED", identity = targetId,
+        RuntimeDiagnostics.record("DETAIL", "LOOKUP_STARTED", "HAS_TMDB" to if (searchIdentity.tmdbId != null) 1L else 0L,
+            identity = targetId,
             session = lookupSession, parent = playbackDiagnosticId)
         val currentTvbox = tvBoxSingle
         val trustedSpiderRoot = prefs.tvBoxTrustedSpiderRootUrl
@@ -1885,7 +1905,7 @@ private fun Herrin(startup: StartupPresentation) {
                 if (it.apiUrl != null) "cms:" + it.apiUrl else "spider:" + it.key
             }
             val directSites = mutableListOf<TvBoxSite>()
-            val discoveryCms = currentTvbox?.sites.orEmpty().filter { it.apiUrl != null }.map { Triple(approvedRoot, it, currentTvbox) }.toMutableList()
+            val discoveryCms = currentTvbox?.sites.orEmpty().filter { it.apiUrl != null && it.searchable != 0 }.map { Triple(approvedRoot, it, currentTvbox) }.toMutableList()
             // A selected node remains eligible even beyond the fallback fan-out cap.
             preferredSite?.takeIf { it.apiUrl != null }?.let(directSites::add)
             directSites += currentTvbox?.sites?.filter { it.apiUrl != null }.orEmpty().take(100-directSites.size)
@@ -1908,7 +1928,7 @@ private fun Herrin(startup: StartupPresentation) {
                 if (!detailLookup && directSites.size >= 100) break
                 when (val nested = HerrinDiscoveryWarehouses.cached(warehouse.url) ?: tvBoxRepository.forSearch(warehouse.url, tvBoxAllowHttp, allowNetwork = !detailLookup && extended)) {
                     is TvBoxConfig.Single -> {
-                        val cmsSites = nested.sites.filter { it.apiUrl != null }
+                        val cmsSites = nested.sites.filter { it.apiUrl != null && it.searchable != 0 }
                         if (detailLookup) discoveryCms += cmsSites.map { Triple(warehouse.url, it, nested) }
                         else directSites += cmsSites.take(100-directSites.size)
                     }
@@ -1942,17 +1962,22 @@ private fun Herrin(startup: StartupPresentation) {
                 adapters.map{it.id}+authorizedBatchSites.map{"spider:"+it.key})
             if (detailLookup) {
                 val authorizedSpiders = currentTvbox?.sites.orEmpty().filter { site ->
-                    site.spiderApi != null && TvBoxSpiderPolicy.mayRun(false, approvedRoot,
+                    site.searchable != 0 && site.spiderApi != null && TvBoxSpiderPolicy.mayRun(false, approvedRoot,
                         site.jar ?: currentTvbox?.spiderJar.orEmpty(), trustedSpiderRoot, trustedSpiderJar)
                 }
                 val nodes = HerrinDiscoveryNodes.create(adapters.filterIsInstance<HerrinPersonalSource>(),
                     discoveryCms, authorizedSpiders, approvedRoot, currentTvbox, searchIdentity,
-                    tvBoxVodRepo, tvBoxAllowHttp, spiderBridge, consentAtStart)
+                    tvBoxVodRepo, tvBoxAllowHttp, spiderBridge, consentAtStart,
+                    activeScript = approvedSpiderSite?.takeIf { it.scriptApi != null && it.searchable != 0 })
                 val preferredNode = preferredSite?.let { HerrinDiscoveryNodes.id(approvedRoot, it,
                     if(it.spiderApi != null) currentTvbox?.spiderJar else null) }
                 val discovery = tmdbState.discoveryFor(targetId)
                 RuntimeDiagnostics.record("DETAIL", "LOOKUP_PLAN_READY", "NODES" to nodes.size.toLong(),
-                    "WAREHOUSES_PENDING" to unresolvedWarehouses.size.toLong(), identity = targetId, session = lookupSession)
+                    "SITES_IN_ACTIVE_WAREHOUSE" to currentTvbox?.sites.orEmpty().size.toLong(),
+                    "SEARCH_DISABLED" to currentTvbox?.sites.orEmpty().count { it.searchable == 0 }.toLong(),
+                    "CMS" to discoveryCms.size.toLong(), "JAVA_AUTHORIZED" to authorizedSpiders.size.toLong(),
+                    "PERSONAL" to nodes.count { it.bundledPersonalLayout }.toLong(),
+                    "WAREHOUSES" to importedWarehouses.size.toLong(), "WAREHOUSES_PENDING" to unresolvedWarehouses.size.toLong(), identity = targetId, session = lookupSession)
                 val rankedNodes = nodes.map { it to index.rank(it.id) }.sortedByDescending { it.second }.map { it.first }
                 discovery.search(planRevision, rankedNodes, preferredNode,
                     tmdbState.discoverySpiderLock, diagnose = { event ->
@@ -1962,7 +1987,7 @@ private fun Herrin(startup: StartupPresentation) {
                     expand = if(unresolvedWarehouses.isEmpty()) null else { emit ->
                         HerrinDiscoveryWarehouses.expand(unresolvedWarehouses,tvBoxRepository,tvBoxAllowHttp,
                             create = { origin, owner ->
-                                HerrinDiscoveryNodes.create(emptyList(),owner.sites.filter { it.apiUrl != null }.map { Triple(origin,it,owner) },
+                                HerrinDiscoveryNodes.create(emptyList(),owner.sites.filter { it.apiUrl != null && it.searchable != 0 }.map { Triple(origin,it,owner) },
                                     emptyList(),approvedRoot,currentTvbox,searchIdentity,tvBoxVodRepo,tvBoxAllowHttp,spiderBridge,consentAtStart)
                             }, emit = emit)
                     }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot)) { snapshot ->
@@ -2894,10 +2919,14 @@ private fun Herrin(startup: StartupPresentation) {
         }
         personalConnectionNames = connectionNames
     }
-    val localIndexLayout = remember(film, personalConnectionNames) {
-        PersonalMediaPlaybackEntry.snapshot(film, personalConnectionNames)
+    val indexedOrigin = detailOrigin?.takeIf { it.id == film.id && it.id.startsWith("personal-") }
+    val localIndexLayout = remember(indexedOrigin, personalConnectionNames) {
+        indexedOrigin?.let { PersonalMediaPlaybackEntry.snapshot(it, personalConnectionNames) }
     }
-    val sourceLayout = tmdbState.discoveredSources[film.id] ?: localIndexLayout
+    val discoveredLayout = tmdbState.discoveredSources[film.id]
+    val sourceLayout = discoveredLayout?.takeIf { layout ->
+        localIndexLayout == null || !layout.hasRemaining || layout.readyHits.any { it.node.bundledPersonalLayout }
+    } ?: localIndexLayout
     val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
     val readyHit = sourceLayout?.readyHit(cacheSelection)
         ?: sourceLayout?.readyHits?.firstOrNull { it.node.bundledPersonalLayout }
@@ -2906,7 +2935,7 @@ private fun Herrin(startup: StartupPresentation) {
     val personalDetail = readyHit?.node?.bundledPersonalLayout == true || film.id.startsWith("personal-")
     val projectedEpisodes = remember(film.playbackEpisodes, readyHit, localIndexLayout, screen) {
         if (screen == "detail" && readyHit != null) {
-            if (localIndexLayout != null) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
+            if (sourceLayout === localIndexLayout) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
         } else film.playbackEpisodes
     }
     val externalLines = remember(film.cmsVodId, film.spiderVodId, projectedEpisodes, readyHit?.node?.type) {
@@ -3220,6 +3249,7 @@ private fun Herrin(startup: StartupPresentation) {
         screen = "detail"
     }
     fun details(f: Film) {
+        detailOrigin = f
         if (tmdbDiscovery.identity(f) != null) tmdbState.tmdbResolved.putIfAbsent(f.id, f)
         tmdbState.directPlayFilm = null
         tmdbState.discoveryRecovery = null
@@ -3353,7 +3383,7 @@ private fun Herrin(startup: StartupPresentation) {
         episode = number
         line = lineId
         focusId = returnFocus
-        if (localIndexLayout != null) {
+        if (sourceLayout === localIndexLayout) {
             screen = "player"
             return true
         }
@@ -5509,7 +5539,7 @@ private fun Herrin(startup: StartupPresentation) {
                             }
                             }
                         }
-                        if((film.id.startsWith("tmdb-") || localIndexLayout != null) && screen == "detail") {
+                        if((film.id.startsWith("tmdb-") || localIndexLayout != null || lookupIdentity != null) && screen == "detail") {
                             val sourceSnapshot = sourceLayout ?: HerrinSourceDiscovery.Snapshot("pending-" + film.id, 0)
                             sourceSnapshot.let { discovery ->
                                 fun selectLayout(hit: HerrinSourceDiscovery.Hit, selectedLine: String?, first: Boolean = false) {
@@ -5537,7 +5567,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         tmdbState.selectedDiscoveryNode[film.id] = hit.node.id
                                         RuntimeDiagnostics.record("DETAIL", "USER_SOURCE_SELECTED",
                                             "EPISODE" to chosen.number.toLong(), identity = "${hit.key}:$chosenLine")
-                                        if (!same && localIndexLayout == null) {
+                                        if (!same && sourceLayout !== localIndexLayout) {
                                             tmdbState.loadedDiscoveryHits.remove(film.id)
                                             val previous = tmdbState.tmdbResolved[film.id] ?: film
                                             tmdbState.tmdbResolved[film.id] = previous.copy(
@@ -5549,7 +5579,8 @@ private fun Herrin(startup: StartupPresentation) {
                                         line = chosenLine
                                 }
                                 herrinDiscoveryItems(discovery,
-                                    if (discovery.revision.startsWith("pending-")) tmdbState.tmdbSearchRunning else discovery.hasRemaining,
+                                    if (discovery.revision.startsWith("pending-") || sourceLayout === localIndexLayout)
+                                        tmdbState.tmdbSearchRunning && discoveredLayout?.hasRemaining != false else discovery.hasRemaining,
                                     reduceMotion,
                                     select = { hit, chosen -> selectLayout(hit, chosen) },
                                     resume = { failedNode ->
@@ -6301,8 +6332,7 @@ internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: (
         label = "poster-focus-lift")
     // Draw focus instantly, animate only the compositor translation;
     // do not invalidate the image/border for 190ms on every key press.
-    val stroke = if (focused) Color(0xFFF6F7FA) else Color(0x665E6A78)
-    val shape = RoundedCornerShape(13.dp)
+    val shape = remember { RoundedCornerShape(13.dp) }
     val liftPx = with(LocalDensity.current) { 1.dp.toPx() }
     Box(modifier.width(217.dp).height(116.dp)
         .graphicsLayer { translationY = -lift * liftPx }
@@ -6317,12 +6347,22 @@ internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: (
         }
         .drawWithContent {
             drawContent()
+            val width = (if (focused) 2.dp else 1.dp).toPx()
+            val inset = width / 2f
+            val radius = (13.dp.toPx() - inset).coerceAtLeast(0f)
+            drawRoundRect(
+                if (focused) Color(0xFFF6F7FA) else Color(0x665E6A78),
+                topLeft = Offset(inset, inset),
+                size = androidx.compose.ui.geometry.Size((size.width - width).coerceAtLeast(0f),
+                    (size.height - width).coerceAtLeast(0f)),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius),
+                style = Stroke(width)
+            )
             if (focused) {
                 RemoteFocusLatencyProbe.posterDrawn(film.id)
                 RemoteInteractionDiagnostics.drawn(focusTarget)
             }
         }
-        .border(if (focused) 2.dp else 1.dp, stroke, shape)
         .clip(shape).background(Color(0xFF101821))
         .onPreviewKeyEvent { event ->
             // Keep native Compose clickable as the single source of key activation.

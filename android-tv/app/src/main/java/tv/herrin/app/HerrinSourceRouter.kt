@@ -17,15 +17,16 @@ internal enum class HerrinSourceTier { PERSONAL, TVBOX }
 internal enum class HerrinSourceType { NAS, TVBOX_CMS, TVBOX_SPIDER }
 
 internal data class HerrinFilmIdentity(
-    val tmdbId: Int,
+    val tmdbId: Int?,
     val mediaType: String,
     val names: List<String>,
     val year: Int?,
     val season: Int? = null,
-    val episode: Int? = null
+    val episode: Int? = null,
+    val personalWorkKey: String? = null
 ) {
     init {
-        require(tmdbId > 0 && mediaType in setOf("movie", "tv"))
+        require((tmdbId == null || tmdbId > 0) && mediaType in setOf("movie", "tv"))
         require(names.any { it.isNotBlank() })
     }
 }

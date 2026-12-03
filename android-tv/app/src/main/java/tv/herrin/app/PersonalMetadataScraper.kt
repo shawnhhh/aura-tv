@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
-/** Serial metadata requests with a persistent per-file retry time. */
+/** Serialized work matching with a persistent retry queue for indexed media. */
 internal class PersonalMetadataScraper(
     private val index: PersonalMediaIndex,
     private val discovery: HerrinTmdbDiscovery,
@@ -20,6 +20,14 @@ internal class PersonalMetadataScraper(
     private val identityNames = linkedMapOf<Pair<String, Int>, List<String>>()
     private val details = LinkedHashMap<Pair<String, Int>, Film>()
     private val externalIds = LinkedHashMap<Pair<String, String?>, Pair<String, Int>?>()
+    private data class WorkQuery(val folder: String, val key: String, val names: List<String>,
+                                 val year: Int?, val type: String?)
+    private val workResults = LinkedHashMap<WorkQuery, PersonalMediaMatching.Decision>()
+    private var pageChanged = false
+    private var workLookups = 0L
+    private var workReuses = 0L
+    private var requests = 0L
+    private fun changed() { pageChanged = true }
     private val ticker = System::currentTimeMillis
     private var stopped = false
 
@@ -30,51 +38,62 @@ internal class PersonalMetadataScraper(
             index.scrapeCursor(folder.id, "")
             return false
         }
-        for (row in rows) {
-            coroutineContext.ensureActive()
-            StartupBackgroundWork.awaitReady()
-            if (currentToken() != token) return false
-            val code = try {
-                withContext(PlaybackDiagnosticSession.context(PlaybackDiagnosticSession.newId())) {
-                    scrape(row, folder)
+        pageChanged = false
+        workLookups = 0L
+        workReuses = 0L
+        requests = 0L
+        try {
+            for (row in rows) {
+                coroutineContext.ensureActive()
+                StartupBackgroundWork.awaitReady()
+                if (currentToken() != token) return false
+                val code = try {
+                    withContext(PlaybackDiagnosticSession.context(PlaybackDiagnosticSession.newId())) {
+                        scrape(row, folder)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (auth: ArtworkAuthenticationFailure) {
+                    RuntimeDiagnostics.record("SCRAPING", "SCRAPE_AUTH_FAILED", identity = row.getString("id"), error = auth, level = "ERROR")
+                    log("SCRAPE_AUTH_FAILED")
+                    stopped = true
+                    return false
+                } catch (limited: ArtworkRateLimitFailure) {
+                    RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RATE_LIMITED", identity = row.getString("id"), error = limited, level = "WARN")
+                    log("SCRAPE_RATE_LIMITED")
+                    stopped = true
+                    return false
+                } catch (http: ArtworkHttpStatusFailure) {
+                    RuntimeDiagnostics.record("SCRAPING", "SCRAPE_HTTP_FAILURE", "STATUS" to http.status.toLong(),
+                        identity = row.getString("id"), error = http, level = "WARN")
+                    log("SCRAPE_HTTP_${http.status}")
+                    "SCRAPE_HTTP_FAILURE"
+                } catch (failure: java.io.IOException) {
+                    RuntimeDiagnostics.record("SCRAPING", "SCRAPE_NETWORK_FAILURE", identity = row.getString("id"), error = failure, level = "WARN")
+                    "SCRAPE_NETWORK_FAILURE"
+                } catch (failure: Exception) {
+                    RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RESPONSE_INVALID", identity = row.getString("id"), error = failure, level = "ERROR")
+                    "SCRAPE_RESPONSE_INVALID"
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (auth: ArtworkAuthenticationFailure) {
-                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_AUTH_FAILED", identity = row.getString("id"), error = auth, level = "ERROR")
-                log("SCRAPE_AUTH_FAILED")
-                stopped = true
-                return false
-            } catch (limited: ArtworkRateLimitFailure) {
-                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RATE_LIMITED", identity = row.getString("id"), error = limited, level = "WARN")
-                log("SCRAPE_RATE_LIMITED")
-                stopped = true
-                return false
-            } catch (http: ArtworkHttpStatusFailure) {
-                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_HTTP_FAILURE", "STATUS" to http.status.toLong(),
-                    identity = row.getString("id"), error = http, level = "WARN")
-                log("SCRAPE_HTTP_${http.status}")
-                "SCRAPE_HTTP_FAILURE"
-            } catch (failure: java.io.IOException) {
-                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_NETWORK_FAILURE", identity = row.getString("id"), error = failure, level = "WARN")
-                "SCRAPE_NETWORK_FAILURE"
-            } catch (failure: Exception) {
-                RuntimeDiagnostics.record("SCRAPING", "SCRAPE_RESPONSE_INVALID", identity = row.getString("id"), error = failure, level = "ERROR")
-                "SCRAPE_RESPONSE_INVALID"
+                coroutineContext.ensureActive()
+                if (currentToken() != token) return false
+                if (code != null) {
+                    val retryAt = ticker() + if (code in setOf("SCRAPE_AMBIGUOUS", "SCRAPE_NO_MATCH")) DAY_MS else RETRY_MS
+                    val pendingCode = row.optString("scrape_code")
+                        .takeIf { it in setOf("MANUAL_MATCH", "DETAILS_PENDING", "IDENTITY_RECHECK") } ?: code
+                    index.delayMetadata(row, pendingCode, retryAt)
+                    log(code)
+                }
+                index.scrapeCursor(folder.id, row.getString("id"))
             }
-            coroutineContext.ensureActive()
-            if (currentToken() != token) return false
-            if (code != null) {
-                val retryAt = ticker() + if (code in setOf("SCRAPE_AMBIGUOUS", "SCRAPE_NO_MATCH")) DAY_MS else RETRY_MS
-                val pendingCode = row.optString("scrape_code")
-                    .takeIf { it in setOf("MANUAL_MATCH", "DETAILS_PENDING", "IDENTITY_RECHECK") } ?: code
-                index.delayMetadata(row, pendingCode, retryAt)
-                log(code)
-            }
-            index.scrapeCursor(folder.id, row.getString("id"))
+            if (rows.size < 32) index.scrapeCursor(folder.id, "")
+            return rows.size == 32
+        } finally {
+            if (pageChanged) publish()
+            RuntimeDiagnostics.record("SCRAPING", "WORK_QUEUE_PAGE",
+                "FILES" to rows.size.toLong(), "LOOKUPS" to workLookups,
+                "REUSES" to workReuses, "SEARCH_REQUESTS" to requests, identity = folder.id)
         }
-        if (rows.size < 32) index.scrapeCursor(folder.id, "")
-        return rows.size == 32
     }
 
     private suspend fun scrape(row: JSONObject, folder: PersonalMediaIndex.Folder): String? {
@@ -91,7 +110,6 @@ internal class PersonalMetadataScraper(
         RuntimeDiagnostics.record("SCRAPING", "NAME_PARSED", "YEAR" to (parsed.year ?: 0).toLong(),
             "SEASON" to (parsed.season ?: -1).toLong(), "EPISODE" to (parsed.episode ?: -1).toLong(),
             identity = row.getString("id"), evidence = JSONObject()
-                .put("original", DiagnosticPrivacy.sample(row.getString("name")))
                 .put("directoryKey", DiagnosticPrivacy.identity(row.getString("path").substringBeforeLast('/', "")))
                 .put("title", DiagnosticPrivacy.sample(parsed.title))
                 .put("aliases", JSONArray(parsed.aliases.map(DiagnosticPrivacy::sample))))
@@ -125,7 +143,7 @@ internal class PersonalMetadataScraper(
                     identity = row.getString("id"),
                     evidence = JSONObject().put("type", targetType)
                         .put("reason", if (pathTarget != null) "EXPLICIT_PATH_ID" else "NFO_ID"))
-                publish()
+                changed()
             }
             return null
         }
@@ -157,14 +175,18 @@ internal class PersonalMetadataScraper(
                     external
                 } else {
                     if (parsed.imdb == null && index.reuseWorkMetadata(row)) {
-                        RuntimeDiagnostics.record("SCRAPING", "MATCH_REUSED_WORK", identity = row.getString("id"),
-                            evidence = JSONObject().put("workKey", DiagnosticPrivacy.identity(row.optString("work_key"))))
-                        publish()
+                        workReuses++
+                        changed()
                         return null
                     }
                     val names = (listOf(parsed.title) + parsed.aliases).map(PersonalMediaMatching::canonical)
                         .filter { it.isNotBlank() && !it.matches(Regex("[0-9]{1,3}")) }.distinct().take(3)
-                    val year = if (type == "tv") parsed.seriesYear else row.optInt("year").takeIf { it > 0 }
+                    // A current-year label on a later-season folder cannot
+                    // safely constrain the work premiere. Keep exact names and
+                    // the existing ambiguity checks when no premiere is known.
+                    val year = if (type == "tv") parsed.seriesYear?.takeUnless {
+                        (parsed.season ?: 0) > 1 && it >= java.time.Year.now().value
+                    } else row.optInt("year").takeIf { it > 0 }
                     val cached = names.singleOrNull()?.let { name -> year?.let { index.verifiedIdentity(name, it, type) } }
                     if (cached != null) {
                         RuntimeDiagnostics.record("SCRAPING", "MATCH_REUSED_OFFICIAL_NAME", "TMDB" to cached.second.toLong(),
@@ -172,26 +194,35 @@ internal class PersonalMetadataScraper(
                         candidate = null
                         cached
                     } else {
-                        val result = match(names, year, type)
-                        val candidates = result.evidence
-                        RuntimeDiagnostics.record("SCRAPING", "MATCH_DECISION",
-                            "CANDIDATES" to candidates.size.toLong(), identity = row.getString("id"),
-                            evidence = JSONObject().put("reason", result.reason)
-                                .put("algorithm", "multi-evidence-v1")
-                                .put("expectedNames", JSONArray(names.map(DiagnosticPrivacy::sample)))
-                                .put("expectedYear", year ?: JSONObject.NULL)
-                                .put("expectedType", type ?: JSONObject.NULL))
-                        // Emit separate bounded records so a large candidate set
-                        // cannot make the complete evidence exceed the event limit.
-                        for (item in candidates) {
-                            RuntimeDiagnostics.record("SCRAPING", "MATCH_CANDIDATE",
-                                "TMDB" to item.id.toLong(), "SCORE" to item.score.toLong(),
-                                "SIMILARITY" to item.titleSimilarity.toLong(),
-                                "SUPPORTING_NAMES" to item.supportingNames.toLong(),
-                                identity = row.getString("id"),
-                                evidence = JSONObject().put("type", item.type).put("reason", item.reason)
-                                    .put("yearMatch", item.yearMatch).put("typeMatch", item.typeMatch)
-                                    .put("selected", result.film?.let(discovery::identity) == (item.type to item.id)))
+                        val work = WorkQuery(folder.id, row.optString("work_key"), names, year, type)
+                        val remembered = work.takeIf { it.key.isNotBlank() }?.let(workResults::get)
+                        val result = remembered ?: match(names, year, type)
+                        if (remembered != null) workReuses++ else {
+                            workLookups++
+                            if (work.key.isNotBlank()) {
+                                if (workResults.size >= 128) workResults.remove(workResults.keys.first())
+                                workResults[work] = result
+                            }
+                            val candidates = result.evidence
+                            RuntimeDiagnostics.record("SCRAPING", "MATCH_DECISION",
+                                "CANDIDATES" to candidates.size.toLong(), identity = row.getString("id"),
+                                evidence = JSONObject().put("reason", result.reason)
+                                    .put("algorithm", "multi-evidence-v1")
+                                    .put("expectedNames", JSONArray(names.map(DiagnosticPrivacy::sample)))
+                                    .put("expectedYear", year ?: JSONObject.NULL)
+                                    .put("expectedType", type ?: JSONObject.NULL))
+                            // Emit separate bounded records so a large candidate set
+                            // cannot make the complete evidence exceed the event limit.
+                            for (item in candidates) {
+                                RuntimeDiagnostics.record("SCRAPING", "MATCH_CANDIDATE",
+                                    "TMDB" to item.id.toLong(), "SCORE" to item.score.toLong(),
+                                    "SIMILARITY" to item.titleSimilarity.toLong(),
+                                    "SUPPORTING_NAMES" to item.supportingNames.toLong(),
+                                    identity = row.getString("id"),
+                                    evidence = JSONObject().put("type", item.type).put("reason", item.reason)
+                                        .put("yearMatch", item.yearMatch).put("typeMatch", item.typeMatch)
+                                        .put("selected", result.film?.let(discovery::identity) == (item.type to item.id)))
+                            }
                         }
                         if (result.ambiguous) return "SCRAPE_AMBIGUOUS"
                         candidate = result.film ?: return "SCRAPE_NO_MATCH"
@@ -209,13 +240,13 @@ internal class PersonalMetadataScraper(
             evidence = JSONObject().put("type", identity.first))
         val pending = candidate != null && index.acceptMatch(row, candidate, identity.second, identity.first,
             detailsPending = true, retryAt = ticker() + RETRY_MS)
-        if (pending) publish()
+        if (pending) changed()
         if (candidate != null && !pending) return null
         val detail = official(identity) ?: return "SCRAPE_DETAILS_PENDING"
         coroutineContext.ensureActive()
         if (currentToken() != token) return null
         if (manual) {
-            if (index.enrichCorrection(row.getString("id"), identity.second, identity.first, detail)) publish()
+            if (index.enrichCorrection(row.getString("id"), identity.second, identity.first, detail)) changed()
         } else {
             val claim = if (pending) JSONObject(row.toString()).put("tmdb", identity.second) else row
             val needsArtwork = detail.artworkUrl == null || detail.synopsis.isBlank()
@@ -227,7 +258,7 @@ internal class PersonalMetadataScraper(
                     evidence = JSONObject().put("category", DiagnosticPrivacy.sample(detail.category))
                         .put("title", DiagnosticPrivacy.sample(detail.title)).put("poster", detail.artworkUrl != null)
                         .put("synopsis", detail.synopsis.isNotBlank()))
-                publish()
+                changed()
             }
         }
         return null
@@ -273,18 +304,19 @@ internal class PersonalMetadataScraper(
     private suspend fun search(query: String, language: String): List<Film> {
         val key = query to language
         val cached = searches[key]
+        if (cached != null) return cached
         val started = android.os.SystemClock.elapsedRealtime()
-        val result = cached ?: paced { discovery.search(query, token, searchLanguage = language).films }
+        requests++
+        val result = paced { discovery.search(query, token, searchLanguage = language).films }
         RuntimeDiagnostics.record("SCRAPING", "SEARCH_CANDIDATES", "COUNT" to result.size.toLong(),
             "MS" to (android.os.SystemClock.elapsedRealtime() - started),
-            "CACHE_HIT" to if (cached != null) 1L else 0L, evidence = JSONObject()
+            evidence = JSONObject()
                 .put("query", DiagnosticPrivacy.sample(query)).put("language", language)
                 .put("candidates", JSONArray(result.take(24).map { film ->
                     JSONObject().put("type", discovery.identity(film)?.first)
                         .put("id", discovery.identity(film)?.second).put("year", film.year.toIntOrNull())
                         .put("title", DiagnosticPrivacy.sample(film.title))
                 })))
-        if (cached != null) return cached
         if (searches.size >= 128) searches.remove(searches.keys.first())
         searches[key] = result
         return result

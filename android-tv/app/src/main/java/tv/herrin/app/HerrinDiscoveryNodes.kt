@@ -14,7 +14,7 @@ internal object HerrinDiscoveryNodes {
     fun create(personals: List<HerrinPersonalSource>, cms: List<Triple<String, TvBoxSite, TvBoxConfig.Single?>>,
         spiders: List<TvBoxSite>, root: String, config: TvBoxConfig.Single?,
         identity: HerrinFilmIdentity, repo: TvBoxVodRepository, allowHttp: Boolean,
-        bridge: TvBoxSpiderBridge, consent: Long): List<HerrinSourceDiscovery.Node> {
+        bridge: TvBoxSpiderBridge, consent: Long, activeScript: TvBoxSite? = null): List<HerrinSourceDiscovery.Node> {
         val nodes = mutableListOf<HerrinSourceDiscovery.Node>()
         personals.forEach { source ->
             var offers = emptyList<HerrinSourceMovie>()
@@ -29,6 +29,7 @@ internal object HerrinDiscoveryNodes {
                 cacheFingerprint = source.discoveryFingerprint)
         }
         cms.forEach { (origin, site, owner) ->
+            if (site.searchable == 0) return@forEach
             val source = HerrinTvBoxCmsSource(site, repo, allowHttp)
             val nodeId = id(origin, site, null)
             nodes += HerrinSourceDiscovery.Node(nodeId, site.name, source.type,
@@ -43,6 +44,7 @@ internal object HerrinDiscoveryNodes {
                 }, site = site, config = owner, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))
         }
         if(config != null) spiders.forEach { site ->
+            if (site.searchable == 0) return@forEach
             suspend fun activate(): Boolean {
                 if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.ACTIVATE,SourceSearchOutcome.AUTH_REQUIRED)
                 val started = System.nanoTime()
@@ -77,6 +79,25 @@ internal object HerrinDiscoveryNodes {
                         }
                     }
                 }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))
+        }
+        if (activeScript != null && config != null && activeScript.searchable != 0 &&
+            activeScript.scriptApi != null && activeScript in config.sites) {
+            val source = HerrinTvBoxSpiderSource(activeScript, bridge)
+            val nodeId = id(root, activeScript, activeScript.scriptApi)
+            fun checkAuthority() {
+                if (bridge.configurationTicket() != consent || bridge.approvedActiveSiteKey() != activeScript.key)
+                    throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.AUTH_REQUIRED)
+            }
+            nodes += HerrinSourceDiscovery.Node(nodeId, activeScript.name, source.type,
+                search = { checkAuthority(); source.searchCandidates(identity) },
+                details = { offer ->
+                    checkAuthority()
+                    when (val result = bridge.details(offer.film)) {
+                        is SpiderResult.Ready -> HerrinSourceDiscovery.Detail(result.value)
+                        is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS, SourceSearchOutcome.ERROR)
+                    }
+                }, site = activeScript, config = config, identity = identity,
+                cacheFingerprint = fingerprint(nodeId, activeScript, allowHttp))
         }
         return nodes.distinctBy { it.id }
     }

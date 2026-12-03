@@ -13,6 +13,8 @@ internal object PersonalFilename {
     private val hanJunk = Regex("""(?<=[㐀-鿿])([a-z])(?=[㐀-鿿])""")
     private val cnSeason = Regex("""第\s*([0-9${HAN_DIGITS}]{1,4})\s*季""")
     private val seasonFolder = Regex("""(?i)(?:season[ ._-]*|s)(\d{1,2})""")
+    private val seasonCollection = Regex("""(?:全\s*[0-9$HAN_DIGITS]{1,4}\s*季|[0-9$HAN_DIGITS]{1,4}\s*季\s*全)""")
+    private val categoryTag = Regex("""^[\[【](?:[中美英德法日韩港台俄]|国产|國產|欧美|歐美)[剧劇类類]?[\]】]\s*""")
     private val namedSeason = Regex("""(?i)(?:第?\s*([0-9$HAN_DIGITS]{1,4})\s*[季][ ._-]*|(?<![a-z0-9])(?:season[ ._-]*|s)(\d{1,2})(?![a-z0-9]))""")
     private val bracketEpisode = Regex("""(?i)(?:\[| - )(\d{2,3})(?:v\d)?(?=]|[ ._-]|$)""")
     private val special = Regex("""(?i)(?<![a-z0-9])(?:OVA|OAD|SP|Special)[ ._-]*(\d{1,3})(?!\d)""")
@@ -24,7 +26,7 @@ internal object PersonalFilename {
     private val genericFile = Regex("""(?i)video|movie|feature|main|正片|影片|视频|影片文件""")
     private val qualityFolder = Regex("""(?i)(?:[ ._-]*(?:4k|[0-9]{3,4}p|uhd|hdr10(?:p|\+)?|hdr|dv|杜比视界|杜比視界|高清|收藏版|原盘|原盤))+[ ._-]*""")
     private val seasonRelease = Regex("""(?i)^[ ._-]*(?:合集|全集|完整版|高[清畫画]|收藏版|中文字幕|杜比[视視]界|[0-9]{3,4}p|4k|hdr10(?:p|\+)?|hdr|dv|bluray|remux|web[ ._-]?dl|[ ._-])*$""")
-    private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse|hdr10p)(?![a-z0-9])""")
+    private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|sdr|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse|hdr10p)(?![a-z0-9])""")
     private val audioLayout = Regex("""(?i)(?<![a-z0-9])(?:(?:dts[ ._-]*(?:hd[ ._-]*)?)?ma|dts[ ._-]*hd|ddp?|e[ ._-]*ac[ ._-]*3|aac)[ ._-]*[1-9][ ._-][0-9](?![0-9])""")
     private val embeddedSubs = Regex("""(?:内嵌|內嵌)(?:(?:简繁|簡繁|简中|簡中|繁中|双语|雙語|中字|中英|中文字幕|字幕))?""")
     private val bracketNoise = Regex("""(?i)\[[^]]*(?:字幕|sub|rip|web|x26|hevc|4k|1080|2160|[a-f0-9]{8})[^]]*]""")
@@ -65,7 +67,11 @@ internal object PersonalFilename {
             parent.isNotBlank() && it.groupValues[1].toInt() !in setOf(480, 576, 720)
         }
         val marker = paired ?: chinese ?: english ?: extra ?: bracket
-        var stripped = marker?.let { raw.replaceRange(it.range, " ") } ?: raw
+        // Releases often repeat the same coordinate in two languages. Remove
+        // both markers from lookup names while keeping the authoritative pair.
+        var stripped = cnEpisode.replace(ep.replace(pair.replace(raw, " "), " "), " ")
+        if (marker != null && marker == extra) stripped = special.replace(stripped, " ")
+        if (marker != null && marker == bracket) stripped = bracketEpisode.replace(stripped, " ")
         val explicitSeason = cnSeason.find(stripped)
         if (explicitSeason != null) stripped = stripped.replaceRange(explicitSeason.range, " ")
         if (marker != null) stripped = stripped.replace(Regex("""^\[[^]]{1,80}]\s*"""), "")
@@ -177,7 +183,7 @@ internal object PersonalFilename {
         val mark = namedSeason.find(whole) ?: romanSeason.find(whole)?.let { return romanValue(it.groupValues[1])
             ?.let { season -> season to whole.replaceRange(it.range, " ").replace(Regex("""(?i)\s+part\s+\d+$"""), "").trim() } }
             ?: return null
-        if (!seasonRelease.matches(whole.substring(mark.range.last + 1))) return null
+        if (!isSeasonRelease(whole.substring(mark.range.last + 1))) return null
         val name = value.substring(0, mark.range.first).replace(Regex("""^\[[^]]{1,80}]\s*"""), "").trim()
         if (name.none(Char::isLetter) || generic.matches(name)) return null
         val season = (mark.groupValues[2].toIntOrNull() ?: number(mark.groupValues[1]))
@@ -188,12 +194,21 @@ internal object PersonalFilename {
     private fun scripts(title: String): Set<Character.UnicodeScript> = title.asSequence()
         .filter(Char::isLetter).map { Character.UnicodeScript.of(it.code) }.toSet()
 
-    private fun folderSeason(value: String): Int? =
-        seasonFolder.matchEntire(value)?.groupValues?.get(1)?.toIntOrNull()
-            ?: cnSeason.matchEntire(value)?.groupValues?.get(1)?.let(::number)
+    private fun isSeasonRelease(value: String): Boolean =
+        seasonRelease.matches(value) || releaseOnly.matches(value)
+
+    private fun folderSeason(value: String): Int? {
+        val candidate = value.trimStart('[', ' ', '-', '_')
+        val match = seasonFolder.find(candidate)?.takeIf { it.range.first == 0 }
+            ?: cnSeason.find(candidate)?.takeIf { it.range.first == 0 } ?: return null
+        val tail = candidate.substring(match.range.last + 1).trim(' ', '[', ']', '-', '_')
+        return number(match.groupValues[1])?.takeIf { it in 0..99 && isSeasonRelease(tail) }
+    }
 
     private fun clean(value: String): String {
-        val plain = value.replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(audioLayout, " ").replace(releaseNoise, " ")
+        val plain = value.replace(categoryTag, "").replace(seasonCollection, " ")
+            .replace(Regex("""\[\s*]"""), " ")
+            .replace(Regex("""(?i)\s+HDR(?:10P?(?:\+)?)?\s*&\s*DV\s*$"""), " ").replace(idTag, " ").replace(bracketNoise, " ").replace(audioLayout, " ").replace(releaseNoise, " ")
             .replace(embeddedSubs, " ")
             .replace(Regex("""(?i)(?:4k|uhd)?(?:杜比视界|杜比視界|收藏版|原盘|原盤|高清|中文字幕|全集|完整版)$"""), "")
         val release = year.findAll(plain).lastOrNull {

@@ -59,6 +59,7 @@ internal object PersonalMediaProjection {
         }
         val genres = strings("genres")
         val type = row.optString("type")
+        val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.optString("path").substringBeforeLast('/', ""))
         val matchedCategory = meta.optString("displayCategory").takeIf {
             row.optInt("tmdb") > 0 && it in setOf("电影", "剧集", "动漫", "综艺", "纪录片")
         }
@@ -86,7 +87,9 @@ internal object PersonalMediaProjection {
             },
             tmdbTvId = row.optInt("tmdb").takeIf {
                 it > 0 && meta.optString("identityType", row.optString("type")) == "tv"
-            })
+            },
+            indexedWorkKey = row.optString("work_key").takeIf(String::isNotBlank),
+            indexedSearchNames = listOf(parsed.title) + parsed.aliases)
     }
     private fun score(row: JSONObject): Int = (if (row.optInt("manual") == 1) 8 else 0) +
         (if (row.optInt("tmdb") > 0) 4 else 0) +
@@ -163,8 +166,13 @@ internal object PersonalMediaProjection {
                 }
                 RuntimeDiagnostics.workProjected(identity, signature, parts.size, episodes.size, versions,
                     best.base.category, identifications[best.work].orEmpty().size > 1)
+                val fileAliases = episodes.flatMap { it.lines }.mapNotNull { route ->
+                    route.uri.takeIf { it.startsWith("personal-index:") }?.let {
+                        listOf(it, it.replace("personal-index:", "personal-"))
+                    }
+                }.flatten()
                 best.base.copy(id = id, episodes = episodes.size, playbackEpisodes = episodes,
-                    indexedAliases = legacyIds + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
+                    indexedAliases = legacyIds + fileAliases + identity.takeIf { it.startsWith("tmdb-") }.orEmpty())
             }
         }
     }
