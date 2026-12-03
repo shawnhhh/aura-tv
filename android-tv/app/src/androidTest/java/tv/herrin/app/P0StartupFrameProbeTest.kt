@@ -19,6 +19,21 @@ import java.util.Collections
 /** No Compose test clock. Observe real VSync/window frames over fixed measurement windows.
  * The same test APK can measure the 0.4.67 baseline: no new app methods are invoked. */
 class P0StartupFrameProbeTest {
+    @Test fun recreatingActivityUsesANewExportableSessionAndLeavesColdTimingUnset() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val before = StartupTiming.session
+            assertEquals(before, java.util.UUID.fromString(before).toString())
+            scenario.recreate()
+            scenario.onActivity {
+                val after = StartupTiming.session
+                assertEquals(after, java.util.UUID.fromString(after).toString())
+                assertNotEquals(before, after)
+                assertEquals("activity_recreated", StartupTiming.launchKind)
+                assertTrue(StartupTiming.summary().contains("process_to_activity_ms=-1 "))
+            }
+        }
+    }
+
     @Test fun actualWindowFramesSeparateRevealFromHomeHandoff(){
         val inst=InstrumentationRegistry.getInstrumentation()
         inst.targetContext.getSharedPreferences("herrin",0).edit().clear().commit()

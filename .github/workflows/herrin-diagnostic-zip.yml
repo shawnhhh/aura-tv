@@ -56,6 +56,7 @@ jobs:
             gradle --max-workers=2 :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=${{ inputs.test_classes }}" || { adb logcat -d -s HerrinStartup:I HerrinStartupFrames:I AndroidRuntime:E TestRunner:I > build/herrin-device-failure.log; exit 1; }
             adb logcat -d -v raw -s HerrinZipFixture:I '*:S' > build/herrin-zip-sample.log
             if [ "${{ inputs.api_level }}" = "34" ]; then adb logcat -d -v raw -s HerrinPerf:I '*:S' > build/herrin-remote-timing.log; fi
+            if [ "${{ inputs.api_level }}" = "34" ]; then adb logcat -d -v raw -s HerrinFixtureAudit:I '*:S' > build/herrin-workflow-fixtures.log; fi
       - name: Recover and validate the controlled ZIP sample
         run: |
           python3 - <<'PYTHON'
@@ -94,3 +95,4 @@ jobs:
             android-tv/build/herrin-diagnostic-sample.zip
             android-tv/build/herrin-device-failure.log
             android-tv/build/herrin-remote-timing.log
+            android-tv/build/herrin-workflow-fixtures.log

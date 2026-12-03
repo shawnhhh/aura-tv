@@ -54,6 +54,8 @@ class DecemberThreeDetailTest {
             assertFalse(result.hasRemaining)
             assertEquals(HerrinDiscoveryCache.work(identity, "root"),
                 HerrinDiscoveryCache.work(identity.copy(tmdbId = 99), "root"))
+            android.util.Log.i("HerrinFixtureAudit",
+                "detail_without_tmdb=true queried_nodes=${queries.toSet().size} ready_nodes=${result.selectableNodeIds.size}")
         }
     }
 }

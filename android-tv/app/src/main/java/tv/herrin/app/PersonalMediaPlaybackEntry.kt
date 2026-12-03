@@ -30,6 +30,27 @@ internal object PersonalMediaPlaybackEntry {
             }, detailed = hits.mapTo(hashSetOf()) { it.key })
     }
 
+    /** Keep indexed playback available while the network plan publishes partial results. */
+    fun combine(indexed: HerrinSourceDiscovery.Snapshot?, discovered: HerrinSourceDiscovery.Snapshot?,
+                selected: String?): HerrinSourceDiscovery.Snapshot? {
+        if (indexed == null || discovered == null) return discovered ?: indexed
+        val selectedConnection = indexed.readyHit(selected)?.node?.id
+        val confirmedConnections = discovered.readyHits.asSequence()
+            .filter { it.node.bundledPersonalLayout }.map { it.node.id.removePrefix("personal:") }.toSet()
+        val retained = indexed.readyHits.filter { it.key == selected || it.node.id !in confirmedConnections }
+        if (retained.isEmpty()) return discovered
+        val keys = retained.mapTo(hashSetOf()) { it.key }
+        val hidden = discovered.hits.asSequence().filter {
+            selectedConnection != null && it.node.bundledPersonalLayout &&
+                it.node.id.removePrefix("personal:") == selectedConnection
+        }.map { it.key }.toSet()
+        return discovered.copy(
+            hits = retained + discovered.hits.filterNot { it.key in hidden },
+            routes = indexed.routes.filter { it.hitKey in keys } + discovered.routes.filterNot { it.hitKey in hidden },
+            detailed = (discovered.detailed - hidden) + keys
+        )
+    }
+
     data class Selection(val film: Film, val episode: Int, val line: String)
     fun from(item: Film): Selection? {
         if (!item.id.startsWith("personal-index:")) return null

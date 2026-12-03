@@ -101,7 +101,7 @@ REQUIRED_CLASSES = (
     "MediaDecoderTest",
     "PosterArtworkTest",
 )
-MIN_DEVICE_TESTS = 100
+MIN_DEVICE_TESTS = 331
 
 
 def summarize(folder: Path):

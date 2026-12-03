@@ -130,7 +130,7 @@ internal object StartupTiming {
     fun start(restored: Boolean) {
         startedAt = SystemClock.uptimeMillis()
         activityCount++
-        session = "startup-${android.os.Process.myPid()}-${startedAt}-${activityCount}"
+        session = PlaybackDiagnosticSession.newId()
         launchKind = when {
             activityCount == 1 && restored -> "process_recreated"
             activityCount == 1 -> "process_cold"
@@ -2000,10 +2000,12 @@ private fun Herrin(startup: StartupPresentation) {
                             }
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
                             val previousHit = tmdbState.requestedDiscoveryHits[targetId]
+                            val indexedFallback = detailOrigin?.takeIf { it.id == targetId && it.id.startsWith("personal-") }
+                            val indexedSelection = indexedFallback != null && previousHit?.startsWith("$targetId:") == true
                             val oldHit = previous?.readyHit(previousHit)
                             val removedLayout = oldHit != null && snapshot.outcomes[oldHit.node.id] == HerrinSourceDiscovery.Outcome.EMPTY &&
                                 !snapshot.hasRemaining
-                            if (screen == "detail" && previousHit != null &&
+                            if (screen == "detail" && previousHit != null && !indexedSelection &&
                                 (previous?.revision != snapshot.revision || removedLayout) &&
                                 snapshot.hits.none { it.key == previousHit && it.episodes.isNotEmpty() }) {
                                 RuntimeDiagnostics.record("DETAIL", "SELECTION_REMOVED",
@@ -2017,6 +2019,7 @@ private fun Herrin(startup: StartupPresentation) {
                             if (snapshot.hits.any { it.episodes.isNotEmpty() }) DetailPlaybackMetrics.timeline.details()
                             if (screen in setOf("detail", "play-intent") && tmdbState.autoLayoutSelected[targetId] != planRevision &&
                                 tmdbState.discoverySelection == null && tmdbState.discoveryLoadingFilm != targetId &&
+                                !indexedSelection &&
                                 tmdbState.selectedDiscoveryNode[targetId]?.let(snapshot.selectableNodeIds::contains) != true) {
                                 val selection = snapshot.selection
                                 val restored = selection?.let { saved ->
@@ -2032,7 +2035,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         snapshot.outcomes[it.id] == HerrinSourceDiscovery.Outcome.FOUND &&
                                         snapshot.hits.any { hit -> hit.node.id == it.id && hit.key !in snapshot.detailed }) }
                                 val first = local ?: selectable.firstOrNull()?.takeUnless {
-                                    awaitingLocal || selection != null && snapshot.expanding
+                                    awaitingLocal || indexedFallback != null || selection != null && snapshot.expanding
                                 }
                                 (restored ?: first)?.let { ready ->
                                     tmdbState.autoLayoutSelected[targetId] = planRevision
@@ -2924,18 +2927,19 @@ private fun Herrin(startup: StartupPresentation) {
         indexedOrigin?.let { PersonalMediaPlaybackEntry.snapshot(it, personalConnectionNames) }
     }
     val discoveredLayout = tmdbState.discoveredSources[film.id]
-    val sourceLayout = discoveredLayout?.takeIf { layout ->
-        localIndexLayout == null || !layout.hasRemaining || layout.readyHits.any { it.node.bundledPersonalLayout }
-    } ?: localIndexLayout
     val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
+    val sourceLayout = remember(localIndexLayout, discoveredLayout, cacheSelection) {
+        PersonalMediaPlaybackEntry.combine(localIndexLayout, discoveredLayout, cacheSelection)
+    }
     val readyHit = sourceLayout?.readyHit(cacheSelection)
         ?: sourceLayout?.readyHits?.firstOrNull { it.node.bundledPersonalLayout }
             ?.takeIf { cacheSelection == null }
         ?: sourceLayout?.readyHits?.firstOrNull()?.takeIf { cacheSelection == null }
     val personalDetail = readyHit?.node?.bundledPersonalLayout == true || film.id.startsWith("personal-")
+    val directIndexedHit = localIndexLayout?.readyHit(readyHit?.key) != null
     val projectedEpisodes = remember(film.playbackEpisodes, readyHit, localIndexLayout, screen) {
         if (screen == "detail" && readyHit != null) {
-            if (sourceLayout === localIndexLayout) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
+            if (directIndexedHit) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
         } else film.playbackEpisodes
     }
     val externalLines = remember(film.cmsVodId, film.spiderVodId, projectedEpisodes, readyHit?.node?.type) {
@@ -3383,7 +3387,8 @@ private fun Herrin(startup: StartupPresentation) {
         episode = number
         line = lineId
         focusId = returnFocus
-        if (sourceLayout === localIndexLayout) {
+        if (directIndexedHit) {
+            indexedOrigin?.let { tmdbState.tmdbResolved[film.id] = it }
             screen = "player"
             return true
         }
@@ -5567,7 +5572,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         tmdbState.selectedDiscoveryNode[film.id] = hit.node.id
                                         RuntimeDiagnostics.record("DETAIL", "USER_SOURCE_SELECTED",
                                             "EPISODE" to chosen.number.toLong(), identity = "${hit.key}:$chosenLine")
-                                        if (!same && sourceLayout !== localIndexLayout) {
+                                        if (!same && localIndexLayout?.readyHit(hit.key) == null) {
                                             tmdbState.loadedDiscoveryHits.remove(film.id)
                                             val previous = tmdbState.tmdbResolved[film.id] ?: film
                                             tmdbState.tmdbResolved[film.id] = previous.copy(

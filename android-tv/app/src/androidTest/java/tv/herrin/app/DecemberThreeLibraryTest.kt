@@ -90,6 +90,8 @@ class DecemberThreeLibraryTest {
             assertEquals(445, resolved.playbackEpisodes.size)
             assertTrue(searches.get() in 1..4)
             assertEquals(1, details.get())
+            android.util.Log.i("HerrinFixtureAudit",
+                "files=520 projected_before=520 projected_after=${works.size} family_files=445 family_searches=${searches.get()} family_details=${details.get()}")
         } finally {
             index.removeFolder(folderId)
             index.close()
