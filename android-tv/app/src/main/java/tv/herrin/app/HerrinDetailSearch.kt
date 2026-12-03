@@ -2,6 +2,39 @@ package tv.herrin.app
 
 /** Title identity is lookup evidence only; provider verification still owns playback. */
 internal object HerrinDetailSearch {
+    data class CmsOwner(val filmId: String, val vodId: String, val root: String, val site: TvBoxSite) {
+        fun accepts(film: Film?) = film != null && film.id == filmId && film.cmsVodId == vodId
+
+        fun layout(film: Film, allowHttp: Boolean): HerrinSourceDiscovery.Snapshot? {
+            if (!accepts(film)) return null
+            val episodes = film.playbackEpisodes.mapNotNull { episode ->
+                val lines = episode.lines.filter { line ->
+                    site.apiType == 4 && line.uri.isNotBlank() ||
+                        TvBoxUrl.normalize(line.uri, allowHttp) != null
+                }
+                episode.copy(lines = lines).takeIf { it.lines.isNotEmpty() }
+            }
+            if (episodes.isEmpty()) return null
+            val node = HerrinSourceDiscovery.Node(HerrinDiscoveryNodes.id(root, site, null),
+                site.name, HerrinSourceType.TVBOX_CMS, search = { emptyList() }, details = { null })
+            val ownedFilm = film.copy(playbackEpisodes = episodes)
+            val movie = HerrinSourceMovie(node.id, node.type, ownedFilm,
+                ArtworkTitle.identify(film).mediaType ?: "movie")
+            val hit = HerrinSourceDiscovery.Hit("origin:${filmId}:${node.id}", node, movie,
+                episodes.map { episode ->
+                    HerrinSourceDiscovery.EpisodeLayout(episode.number, episode.title,
+                        episode.lines.map { it.id to it.title },
+                        episode.lines.mapNotNull { line -> line.episodeTitle?.let { line.id to it } }.toMap())
+                })
+            val routes = hit.episodes.flatMap { episode -> episode.lines.map {
+                HerrinSourceDiscovery.Route(node.id, hit.key, it.first)
+            } }.distinct()
+            return HerrinSourceDiscovery.Snapshot(filmId, 1,
+                outcomes = mapOf(node.id to HerrinSourceDiscovery.Outcome.FOUND),
+                hits = listOf(hit), routes = routes, detailed = setOf(hit.key))
+        }
+    }
+
     fun identity(film: Film, official: Pair<String, Int>?): HerrinFilmIdentity? {
         val personal = film.id.startsWith("personal-") || film.indexedWorkKey != null
         val provider = film.cmsVodId != null || film.spiderVodId != null

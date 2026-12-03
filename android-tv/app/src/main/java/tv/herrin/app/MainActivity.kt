@@ -1796,6 +1796,9 @@ private fun Herrin(startup: StartupPresentation) {
     }
     PersonalLibraryIndexChanges(personalIndexRevision, screen, tmdbState, currentScreen = { screen })
     var detailOrigin by remember { mutableStateOf<Film?>(null) }
+    var detailCmsOwner by remember { mutableStateOf<HerrinDetailSearch.CmsOwner?>(null) }
+    val ownedCms = detailCmsOwner?.takeIf { owner -> owner.filmId == filmId &&
+        owner.root == configuredTvBoxUrl && owner.site in tvBoxSingle?.sites.orEmpty() }
     val lookupFilm = if (screen in setOf("detail", "play-intent", "player")) {
         tmdbState.tmdbResolved[filmId] ?: detailOrigin?.takeIf { it.id == filmId }
             ?: tmdbState.tmdbBrowseIndex.firstOrNull { it.id == filmId }
@@ -1855,6 +1858,7 @@ private fun Herrin(startup: StartupPresentation) {
         val trustedSpiderRoot = prefs.tvBoxTrustedSpiderRootUrl
         val trustedSpiderJar = prefs.tvBoxTrustedSpiderJarSpec
         val approvedRoot = prefs.tvBoxWarehouseUrl
+        val alreadyOwnedCms = ownedCms?.takeIf { detailLookup && it.root == approvedRoot }
         var spiderPageOffset = tmdbState.tmdbSpiderBatchOffsets[targetId] ?: 0
         var previousCompleted=tmdbState.tmdbSpiderBatchCompleted[targetId]?:0
         val importedWarehouses = withContext(Dispatchers.IO) { (tvBoxWarehouses + AdditionalServiceConfigs(context).enabled("sources")
@@ -1905,7 +1909,9 @@ private fun Herrin(startup: StartupPresentation) {
                 if (it.apiUrl != null) "cms:" + it.apiUrl else "spider:" + it.key
             }
             val directSites = mutableListOf<TvBoxSite>()
-            val discoveryCms = currentTvbox?.sites.orEmpty().filter { it.apiUrl != null && it.searchable != 0 }.map { Triple(approvedRoot, it, currentTvbox) }.toMutableList()
+            val discoveryCms = currentTvbox?.sites.orEmpty().filter {
+                it.apiUrl != null && it.searchable != 0 && it != alreadyOwnedCms?.site
+            }.map { Triple(approvedRoot, it, currentTvbox) }.toMutableList()
             // A selected node remains eligible even beyond the fallback fan-out cap.
             preferredSite?.takeIf { it.apiUrl != null }?.let(directSites::add)
             directSites += currentTvbox?.sites?.filter { it.apiUrl != null }.orEmpty().take(100-directSites.size)
@@ -1929,7 +1935,11 @@ private fun Herrin(startup: StartupPresentation) {
                 when (val nested = HerrinDiscoveryWarehouses.cached(warehouse.url) ?: tvBoxRepository.forSearch(warehouse.url, tvBoxAllowHttp, allowNetwork = !detailLookup && extended)) {
                     is TvBoxConfig.Single -> {
                         val cmsSites = nested.sites.filter { it.apiUrl != null && it.searchable != 0 }
-                        if (detailLookup) discoveryCms += cmsSites.map { Triple(warehouse.url, it, nested) }
+                        if (detailLookup) discoveryCms += cmsSites
+                            .filterNot { site -> alreadyOwnedCms?.let { owner ->
+                                site == owner.site && TvBoxUrl.same(warehouse.url, owner.root)
+                            } == true }
+                            .map { Triple(warehouse.url, it, nested) }
                         else directSites += cmsSites.take(100-directSites.size)
                     }
                     else -> if (detailLookup) unresolvedWarehouses += warehouse
@@ -1975,7 +1985,8 @@ private fun Herrin(startup: StartupPresentation) {
                 RuntimeDiagnostics.record("DETAIL", "LOOKUP_PLAN_READY", "NODES" to nodes.size.toLong(),
                     "SITES_IN_ACTIVE_WAREHOUSE" to currentTvbox?.sites.orEmpty().size.toLong(),
                     "SEARCH_DISABLED" to currentTvbox?.sites.orEmpty().count { it.searchable == 0 }.toLong(),
-                    "CMS" to discoveryCms.size.toLong(), "JAVA_AUTHORIZED" to authorizedSpiders.size.toLong(),
+                    "CMS" to discoveryCms.size.toLong(), "CMS_ORIGINAL_REUSED" to if (alreadyOwnedCms != null) 1L else 0L,
+                    "JAVA_AUTHORIZED" to authorizedSpiders.size.toLong(),
                     "PERSONAL" to nodes.count { it.bundledPersonalLayout }.toLong(),
                     "WAREHOUSES" to importedWarehouses.size.toLong(), "WAREHOUSES_PENDING" to unresolvedWarehouses.size.toLong(), identity = targetId, session = lookupSession)
                 val rankedNodes = nodes.map { it to index.rank(it.id) }.sortedByDescending { it.second }.map { it.first }
@@ -2001,7 +2012,8 @@ private fun Herrin(startup: StartupPresentation) {
                             if (previous != snapshot) tmdbState.discoveredSources[targetId] = snapshot
                             val previousHit = tmdbState.requestedDiscoveryHits[targetId]
                             val indexedFallback = detailOrigin?.takeIf { it.id == targetId && it.id.startsWith("personal-") }
-                            val indexedSelection = indexedFallback != null && previousHit?.startsWith("$targetId:") == true
+                            val indexedSelection = indexedFallback != null && previousHit?.startsWith("$targetId:") == true ||
+                                alreadyOwnedCms != null && previousHit?.startsWith("origin:$targetId:") == true
                             val oldHit = previous?.readyHit(previousHit)
                             val removedLayout = oldHit != null && snapshot.outcomes[oldHit.node.id] == HerrinSourceDiscovery.Outcome.EMPTY &&
                                 !snapshot.hasRemaining
@@ -2035,7 +2047,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         snapshot.outcomes[it.id] == HerrinSourceDiscovery.Outcome.FOUND &&
                                         snapshot.hits.any { hit -> hit.node.id == it.id && hit.key !in snapshot.detailed }) }
                                 val first = local ?: selectable.firstOrNull()?.takeUnless {
-                                    awaitingLocal || indexedFallback != null || selection != null && snapshot.expanding
+                                    awaitingLocal || indexedFallback != null || alreadyOwnedCms != null || selection != null && snapshot.expanding
                                 }
                                 (restored ?: first)?.let { ready ->
                                     tmdbState.autoLayoutSelected[targetId] = planRevision
@@ -2926,20 +2938,26 @@ private fun Herrin(startup: StartupPresentation) {
     val localIndexLayout = remember(indexedOrigin, personalConnectionNames) {
         indexedOrigin?.let { PersonalMediaPlaybackEntry.snapshot(it, personalConnectionNames) }
     }
+    val cmsOriginFilm = ownedCms?.let { owner -> providerFilms?.firstOrNull(owner::accepts) }
+    val originalCmsLayout = remember(ownedCms, cmsOriginFilm, tvBoxAllowHttp) {
+        if (cmsOriginFilm == null) null else ownedCms?.layout(cmsOriginFilm, tvBoxAllowHttp)
+    }
+    val knownSourceLayout = localIndexLayout ?: originalCmsLayout
     val discoveredLayout = tmdbState.discoveredSources[film.id]
     val cacheSelection = tmdbState.requestedDiscoveryHits[film.id]
-    val sourceLayout = remember(localIndexLayout, discoveredLayout, cacheSelection) {
-        PersonalMediaPlaybackEntry.combine(localIndexLayout, discoveredLayout, cacheSelection)
+    val sourceLayout = remember(knownSourceLayout, discoveredLayout, cacheSelection) {
+        PersonalMediaPlaybackEntry.combine(knownSourceLayout, discoveredLayout, cacheSelection)
     }
     val readyHit = sourceLayout?.readyHit(cacheSelection)
         ?: sourceLayout?.readyHits?.firstOrNull { it.node.bundledPersonalLayout }
             ?.takeIf { cacheSelection == null }
         ?: sourceLayout?.readyHits?.firstOrNull()?.takeIf { cacheSelection == null }
+    val directCmsHit = originalCmsLayout?.readyHit(readyHit?.key) != null
     val personalDetail = readyHit?.node?.bundledPersonalLayout == true || film.id.startsWith("personal-")
     val directIndexedHit = localIndexLayout?.readyHit(readyHit?.key) != null
     val projectedEpisodes = remember(film.playbackEpisodes, readyHit, localIndexLayout, screen) {
         if (screen == "detail" && readyHit != null) {
-            if (directIndexedHit) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
+            if (directIndexedHit || directCmsHit) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
         } else film.playbackEpisodes
     }
     val externalLines = remember(film.cmsVodId, film.spiderVodId, projectedEpisodes, readyHit?.node?.type) {
@@ -3254,6 +3272,9 @@ private fun Herrin(startup: StartupPresentation) {
     }
     fun details(f: Film) {
         detailOrigin = f
+        detailCmsOwner = activeCmsSite?.takeIf { !spiderActive && !f.id.startsWith("tmdb-") &&
+            providerFilms?.any { it.id == f.id && it.cmsVodId == f.cmsVodId } == true }
+            ?.let { site -> f.cmsVodId?.let { HerrinDetailSearch.CmsOwner(f.id, it, prefs.tvBoxWarehouseUrl, site) } }
         if (tmdbDiscovery.identity(f) != null) tmdbState.tmdbResolved.putIfAbsent(f.id, f)
         tmdbState.directPlayFilm = null
         tmdbState.discoveryRecovery = null
@@ -3387,6 +3408,13 @@ private fun Herrin(startup: StartupPresentation) {
         episode = number
         line = lineId
         focusId = returnFocus
+        if (directCmsHit && ownedCms != null && cmsOriginFilm != null) {
+            activeCmsSite = ownedCms.site
+            spiderActive = false
+            tmdbState.tmdbResolved[film.id] = cmsOriginFilm
+            screen = "player"
+            return true
+        }
         if (directIndexedHit) {
             indexedOrigin?.let { tmdbState.tmdbResolved[film.id] = it }
             screen = "player"
@@ -5572,7 +5600,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         tmdbState.selectedDiscoveryNode[film.id] = hit.node.id
                                         RuntimeDiagnostics.record("DETAIL", "USER_SOURCE_SELECTED",
                                             "EPISODE" to chosen.number.toLong(), identity = "${hit.key}:$chosenLine")
-                                        if (!same && localIndexLayout?.readyHit(hit.key) == null) {
+                                        if (!same && knownSourceLayout?.readyHit(hit.key) == null) {
                                             tmdbState.loadedDiscoveryHits.remove(film.id)
                                             val previous = tmdbState.tmdbResolved[film.id] ?: film
                                             tmdbState.tmdbResolved[film.id] = previous.copy(
@@ -5583,9 +5611,11 @@ private fun Herrin(startup: StartupPresentation) {
                                         episode = chosen.number
                                         line = chosenLine
                                 }
-                                herrinDiscoveryItems(discovery,
-                                    if (discovery.revision.startsWith("pending-") || sourceLayout === localIndexLayout)
-                                        tmdbState.tmdbSearchRunning && discoveredLayout?.hasRemaining != false else discovery.hasRemaining,
+                                val originalCmsPending = ownedCms != null && originalCmsLayout == null &&
+                                    (cmsDetailStatus.isBlank() || cmsDetailStatus.startsWith("正在"))
+                                val scanningNodes = if (discovery.revision.startsWith("pending-") || sourceLayout === knownSourceLayout)
+                                    tmdbState.tmdbSearchRunning && discoveredLayout?.hasRemaining != false else discovery.hasRemaining
+                                herrinDiscoveryItems(discovery, originalCmsPending || scanningNodes,
                                     reduceMotion,
                                     select = { hit, chosen -> selectLayout(hit, chosen) },
                                     resume = { failedNode ->
