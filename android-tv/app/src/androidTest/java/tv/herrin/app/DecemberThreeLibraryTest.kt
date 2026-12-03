@@ -10,7 +10,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 class DecemberThreeLibraryTest {
-    @Test fun multilingualSeasonFoldersMigrateAndGroup520Files() = runBlocking {
+    @Test fun multilingualSeasonFoldersMigrateAndGroup520Files(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val index = PersonalMediaIndex(context)
         val connection = UUID.randomUUID().toString()

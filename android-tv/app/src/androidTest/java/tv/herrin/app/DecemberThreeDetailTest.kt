@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DecemberThreeDetailTest {
-    @Test fun indexedWorkWithoutTmdbSearchesBothNodesAndReadiesOnlyConfirmedLayouts() = runBlocking {
+    @Test fun indexedWorkWithoutTmdbSearchesBothNodesAndReadiesOnlyConfirmedLayouts(): Unit = runBlocking {
         MockWebServer().use { server ->
             server.start()
             val displayed = Film("personal-work", "样本剧集", "", "剧集", "2020", "", R.drawable.photofilm_orbit,
