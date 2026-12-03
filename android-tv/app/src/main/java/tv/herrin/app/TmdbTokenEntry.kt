@@ -12,10 +12,14 @@ internal object TmdbTokenEntry {
     private val bearerPrefix = Regex("^Bearer[ \t]+", RegexOption.IGNORE_CASE)
     private val validToken = Regex("^[A-Za-z0-9._~-]{40,$MAX_LENGTH}$")
 
+    fun normalize(value: String): String = value.trimStart().replaceFirst(bearerPrefix, "").trimEnd()
+
     fun assemble(single: String, pieces: List<String>, split: Boolean): String? {
-        val token = if (!split) single.trim().replaceFirst(bearerPrefix, "") else {
+        val token = if (!split) normalize(single) else {
             if (pieces.size != 3 || pieces.any { it.length > PART_LIMIT }) return null
-            val trimmed = pieces.map { it.trim() }
+            val trimmed = pieces.mapIndexed { index, part ->
+                if (index == 0) normalize(part) else part.trim()
+            }
             if (trimmed[0].isEmpty() || (trimmed[1].isEmpty() && trimmed[2].isNotEmpty()))
                 return null
             trimmed.joinToString("")

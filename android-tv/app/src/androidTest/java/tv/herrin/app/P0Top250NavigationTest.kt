@@ -18,6 +18,7 @@ class P0Top250NavigationTest {
     @get:Rule(order=0) val fixture = object : ExternalResource() {
         override fun before() {
             val c = InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             clearTmdbBrowseTestCache(c)
             val dir = java.io.File(c.filesDir,"tmdb-home-pages"); dir.deleteRecursively()
@@ -34,6 +35,7 @@ class P0Top250NavigationTest {
         }
         override fun after() {
             val c = InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             java.io.File(c.filesDir,"tmdb-home-pages").deleteRecursively(); clearTmdbBrowseTestCache(c)
         }

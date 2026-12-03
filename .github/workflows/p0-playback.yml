@@ -30,7 +30,7 @@ jobs:
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: 34
-      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest
+      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest,tv.herrin.app.RemoteInteractionDiagnosticTest
   verification-scope:
     if: github.ref != 'refs/heads/codex/herrin-p0-live-playback-20261110' || !contains(github.event.head_commit.message, '[diagnostic-zip]')
     runs-on: ubuntu-latest

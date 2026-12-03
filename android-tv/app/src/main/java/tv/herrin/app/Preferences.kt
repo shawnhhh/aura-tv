@@ -105,7 +105,7 @@ class Preferences(context: Context) : FavoritesStore {
     var nasAllowHttp: Boolean
         get() = prefs.getBoolean("nas_allow_http", false)
         set(value) { prefs.edit().putBoolean("nas_allow_http", value).apply() }
-    internal fun acceptPersistedToken(value: String) { tokenCache = value }
+    internal fun acceptPersistedToken(value: String) { tokenCache = TmdbTokenEntry.normalize(value) }
     fun invalidateTokenCache() { tokenCache = null }
     /** Optional personal TMDB API Read Access Token; empty disables metadata calls. */
     var tmdbReadToken: String
@@ -114,10 +114,10 @@ class Preferences(context: Context) : FavoritesStore {
             // The vault commits independently. A process death before the
             // old marker was persisted must not make its credentials invisible.
             val stored = tokenVault.loadPayload()
-            val legacy = prefs.getString("tmdb_read_token", "").orEmpty()
+            val legacy = TmdbTokenEntry.normalize(prefs.getString("tmdb_read_token", "").orEmpty())
             if (stored != null) {
                 if (legacy.isNotBlank()) prefs.edit().remove("tmdb_read_token").apply()
-                return stored.substringAfter('\u0000', "").also { tokenCache = it }
+                return TmdbTokenEntry.normalize(stored.substringAfter('\u0000', "")).also { tokenCache = it }
             }
             if (legacy.isNotBlank() && tokenVault.save("", legacy)) {
                 prefs.edit().remove("tmdb_read_token").putBoolean("tmdb_token_saved", true).commit()
@@ -130,8 +130,9 @@ class Preferences(context: Context) : FavoritesStore {
             return legacy.also { tokenCache = it }
         }
         set(value) {
-            check(tokenVault.save("", value.trim())) { "Credential storage unavailable" }
-            tokenCache = value.trim()
+            val normalized = TmdbTokenEntry.normalize(value)
+            check(tokenVault.save("", normalized)) { "Credential storage unavailable" }
+            tokenCache = normalized
             prefs.edit().remove("tmdb_read_token").putBoolean("tmdb_token_saved", true).apply()
         }
 }

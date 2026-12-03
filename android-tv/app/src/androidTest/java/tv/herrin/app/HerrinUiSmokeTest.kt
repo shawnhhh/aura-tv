@@ -57,7 +57,11 @@ class HerrinUiSmokeTest {
         compose.waitForIdle()
     }
     private val searchRequests = java.util.concurrent.ConcurrentLinkedQueue<String>()
-    @org.junit.After fun clearSearchProtocolFixture() { MetadataFetchers.overrideForTests = null }
+    @org.junit.After fun clearSearchProtocolFixture() {
+        MetadataFetchers.overrideForTests = null
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        HerrinPersonalCredentialStore(context, "tmdb").clear()
+    }
     /** Controlled TMDB protocol fixture. Never counted as live network acceptance. */
     private fun protocolSearch(query: String = "协议测试") {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

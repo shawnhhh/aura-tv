@@ -22,11 +22,14 @@ class TmdbTokenEntryTest {
             listOf(token.take(137), token.substring(137, 206), token.drop(206)), true))
         assertEquals(token, TmdbTokenEntry.assemble(token, listOf("", "", ""), false))
         assertEquals(token, TmdbTokenEntry.assemble("", TmdbTokenEntry.split(token), true))
+        assertEquals(token, TmdbTokenEntry.assemble("",
+            listOf(" Bearer " + token.take(137), token.substring(137, 206), token.drop(206)), true))
     }
 
     @Test fun emptyFirstGapOversizeAndInvalidCharactersRejectWithoutSaving() {
         val good = "A".repeat(100)
         assertNull(TmdbTokenEntry.assemble("", listOf("", good, ""), true))
+        assertNull(TmdbTokenEntry.assemble("", listOf("Bearer ", good, ""), true))
         assertNull(TmdbTokenEntry.assemble("", listOf(good, "", good), true))
         assertNull(TmdbTokenEntry.assemble("", listOf("A".repeat(201), "", ""), true))
         assertNull(TmdbTokenEntry.assemble("", listOf("A".repeat(80), " ", "B".repeat(80)), true))

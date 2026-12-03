@@ -45,7 +45,7 @@ internal object TmdbConnectivityProbe {
         // Retain the historical probe contract for already-stored opaque credentials.
         // Entry validation still applies to new submissions; actual authorization
         // is decided by the TMDB endpoints, not by guessing the token's format.
-        val trimmed = token.trim().replaceFirst(Regex("^Bearer[ \\t]+", RegexOption.IGNORE_CASE), "")
+        val trimmed = TmdbTokenEntry.normalize(token)
         if (!Regex("^[A-Za-z0-9._~-]{20,1000}$").matches(trimmed))
             return TmdbProbeReport(TmdbProbeState.INVALID_FORMAT)
         var stage = "配置接口"

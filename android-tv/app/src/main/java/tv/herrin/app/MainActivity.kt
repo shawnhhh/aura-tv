@@ -1370,7 +1370,18 @@ private fun Herrin(startup: StartupPresentation) {
     // Must not be tied to metadataRescanEpoch: a successful probe increments
     // that epoch, which otherwise causes an endless configuration/search loop.
     var tmdbProbeEpoch by remember { zeroIntState() }
-    LaunchedEffect(metadataToken, tmdbProbeEpoch, startup.networkReady) {
+    var tmdbNetworkEpoch by remember { zeroIntState() }
+    LaunchedEffect(metadataToken, startup.networkReady) {
+        if (!startup.networkReady || metadataToken.isBlank()) return@LaunchedEffect
+        tmdbNetworkRecoveries(context.applicationContext).collect {
+            if (tmdbConnectivity !in setOf(TmdbProbeState.UNAUTHORIZED, TmdbProbeState.INVALID_FORMAT,
+                    TmdbProbeState.RATE_LIMITED)) {
+                RuntimeDiagnostics.record("NAVIGATION", "TMDB_NETWORK_RECOVERED")
+                tmdbNetworkEpoch++
+            }
+        }
+    }
+    LaunchedEffect(metadataToken, tmdbProbeEpoch, tmdbNetworkEpoch, startup.networkReady) {
         if(!startup.networkReady)return@LaunchedEffect
         tmdbConnectivity = if (metadataToken.isBlank()) TmdbProbeState.NOT_CONFIGURED
             else TmdbProbeState.CHECKING
@@ -1393,6 +1404,9 @@ private fun Herrin(startup: StartupPresentation) {
             metadataResolver.clearAuthCooldown(metadataToken)
             // Only a successful configuration AND search probe starts scanning.
             metadataRescanEpoch++
+            if (tmdbNetworkEpoch > 0) withContext(Dispatchers.IO) {
+                PersonalLibrary(context.applicationContext).refreshMetadata()
+            }
         }
     }
     val tmdbBrowseRepository = remember(context, MetadataFetchers.current, metadataToken) {
@@ -1493,7 +1507,7 @@ private fun Herrin(startup: StartupPresentation) {
         TmdbBrowsePage.from(category)?.let { tmdbBrowseState.hydrate(it) }
     }
     // Fetch only the selected page's independent rails, after cache hydration and first paint.
-    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, startup.networkReady, tmdbProbeEpoch, tmdbState.cacheHydrated) {
+    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, startup.networkReady, tmdbProbeEpoch, tmdbNetworkEpoch, tmdbState.cacheHydrated) {
         val page = TmdbBrowsePage.from(category) ?: return@LaunchedEffect
         if (!startup.networkReady || !tmdbState.cacheHydrated ||
             tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
@@ -1503,7 +1517,7 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
-    LaunchedEffect(screen, category, metadataToken, tmdbAuthBlocked, startup.showing, tmdbState.cacheHydrated) {
+    LaunchedEffect(screen, category, metadataToken, tmdbAuthBlocked, startup.showing, tmdbNetworkEpoch, tmdbState.cacheHydrated) {
         if (screen != "browse" || startup.showing || !tmdbState.cacheHydrated ||
             tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         delay(650)
@@ -1519,7 +1533,7 @@ private fun Herrin(startup: StartupPresentation) {
         for (page in TmdbBrowsePage.entries.filterNot { it == visible }) {
             val started = SystemClock.elapsedRealtime()
             val cached = tmdbBrowseState.films(page).isNotEmpty()
-            tmdbBrowseState.preload(page)
+            tmdbBrowseState.preload(page, retryFailures = tmdbNetworkEpoch > 0)
             val filmsToWarm = tmdbBrowseState.films(page).take(4)
             val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             withContext(Dispatchers.IO) {
@@ -1535,7 +1549,7 @@ private fun Herrin(startup: StartupPresentation) {
     }
     var top250RequestedToken by remember { mutableStateOf<String?>(null) }
     var top250Loading by remember { mutableStateOf(false) }
-    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, tmdbState.tmdbTop250RetryEpoch, startup.networkReady) {
+    LaunchedEffect(category, metadataToken, tmdbAuthBlocked, tmdbState.tmdbTop250RetryEpoch, tmdbNetworkEpoch, startup.networkReady) {
         if(!startup.networkReady)return@LaunchedEffect
         if (category != "Top 250") return@LaunchedEffect
         if (metadataToken.isBlank()) {

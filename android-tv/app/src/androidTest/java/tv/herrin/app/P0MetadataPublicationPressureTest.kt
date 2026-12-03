@@ -24,6 +24,7 @@ class P0MetadataPublicationPressureTest {
     @get:Rule(order=0) val setup=object:ExternalResource(){
         override fun before(){
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             java.io.File(c.filesDir,"tmdb-home-pages").deleteRecursively(); clearTmdbBrowseTestCache(c)
             val browseFixture=TmdbBrowseFixture().apply { dense=true }
@@ -60,6 +61,7 @@ class P0MetadataPublicationPressureTest {
         override fun after(){
             MetadataFetchers.overrideForTests=null
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             java.io.File(c.filesDir,"tmdb-home-pages").deleteRecursively(); clearTmdbBrowseTestCache(c)
         }

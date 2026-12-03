@@ -103,10 +103,11 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
 
     }
     /** One low-priority rail at a time. Foreground effects cancel this caller on navigation. */
-    suspend fun preload(page: TmdbBrowsePage) {
+    suspend fun preload(page: TmdbBrowsePage, retryFailures: Boolean = false) {
         hydrate(page)
         for (spec in TmdbRailSpec.forPage(page)) {
-            if (row(spec).page == 0 && !row(spec).error)
+            val current = row(spec)
+            if (current.page == 0 && (!current.error || retryFailures))
                 withTimeoutOrNull(14_000L) { load(spec, 1, false) }
         }
     }

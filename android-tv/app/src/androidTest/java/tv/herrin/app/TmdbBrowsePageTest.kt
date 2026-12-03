@@ -15,6 +15,7 @@ class TmdbBrowsePageTest {
     @get:Rule(order=0) val fixture=object:ExternalResource() {
         override fun before() {
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             clearTmdbBrowseTestCache(c)
             java.io.File(c.filesDir,"tmdb-home-pages").deleteRecursively()
@@ -23,6 +24,7 @@ class TmdbBrowsePageTest {
         }
         override fun after() {
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             clearTmdbBrowseTestCache(c)
         }
