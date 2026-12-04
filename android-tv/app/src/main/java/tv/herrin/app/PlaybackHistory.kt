@@ -1,7 +1,6 @@
 package tv.herrin.app
 
 import android.content.Context
-import java.security.MessageDigest
 
 data class WatchPosition(val positionMs: Long, val durationMs: Long, val updatedAtMs: Long) {
     val fraction: Float get() = if (durationMs <= 0L) 0f
@@ -21,7 +20,7 @@ class PlaybackHistory(private val context: Context) {
         val id = film.id
         val entries = readIndex()
         val coordinate = HerrinPlaybackCoordinate.from(film, episode, line)
-        val scopeHash = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).joinToString("") { "%02x".format(it) }
+        val scopeHash = SourceHealthIndex.digest(scope)
         val next = org.json.JSONArray().put(org.json.JSONObject().put("id", id).put("scope", scopeHash)
             .put("key", key(scope, id, episode, line)).put("position", position).put("duration", duration)
             .put("season", coordinate?.season ?: 0).put("logicalEpisode", coordinate?.episode ?: 0)
@@ -72,7 +71,7 @@ class PlaybackHistory(private val context: Context) {
 
     @Synchronized fun resolveIndexed(film: Film, scope: String, personalFileRoutes: Boolean = false): Pair<PlaybackRequest, Long>? {
         val rows = readIndex()
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).joinToString("") { "%02x".format(it) }
+        val hash = SourceHealthIndex.digest(scope)
         val indexedPrivateLines = if (film.id.startsWith("personal-"))
             film.playbackEpisodes.flatMap { it.lines }.mapNotNull { line ->
                 val id = line.id.removePrefix("personal-file:")
@@ -98,8 +97,7 @@ class PlaybackHistory(private val context: Context) {
 
     private fun key(scope: String, filmId: String, episode: Int, lineId: String): String {
         val plain = "${scope.length}:${scope}|${filmId.length}:${filmId}|${episode}|${lineId.length}:${lineId}"
-        return MessageDigest.getInstance("SHA-256").digest(plain.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        return SourceHealthIndex.digest(plain)
     }
 
     @Synchronized fun begin(scope: String, film: String, episode: Int, line: String): Long {

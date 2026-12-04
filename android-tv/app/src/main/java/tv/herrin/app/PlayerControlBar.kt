@@ -96,7 +96,9 @@ internal fun PlayerControlBar(playing: Boolean, speed: Float, whole: Boolean,
     audioFocus: FocusRequester, subtitleFocus: FocusRequester,
     rewindModifier: Modifier, forwardModifier: Modifier,
     onEpisodes: () -> Unit, onSpeed: () -> Unit, onRewind: () -> Unit,
-    onToggle: () -> Unit, onForward: () -> Unit, onAudio: () -> Unit, onSubtitles: () -> Unit) {
+    onToggle: () -> Unit, onForward: () -> Unit, onAudio: () -> Unit, onSubtitles: () -> Unit,
+    placed: Map<String, PlacedFocusRequester> = emptyMap()) {
+    fun focus(name: String, requester: FocusRequester) = placed[name]?.modifier() ?: Modifier.focusRequester(requester)
     val rewindFocus = remember { FocusRequester() }
     val forwardFocus = remember { FocusRequester() }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("player-control-bar")) {
@@ -120,9 +122,9 @@ internal fun PlayerControlBar(playing: Boolean, speed: Float, whole: Boolean,
             Row(Modifier.weight(1f).testTag("player-controls-left"),
                 horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
                 PlayerControlButton("选集", "transport-episodes", side, side,
-                    Modifier.focusRequester(episodesFocus).neighbours(FocusRequester.Cancel, speedFocus), onEpisodes) { icon(PlayerSymbol.Episodes, 25f) }
+                    focus("选集", episodesFocus).neighbours(FocusRequester.Cancel, speedFocus), onEpisodes) { icon(PlayerSymbol.Episodes, 25f) }
                 PlayerControlButton("倍速", "transport-speed", side, side,
-                    Modifier.focusRequester(speedFocus).focusProperties { left = episodesFocus; right = rewindFocus; up = FocusRequester.Cancel }, onSpeed) {
+                    focus("倍速", speedFocus).focusProperties { left = episodesFocus; right = rewindFocus; up = FocusRequester.Cancel }, onSpeed) {
                     Text("${speed}×", color = Color.White, fontSize = (15 * factor).sp, maxLines = 1)
                 }
             }
@@ -140,9 +142,9 @@ internal fun PlayerControlBar(playing: Boolean, speed: Float, whole: Boolean,
             Row(Modifier.weight(1f).testTag("player-controls-right"), horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically) {
                 PlayerControlButton("音轨", "transport-audio", side, side,
-                    Modifier.focusRequester(audioFocus).neighbours(forwardFocus, subtitleFocus), onAudio) { icon(PlayerSymbol.Audio, 25f) }
+                    focus("音轨", audioFocus).neighbours(forwardFocus, subtitleFocus), onAudio) { icon(PlayerSymbol.Audio, 25f) }
                 PlayerControlButton("字幕", "transport-subtitle", side, side,
-                    Modifier.focusRequester(subtitleFocus).neighbours(audioFocus, FocusRequester.Cancel), onSubtitles) { icon(PlayerSymbol.Subtitles, 25f) }
+                    focus("字幕", subtitleFocus).neighbours(audioFocus, FocusRequester.Cancel), onSubtitles) { icon(PlayerSymbol.Subtitles, 25f) }
             }
         }
     }

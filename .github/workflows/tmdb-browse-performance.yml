@@ -6,6 +6,10 @@ on:
       - 'android-tv/app/src/main/java/tv/herrin/app/TmdbBrowse*.kt'
       - '.github/scripts/tmdb_performance_ab.*'
   workflow_call:
+    inputs:
+      baseline_sha:
+        type: string
+        default: 599d58d821b46bc364c2f325bd6e7a4220705d8b
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +31,7 @@ jobs:
           path: candidate
       - uses: actions/checkout@v4
         with:
-          ref: 599d58d821b46bc364c2f325bd6e7a4220705d8b
+          ref: ${{ inputs.baseline_sha || '599d58d821b46bc364c2f325bd6e7a4220705d8b' }}
           path: baseline
       - uses: actions/setup-java@v4
         with:

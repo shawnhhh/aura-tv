@@ -34,6 +34,7 @@ internal class PersonalMetadataScraper(
 
     suspend fun page(folder: PersonalMediaIndex.Folder): Boolean {
         if (stopped) return false
+        StartupBackgroundWork.backgroundBatch()
         val rows = index.dueMetadata(folder.id, index.scrapeCursor(folder.id), ticker(), manualOnly = folder.type == "video")
         if (rows.isEmpty()) {
             index.scrapeCursor(folder.id, "")
@@ -188,7 +189,8 @@ internal class PersonalMetadataScraper(
                     val year = if (type == "tv") parsed.seriesYear?.takeUnless {
                         (parsed.season ?: 0) > 1 && it >= java.time.Year.now().value
                     } else row.optInt("year").takeIf { it > 0 }
-                    val cached = names.singleOrNull()?.let { name -> year?.let { index.verifiedIdentity(name, it, type) } }
+                    val known = if (year == null) emptyList() else names.mapNotNull { index.verifiedIdentity(it, year, type) }
+                    val cached = known.distinct().singleOrNull()
                     if (cached != null) {
                         RuntimeDiagnostics.record("SCRAPING", "MATCH_REUSED_OFFICIAL_NAME", "TMDB" to cached.second.toLong(),
                             identity = row.getString("id"), evidence = JSONObject().put("type", cached.first))

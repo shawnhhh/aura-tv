@@ -102,12 +102,19 @@ internal class PersonalLibrary(context: Context) {
                         count++
                     }
                 }
+                val files = ArrayList<PersonalRemoteFile>(32)
+                suspend fun flushFiles() {
+                    if (files.isEmpty()) return
+                    StartupBackgroundWork.backgroundBatch()
+                    index.recordBatch(f, files, stamp)
+                    files.clear()
+                }
                 val nfoAfter = index.nfoCursor(f.id)
                 val sidecars = java.util.PriorityQueue<PersonalRemoteFile>(compareByDescending { it.path })
                 var moreSidecars = false
                 while(queue.isNotEmpty()) {
                     ensureActive()
-                    StartupBackgroundWork.awaitReady()
+                    StartupBackgroundWork.backgroundBatch()
                     val (path, depth) = queue.removeFirst()
                     if(!visited.add(path)) continue
                     check(visited.size <= 10000) { "DIRECTORY_LIMIT" }
@@ -123,10 +130,13 @@ internal class PersonalLibrary(context: Context) {
                             if (sidecars.size > 100) { sidecars.poll(); moreSidecars = true }
                         } else if(file.name.substringAfterLast('.').lowercase() in PersonalStoragePolicy.extensions) {
                             check(count < 100000) { "MEDIA_LIMIT" }
-                            index.record(f, file, stamp); count++
+                            files += file
+                            count++
+                            if (files.size == 32) flushFiles()
                         }
                     }
                 }
+                flushFiles()
                 val orderedSidecars = sidecars.sortedBy { it.path }
                 for (sidecar in orderedSidecars) {
                     ensureActive()
@@ -138,7 +148,6 @@ internal class PersonalLibrary(context: Context) {
                 index.nfoCursor(f.id, if (moreSidecars) orderedSidecars.last().path else "")
                 }
                 index.finish(f.id, stamp)
-                publishIndexChange()
                 connections.status(c.id, "connected")
                 progress = "扫描完成：$count 个视频"
                 RuntimeDiagnostics.record("PERSONAL", "SCAN_COMPLETE", "COUNT" to count.toLong(),
@@ -184,6 +193,7 @@ internal class PersonalLibrary(context: Context) {
                     for (folder in folders) {
                         do {
                             ensureActive()
+                            StartupBackgroundWork.backgroundBatch()
                             val refreshed = index.refreshWorkLayout(folder)
                         } while (refreshed == 200)
                     }
@@ -199,7 +209,14 @@ internal class PersonalLibrary(context: Context) {
                             remaining = remaining.filter { scraper.page(it) }
                         }
                     }
-                    for (folder in folders) index.publishFolder(folder)
+                    for (folder in folders) {
+                        StartupBackgroundWork.backgroundBatch()
+                        val mapped = index.inferVersionCoordinates(folder)
+                        val published = index.publishFolder(folder)
+                        RuntimeDiagnostics.record("PERSONAL", "LIBRARY_SNAPSHOT_PUBLISHED",
+                            "MAPPED_VERSIONS" to mapped.toLong(), "COMMITTED" to if (published) 1L else 0L,
+                            identity = folder.id)
+                    }
                     publishIndexChange()
                 } catch (cancelled: CancellationException) {
                     throw cancelled

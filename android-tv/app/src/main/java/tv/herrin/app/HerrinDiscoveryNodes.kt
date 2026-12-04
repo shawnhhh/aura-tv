@@ -11,26 +11,34 @@ internal object HerrinDiscoveryNodes {
     private fun fingerprint(id: String, site: TvBoxSite, allowHttp: Boolean) = SourceHealthIndex.digest(
         listOf(id, site.click, site.searchable, site.quickSearch, allowHttp).joinToString("\u0000"))
 
-    enum class Eligibility { CMS, PINNED_JAVA, ACTIVE_SCRIPT, SEARCH_DISABLED, NO_RUNTIME,
-        RUNTIME_UNAPPROVED, INACTIVE_SCRIPT, UNSUPPORTED_API }
+    enum class Eligibility { CMS, PINNED_JAVA, APPROVED_SCRIPT, SEARCH_DISABLED, NO_RUNTIME,
+        RUNTIME_UNPINNED, RUNTIME_UNAPPROVED, INACTIVE_SCRIPT, UNSUPPORTED_API }
 
-    fun eligibility(site: TvBoxSite, config: TvBoxConfig.Single, root: String,
-        approvedRoot: String, approvedRuntime: String, activeScript: TvBoxSite?): Eligibility {
+    fun eligibility(site: TvBoxSite, config: TvBoxConfig.Single, warehouse: String,
+        grants: TvBoxSpiderPolicy.Grants): Eligibility {
         if (site.searchable == 0) return Eligibility.SEARCH_DISABLED
         if (site.apiUrl != null) return Eligibility.CMS
-        if (site.spiderApi != null) {
-            val runtime = site.jar ?: config.spiderJar ?: return Eligibility.NO_RUNTIME
-            return if (TvBoxSpiderPolicy.mayRun(false, root, runtime, approvedRoot, approvedRuntime))
-                Eligibility.PINNED_JAVA else Eligibility.RUNTIME_UNAPPROVED
-        }
-        if (site.scriptApi != null) return if (site == activeScript) Eligibility.ACTIVE_SCRIPT else Eligibility.INACTIVE_SCRIPT
-        return Eligibility.UNSUPPORTED_API
+        val runtime = TvBoxSpiderPolicy.runtimeIdentity(site, config)
+        if (site.scriptApi != null) return if (grants.approves(warehouse, runtime))
+            Eligibility.APPROVED_SCRIPT else Eligibility.INACTIVE_SCRIPT
+        if (site.spiderApi == null) return Eligibility.UNSUPPORTED_API
+        if (runtime.isBlank()) return Eligibility.NO_RUNTIME
+        if (TvBoxSpiderPolicy.pinnedJar(runtime) == null) return Eligibility.RUNTIME_UNPINNED
+        return if (grants.approves(warehouse, runtime)) Eligibility.PINNED_JAVA else Eligibility.RUNTIME_UNAPPROVED
     }
+
+    fun executable(config: TvBoxConfig.Single, warehouse: String, grants: TvBoxSpiderPolicy.Grants): List<TvBoxSite> =
+        config.sites.filter { site ->
+            val reason = eligibility(site, config, warehouse, grants)
+            RuntimeDiagnostics.record("DETAIL", "PLAN_SITE_" + reason.name,
+                identity = id(warehouse, site, config.spiderJar))
+            reason == Eligibility.PINNED_JAVA || reason == Eligibility.APPROVED_SCRIPT
+        }
 
     fun create(personals: List<HerrinPersonalSource>, cms: List<Triple<String, TvBoxSite, TvBoxConfig.Single?>>,
         spiders: List<TvBoxSite>, root: String, config: TvBoxConfig.Single?,
         identity: HerrinFilmIdentity, repo: TvBoxVodRepository, allowHttp: Boolean,
-        bridge: TvBoxSpiderBridge, consent: Long, activeScript: TvBoxSite? = null): List<HerrinSourceDiscovery.Node> {
+        bridge: TvBoxSpiderBridge, consent: Long): List<HerrinSourceDiscovery.Node> {
         val nodes = mutableListOf<HerrinSourceDiscovery.Node>()
         personals.forEach { source ->
             var offers = emptyList<HerrinSourceMovie>()
@@ -65,7 +73,7 @@ internal object HerrinDiscoveryNodes {
                 if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.ACTIVATE,SourceSearchOutcome.AUTH_REQUIRED)
                 val started = System.nanoTime()
                 val ready = withContext(SpiderRequestBudget(12_000)) {
-                    bridge.browse(site, config, searchOnly = true) is SpiderResult.Ready
+                    bridge.browse(site, config, searchOnly = true, warehouse = root) is SpiderResult.Ready
                 }
                 DiscoveryProtocolTrace.phase(site.key,SourceSearchStage.ACTIVATE,
                     if(ready) SourceSearchOutcome.VERIFIED else SourceSearchOutcome.ACTIVATE_FAILED,
@@ -95,25 +103,6 @@ internal object HerrinDiscoveryNodes {
                         }
                     }
                 }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))
-        }
-        if (activeScript != null && config != null && activeScript.searchable != 0 &&
-            activeScript.scriptApi != null && activeScript in config.sites) {
-            val source = HerrinTvBoxSpiderSource(activeScript, bridge)
-            val nodeId = id(root, activeScript, activeScript.scriptApi)
-            fun checkAuthority() {
-                if (bridge.configurationTicket() != consent || bridge.approvedActiveSiteKey() != activeScript.key)
-                    throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.AUTH_REQUIRED)
-            }
-            nodes += HerrinSourceDiscovery.Node(nodeId, activeScript.name, source.type,
-                search = { checkAuthority(); source.searchCandidates(identity) },
-                details = { offer ->
-                    checkAuthority()
-                    when (val result = bridge.details(offer.film)) {
-                        is SpiderResult.Ready -> HerrinSourceDiscovery.Detail(result.value)
-                        is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS, SourceSearchOutcome.ERROR)
-                    }
-                }, site = activeScript, config = config, identity = identity,
-                cacheFingerprint = fingerprint(nodeId, activeScript, allowHttp))
         }
         return nodes.distinctBy { it.id }
     }

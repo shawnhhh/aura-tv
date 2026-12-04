@@ -18,6 +18,7 @@ internal fun BrowseWorkKnowledge(active: Boolean, token: String, state: TmdbBrow
         snapshotFlow { state.allFilms() }.conflate().collect { films ->
             val fresh = films.filter { observed.add(it.id) }
             if (fresh.isNotEmpty()) withContext(Dispatchers.IO) {
+                StartupBackgroundWork.backgroundBatch()
                 TmdbWorkKnowledge(PersonalMediaIndex.shared(context)).remember(fresh)
             }
         }
@@ -28,7 +29,7 @@ internal fun BrowseWorkKnowledge(active: Boolean, token: String, state: TmdbBrow
             val knowledge = TmdbWorkKnowledge(PersonalMediaIndex.shared(context))
             while (true) {
                 delay(30_000)
-                StartupBackgroundWork.awaitReady()
+                StartupBackgroundWork.backgroundBatch()
                 val (step, next) = knowledge.cursor()
                 val now = System.currentTimeMillis()
                 if (now < next) { delay((next - now).coerceAtMost(86_400_000)); continue }

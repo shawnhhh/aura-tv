@@ -8,10 +8,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
@@ -27,13 +25,15 @@ internal fun PlayerControlMenu(name: String, speed: Float, options: List<Playbac
         "字幕" -> if (selected < 0) 0 else selected + 1
         else -> selected.coerceAtLeast(0)
     }
-    val focus = remember(name, index, options) { FocusRequester() }
-    var mounted by remember(focus) { mutableStateOf(false) }
-    val target = Modifier.focusRequester(focus).onGloballyPositioned { mounted = true }
+    val selectedTrack = options.getOrNull(selected)
+    val focus = remember(name, index, selectedTrack?.groupIndex, selectedTrack?.trackIndex) { PlacedFocusRequester() }
+    val target = focus.modifier()
     val state = rememberLazyListState()
-    LaunchedEffect(name, index, options) { state.scrollToItem(index) }
-    LaunchedEffect(focus, mounted, focusEnabled) {
-        if (mounted && focusEnabled) { withFrameNanos { }; focus.requestFocus() }
+    val foreground = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focus, focusEnabled, foreground) {
+        if (!focusEnabled || !foreground) return@LaunchedEffect
+        if (state.layoutInfo.visibleItemsInfo.none { it.index == index }) state.scrollToItem(index)
+        focus.awaitAndRequest()
     }
     LazyColumn(state = state, modifier = Modifier.testTag("player-menu-options")) {
         when (name) {

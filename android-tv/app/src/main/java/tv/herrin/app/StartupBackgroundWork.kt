@@ -14,6 +14,11 @@ internal object StartupBackgroundWork {
         val closed = AtomicBoolean(false)
         return AutoCloseable { if (closed.compareAndSet(false,true)) owners.update { it - 1 } }
     }
+    suspend fun backgroundBatch() {
+        awaitReady()
+        if (RemoteInteractionDiagnostics.recentInput()) kotlinx.coroutines.delay(120)
+    }
+
     suspend fun awaitReady() {
         if (owners.value > 0) owners.first { it == 0 }
     }

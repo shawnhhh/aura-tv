@@ -236,9 +236,10 @@ class AuthorizedPosterCache(
     )
 
     fun load(raw: String, allowHttp: Boolean = false, hero: Boolean = false,
-             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false): Bitmap? = try {
+             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false,
+             viewport: android.util.Size? = null): Bitmap? = try {
         active.incrementAndGet()
-        try { loadChecked(raw, allowHttp, hero, cancelled, allowNetwork, prefetch) } finally { active.decrementAndGet() }
+        try { loadChecked(raw, allowHttp, hero, cancelled, allowNetwork, prefetch, viewport) } finally { active.decrementAndGet() }
     } catch (failure: java.io.IOException) {
         val event = when {
             cancelled() || Thread.currentThread().isInterrupted -> "POSTER_CANCELLED"
@@ -259,14 +260,15 @@ class AuthorizedPosterCache(
       }
 
     private fun loadChecked(raw: String, allowHttp: Boolean = false, hero: Boolean = false,
-             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false): Bitmap? {
+             cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false,
+             viewport: android.util.Size? = null): Bitmap? {
         if (cancelled()) return null
         val url = (if (allowHttp) TvBoxUrl.normalize(raw, true) else AuthorizedUrls.https(raw))
             ?: return null
         val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
             .joinToString("") { "%02x".format(it) }
         val file = File(File(context.cacheDir, "authorized-posters"), "$digest.img")
-        val memoryKey = file.absolutePath + if (hero)
+        val memoryKey = file.absolutePath + if (viewport != null) ":viewport:$viewport" else if (hero)
             ":hero:${context.resources.displayMetrics.widthPixels.coerceIn(960,3840)}x${context.resources.displayMetrics.heightPixels.coerceIn(540,2160)}" else ":tile:780x1170"
         val stripeKey = digest.hashCode()
 
@@ -294,7 +296,7 @@ class AuthorizedPosterCache(
             memoryHit()?.let { return it }
             val existing = file.takeIf { it.isFile && it.length() in 1..8_000_000 }
             if (existing != null) {
-                val decoded = decode(existing.readBytes(), hero, cancelled)
+                val decoded = decode(existing.readBytes(), hero, cancelled, viewport)
                 if (decoded != null) return rememberDecoded(decoded)
                 existing.delete()
                 memory.remove(memoryKey)
@@ -337,7 +339,7 @@ class AuthorizedPosterCache(
                     if (cancelled()) return null
                     val networkMs = (System.nanoTime() - networkStarted) / 1_000_000
                     val decodeStarted = System.nanoTime()
-                    val bitmap = decode(bytes, hero, cancelled)
+                    val bitmap = decode(bytes, hero, cancelled, viewport)
                     RuntimeDiagnostics.record("NAVIGATION", if (bitmap == null) "POSTER_DECODE_UNAVAILABLE" else "POSTER_DECODED",
                         "NETWORK_MS" to networkMs, "DECODE_MS" to (System.nanoTime() - decodeStarted) / 1_000_000,
                         "BYTES" to bytes.size.toLong(), "PREFETCH" to if (prefetch) 1L else 0L)
@@ -368,11 +370,11 @@ class AuthorizedPosterCache(
         }
     }
 
-    private fun decode(bytes: ByteArray, hero: Boolean, cancelled: () -> Boolean): Bitmap? {
+    private fun decode(bytes: ByteArray, hero: Boolean, cancelled: () -> Boolean, viewport: android.util.Size?): Bitmap? {
         while (!decodeSlot.tryAcquire(35, java.util.concurrent.TimeUnit.MILLISECONDS)) { if (cancelled()) return null }
-        try { if (cancelled()) return null; return decodeBounded(bytes, hero) } finally { decodeSlot.release() }
+        try { if (cancelled()) return null; return decodeBounded(bytes, hero, viewport) } finally { decodeSlot.release() }
     }
-    private fun decodeBounded(bytes: ByteArray, hero: Boolean): Bitmap? {
+    private fun decodeBounded(bytes: ByteArray, hero: Boolean, viewport: android.util.Size?): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth < 1 || bounds.outHeight < 1 ||
@@ -380,7 +382,13 @@ class AuthorizedPosterCache(
         var sample = 1
         val maxWidth = if (hero) context.resources.displayMetrics.widthPixels.coerceIn(960, 3840) else 780
         val maxHeight = if (hero) context.resources.displayMetrics.heightPixels.coerceIn(540, 2160) else 1170
-        while (bounds.outWidth / sample > maxWidth || bounds.outHeight / sample > maxHeight) sample *= 2
+        if (viewport == null) {
+            while (bounds.outWidth / sample > maxWidth || bounds.outHeight / sample > maxHeight) sample *= 2
+        } else {
+            // Match the measured viewport and retain enough pixels for Crop.
+            while (bounds.outWidth / (sample * 2) >= viewport.width &&
+                bounds.outHeight / (sample * 2) >= viewport.height) sample *= 2
+        }
         val decoded = BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample

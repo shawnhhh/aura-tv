@@ -28,8 +28,7 @@ internal fun LazyListScope.herrinDiscoveryItems(
     nodeFocus: FocusRequester? = null,
     onNodeFocus: () -> Unit = {},
     onNodeUp: () -> Boolean = { false },
-    onLineUp: () -> Boolean = { false },
-    onRouteDown: ((HerrinSourceDiscovery.Hit, String) -> Unit)? = null
+    onLineUp: () -> Boolean = { false }
 ) {
     item(key = "source-region") {
         val groups = remember(snapshot.hits, snapshot.selectableNodeIds) {
@@ -90,8 +89,7 @@ internal fun LazyListScope.herrinDiscoveryItems(
                                 onClick = {
                                     expanded = false
                                     val hit = hits.firstOrNull() ?: return@DropdownMenuItem
-                                    val line = hit.episodes.first().lines.first().first
-                                    select(hit, line)
+                                    select(hit, null)
                                     onNode(id)
                                 }
                             )
@@ -130,7 +128,7 @@ internal fun LazyListScope.herrinDiscoveryItems(
                                 else when (event.key) {
                                     Key.DirectionUp -> onLineUp()
                                     Key.DirectionDown -> {
-                                        if (onRouteDown == null) onDown() else onRouteDown(hit, route.lineId)
+                                        onDown()
                                         true
                                     }
                                     else -> false

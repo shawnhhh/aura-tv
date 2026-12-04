@@ -42,7 +42,21 @@ internal class HerrinRemoteMediaProbe(
 
     suspend fun canRead(media: PlaybackMedia): Boolean = probe(media) == Result.MEDIA
 
-    suspend fun probe(media: PlaybackMedia): Result {
+    suspend fun probe(media: PlaybackMedia): Result = inspect(media)
+
+    /** Validate redirects and the bytes of the final response in the same request.
+     * Only the verified address and its remaining origin-scoped headers reach playback. */
+    suspend fun preparePersonal(media: PlaybackMedia): Pair<Result, PlaybackMedia?> {
+        var prepared: PlaybackMedia? = null
+        val result = inspect(media, personal = true) { address, headers, mime ->
+            prepared = media.copy(uri = address, headers = headers,
+                declaredMime = media.declaredMime ?: mime.takeIf { PlaybackFormatRetry.needsInitialMimeProbe(address) })
+        }
+        return result to prepared
+    }
+
+    private suspend fun inspect(media: PlaybackMedia, personal: Boolean = false,
+        verified: (String, Map<String, String>, String?) -> Unit = { _, _, _ -> }): Result {
         require(media.kernelPlayback == null) { "Whole-kernel selections must not enter the legacy media probe" }
         val began = System.nanoTime()
         val ioPhase = java.util.concurrent.atomic.AtomicReference("NO_CONNECT_EVENT")
@@ -76,7 +90,8 @@ internal class HerrinRemoteMediaProbe(
         var receivedBytes = 0
         var url = media.uri
         var headers = media.headers
-        repeat(3) { hop ->
+        val hops = if (personal) 5 else 3
+        repeat(hops) { hop ->
             val target = runCatching { URI(url) }.getOrNull() ?: return Result.INVALID_URL
             if (target.scheme?.lowercase() !in setOf("http", "https") ||
                 target.rawUserInfo != null || target.host.isNullOrBlank() ||
@@ -101,18 +116,20 @@ internal class HerrinRemoteMediaProbe(
             }
             evidence("MEDIA_REQUEST", "HOP=$hop")
             evidence(if (isLoopback(target)) "MEDIA_TARGET_PROXY" else "MEDIA_TARGET_REMOTE", "")
+            var declaredMime: String? = null
             val result = try { readSourceResponse(observedClient,request) { reply ->
                 evidence("MEDIA_HEADERS", "MS=${((System.nanoTime()-began)/1_000_000).coerceAtMost(99999)}")
                 evidence("MEDIA_HTTP", "STATUS=${reply.code}")
                 evidence(if (reply.header("Transfer-Encoding").equals("chunked", true)) "MEDIA_CHUNKED" else "MEDIA_NOT_CHUNKED", "")
                 if (reply.code in setOf(301, 302, 303, 307, 308)) {
-                    if (hop >= 2) return@readSourceResponse Result.HTTP_ERROR
+                    if (hop >= hops - 1) return@readSourceResponse Result.HTTP_ERROR
                     val location = reply.header("Location") ?: return@readSourceResponse Result.HTTP_ERROR
                     val redirected = runCatching { target.resolve(location) }.getOrNull()
                         ?: return@readSourceResponse Result.INVALID_URL
                     if (redirected.scheme?.lowercase() !in setOf("http", "https") ||
                         redirected.host.isNullOrBlank() || redirected.rawUserInfo != null ||
-                        redirected.fragment != null || isLoopback(redirected))
+                        redirected.fragment != null || isLoopback(redirected) ||
+                        personal && target.scheme == "https" && redirected.scheme != "https")
                         return@readSourceResponse Result.INVALID_URL
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed
                     // source-specific request header to a new CDN origin.
@@ -137,6 +154,7 @@ internal class HerrinRemoteMediaProbe(
                 if (contentType in setOf("text/html", "application/xhtml+xml",
                         "application/json", "text/json"))
                     return@readSourceResponse Result.LOGIN_OR_TEXT
+                declaredMime = PlaybackFormatRetry.declaredMime(contentType)
                 evidence("MEDIA_TYPE_" + when {
                     contentType.contains("mpegurl") -> "HLS"
                     contentType.startsWith("video/") -> "VIDEO"
@@ -201,7 +219,10 @@ internal class HerrinRemoteMediaProbe(
                 if(strictHttpFailure &&error is SourceHttpFailure)throw error
                 return Result.NETWORK_ERROR
             }
-            if(result!=null)return result
+            if (result != null) {
+                if (result == Result.MEDIA) verified(url, headers, declaredMime)
+                return result
+            }
         }
         return Result.HTTP_ERROR
     }

@@ -11,12 +11,12 @@ import kotlinx.coroutines.flow.conflate
 internal data class PersonalBrowseSnapshot(val films: List<Film> = emptyList(), val preparing: Boolean = false)
 
 @Composable
-internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): PersonalBrowseSnapshot {
+internal fun rememberPersonalBrowseFilms(enabled: Boolean, connectionEpoch: Int): PersonalBrowseSnapshot {
     val context = LocalContext.current.applicationContext
     var films by remember { mutableStateOf(PersonalBrowseSnapshot()) }
-    val currentRevision by rememberUpdatedState(revision)
-    LaunchedEffect(context, connectionEpoch) {
-        snapshotFlow { currentRevision }.conflate().collect {
+    LaunchedEffect(context, connectionEpoch, enabled) {
+        if (!enabled) return@LaunchedEffect
+        PersonalLibrary.revisions.conflate().collect {
         val fresh = withContext(Dispatchers.IO) {
             val library = PersonalLibrary(context)
             val enabled = library.connections.list().filter { it.enabled }.map { it.id }.toSet()

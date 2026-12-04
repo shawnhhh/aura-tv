@@ -11,7 +11,7 @@ internal data class SeasonEpisode(
     val source: PlaybackEpisode,
     val lines: List<PlaybackLine>
 ) {
-    val displayTitle: String get() = "第 $number 集"
+    val displayTitle: String get() = if (season < 0) source.title else "第$number集"
     fun preferredLine(previousLineId: String?): PlaybackLine =
         lines.firstOrNull { it.id == previousLineId } ?: lines.first()
 }
@@ -71,6 +71,7 @@ internal object SeasonPlayback {
 internal object SeasonEpisodes {
     private val chinesePair = Regex("^第\\s*(\\d{1,2})\\s*季\\s*(?:第\\s*)?(\\d{1,3})\\s*[集话]$", RegexOption.IGNORE_CASE)
     private val latinPair = Regex("^S(\\d{1,2})[ ._-]*E(\\d{1,3})$", RegexOption.IGNORE_CASE)
+    private val xPair = Regex("^([1-9][0-9]?)x([0-9]{1,3})$", RegexOption.IGNORE_CASE)
     private val englishPair = Regex("^Season\\s*(\\d{1,2})\\s*[/·,._ -]*\\s*Episode\\s*(\\d{1,3})$", RegexOption.IGNORE_CASE)
     private val seasonOnlyChinese = Regex("^第\\s*(\\d{1,2})\\s*季$")
     private val seasonOnlyEnglish = Regex("^Season\\s*(\\d{1,2})$", RegexOption.IGNORE_CASE)
@@ -79,7 +80,7 @@ internal object SeasonEpisodes {
     private val episodeOnlyNumber = Regex("^(\\d{1,3})\\s*(?:集|话)?$")
 
     internal fun explicitEpisode(text: String, allowSpecials: Boolean = false): Pair<Int, Int>? =
-        sequenceOf(chinesePair, latinPair, englishPair).mapNotNull { pattern ->
+        sequenceOf(chinesePair, latinPair, xPair, englishPair).mapNotNull { pattern ->
             pattern.matchEntire(text.trim())?.let {
                 it.groupValues[1].toIntOrNull() to it.groupValues[2].toIntOrNull()
             }
@@ -99,18 +100,19 @@ internal object SeasonEpisodes {
         }.firstOrNull()?.takeIf { it in 1..999 }
 
     /** A single reliable season is *not* a season selector; retain the existing UI. */
-    fun fromFilm(film: Film, allowSingleSeason: Boolean = false): SeasonLayout? {
+    fun fromFilm(film: Film, allowSingleSeason: Boolean = false, includeUnmapped: Boolean = false): SeasonLayout? {
         if (film.playbackEpisodes.isEmpty()) return null
         data class Indexed(val season: Int, val number: Int, val source: PlaybackEpisode, val line: PlaybackLine)
         val indexed = film.playbackEpisodes.flatMap { episode ->
-            val episodePair = explicitEpisode(episode.title, allowSpecials = allowSingleSeason || film.id.startsWith("personal-"))
             episode.lines.mapNotNull { line ->
+                val title = line.episodeTitle ?: episode.title
+                val episodePair = explicitEpisode(title, allowSpecials = allowSingleSeason || film.id.startsWith("personal-"))
                 val lineSeason = explicitSeason(line.title)
                 // Explicitly contradictory hints must not route the wrong season's stream.
                 if (episodePair != null && lineSeason != null && episodePair.first != lineSeason)
                     return@mapNotNull null
                 val season = episodePair?.first ?: lineSeason ?: return@mapNotNull null
-                val number = episodePair?.second ?: explicitNumber(episode.title)
+                val number = episodePair?.second ?: explicitNumber(title)
                     ?: return@mapNotNull null
                 Indexed(season, number, episode, line)
             }
@@ -127,6 +129,13 @@ internal object SeasonEpisodes {
         val sections = entries.groupBy { it.season }.toSortedMap().map { (number, episodes) ->
             SeasonSection(number, episodes.sortedBy { it.number })
         }
-        return SeasonLayout(sections).takeIf { it.sections.size >= minimumSeasons }
+        if (sections.size < minimumSeasons) return null
+        if (!includeUnmapped) return SeasonLayout(sections)
+        val mapped = entries.flatMap { entry -> entry.lines.map { entry.source.number to it.id } }.toHashSet()
+        val unresolved = film.playbackEpisodes.mapNotNull { source ->
+            val choices = source.lines.filter { (source.number to it.id) !in mapped }
+            choices.takeIf { it.isNotEmpty() }?.let { SeasonEpisode(-1, source.number, source, it) }
+        }
+        return SeasonLayout(if (unresolved.isEmpty()) sections else sections + SeasonSection(-1, unresolved))
     }
 }

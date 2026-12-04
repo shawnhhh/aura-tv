@@ -32,7 +32,7 @@ internal class LanSourceImport(context: Context) {
         val edit = prefs.edit().putString("tvbox_warehouse_url", pending.url)
         edit.putString("tvbox_warehouse_display_url", pending.displayUrl)
         if (!TvBoxUrl.same(prefs.getString("tvbox_warehouse_url", "").orEmpty(), pending.url)) {
-            edit.putString("tvbox_trusted_spider_root", "").putString("tvbox_trusted_spider_jar", "")
+            edit.putString("tvbox_trusted_spider_root", "").putString("tvbox_trusted_spider_jar", "").remove("tvbox_runtime_grants")
         }
         check(edit.putString("phone_source_import", encode(Pending(id, pending.url, "ACTIVE", "", pending.displayUrl))).commit())
         true
@@ -46,7 +46,7 @@ internal class LanSourceImport(context: Context) {
         val edit = prefs.edit().putString("tvbox_warehouse_url", canonical)
             .putString("tvbox_warehouse_display_url", raw.trim())
         if (!TvBoxUrl.same(old, canonical)) {
-            edit.putString("tvbox_trusted_spider_root", "").putString("tvbox_trusted_spider_jar", "")
+            edit.putString("tvbox_trusted_spider_root", "").putString("tvbox_trusted_spider_jar", "").remove("tvbox_runtime_grants")
         }
         edit.commit()
     }

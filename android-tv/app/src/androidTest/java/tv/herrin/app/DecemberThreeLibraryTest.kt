@@ -37,6 +37,38 @@ class DecemberThreeLibraryTest {
         } finally { index.removeFolder(id); index.close() }
     }
 
+    @Test fun numbered1080VersionsFollowTheUniqueSeasonAndKeepEveryRealFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val connection = UUID.randomUUID().toString()
+        val index = PersonalMediaIndex(context)
+        val folderId = index.folder(connection, "", "auto")
+        try {
+            val folder = index.folders(connection).single()
+            val title = "合成作品"
+            val work = Film("tmdb-tv-943019", title, "", "剧集", "2026", "受控作品", 1)
+            val files = (1..8).flatMap { number ->
+                listOf("$title (2026)/1080p/%02d.mp4".format(number),
+                    "$title (2026)/Season 01 - 2160p H265/S01E%02d.mkv".format(number))
+            } + listOf("无关作品/1080p/01.mp4", "无关作品/1080p/02.mp4")
+            index.recordBatch(folder, files.map { PersonalRemoteFile(it, false, 12, "fixture") }, 1)
+            val raw = index.media(folderId)
+            repeat(raw.length()) { i -> index.matched(raw.getJSONObject(i).getString("id"), work, 943019, "tv") }
+            assertEquals(0, index.inferVersionCoordinates(folder)) // An unfinished scan cannot infer uniqueness.
+            index.finish(folderId, 1)
+            val complete = index.folders(connection).single()
+            assertEquals(8, index.inferVersionCoordinates(complete))
+            assertEquals(0, index.inferVersionCoordinates(complete))
+            val grouped = index.mediaAfter().filter { it.optString("folder") == folderId }
+                .partition { it.getString("path").startsWith(title) }
+            assertTrue(grouped.second.all { !it.has("season") && !it.has("episode") })
+            val projection = PersonalMediaProjection.Accumulator().apply { add(grouped.first) }
+            val layout = SeasonEpisodes.fromFilm(projection.browseFilms().single(), allowSingleSeason = true)!!
+            assertEquals((1..8).toList(), layout.sections.single().episodes.map { it.number })
+            assertTrue(layout.sections.single().episodes.all { it.season == 1 && it.lines.size == 2 })
+            assertEquals(16, layout.sections.single().episodes.flatMap { it.lines }.map { it.uri }.toSet().size)
+        } finally { index.removeFolder(folderId); index.close() }
+    }
+
     @Test fun multilingualSeasonFoldersMigrateAndGroup520Files(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val index = PersonalMediaIndex(context)

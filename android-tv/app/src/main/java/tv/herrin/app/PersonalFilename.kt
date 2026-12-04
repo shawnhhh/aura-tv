@@ -34,6 +34,22 @@ internal object PersonalFilename {
     private val idTag = Regex("""(?i)[\[{](tmdb|imdb)(?:id)?[=:-]((?:tt)?\d{1,10})[\]}]""")
     private val releaseOnly = Regex("""(?i)(?:[ ._\[\]-]*(?:\d{3,4}p|4k|uhd|hdr10(?:p|\+)?|hdr|dv|remux|blu[ ._-]?ray|web[ ._-]?(?:dl|rip)|[2-9]audio|biverse|[hx][ ._-]?26[45]|hevc|av1|10bit|aac|truehd|flac|(?:内嵌|內嵌)(?:中文字幕|双语字幕|雙語字幕|字幕|中字)?|(?:中英|双语|雙語|中文|硬|软|軟)?字幕|中字|[1-9][ ._-][0-9]))+[ ._\[\]-]*""")
 
+    data class NumberedVersion(val workFolder: String, val directory: String, val episode: Int)
+
+    /** Pure numbered files in a quality subfolder are only candidates. The index
+     * must independently prove that the same work has the corresponding season. */
+    fun numberedVersion(path: String): NumberedVersion? {
+        val name = path.substringAfterLast('/')
+        val directory = path.substringBeforeLast('/', "")
+        val parent = directory.substringBeforeLast('/', "")
+        val number = numeric.matchEntire(normalized(name.substringBeforeLast('.')))
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..999 } ?: return null
+        if (parent.isBlank() || !qualityFolder.matches(normalized(directory.substringAfterLast('/')))) return null
+        val parsed = parse(name, directory)
+        if (parsed.episode != null || parsed.season != null || parsed.workPath == null) return null
+        return NumberedVersion(parent, directory, number)
+    }
+
     fun parse(name: String, parentPath: String): PersonalStoragePolicy.Name {
         val raw = normalized(name.substringBeforeLast('.'))
         val parents = parentPath.split('/').map(::normalized).filter(String::isNotBlank)
@@ -60,7 +76,8 @@ internal object PersonalFilename {
         val contextEpisode = if (contextSeason != null) parents.drop(seasonIndex + 1)
             .mapNotNull(::episodeDirectory).distinct().singleOrNull()?.takeIf { it in 1..999 } else null
         val parent = explicitWork?.second ?: parents.getOrNull(parentIndex).orEmpty()
-        val paired = pair.find(raw)
+        val paired = pair.find(raw) ?: Regex("""(?i)(?<![a-z0-9])([1-9]\d?)x(\d{1,3})(?![a-z0-9])""").find(raw)
+            ?: Regex("""第\s*(\d{1,2})\s*季\s*(?:第\s*)?(\d{1,3})\s*[集话]""").find(raw)
         val chinese = cnEpisode.find(raw)
         val english = ep.find(raw)
         val extra = special.find(raw)
@@ -70,7 +87,7 @@ internal object PersonalFilename {
         val marker = paired ?: chinese ?: english ?: extra ?: bracket
         // Releases often repeat the same coordinate in two languages. Remove
         // both markers from lookup names while keeping the authoritative pair.
-        var stripped = cnEpisode.replace(ep.replace(pair.replace(raw, " "), " "), " ")
+        var stripped = cnEpisode.replace(ep.replace(paired?.let { raw.replaceRange(it.range, " ") } ?: raw, " "), " ")
         if (marker != null && marker == extra) stripped = special.replace(stripped, " ")
         if (marker != null && marker == bracket) stripped = bracketEpisode.replace(stripped, " ")
         val explicitSeason = cnSeason.find(stripped)
@@ -156,8 +173,8 @@ internal object PersonalFilename {
             .map { it.groupValues[2].lowercase() }.filter { it.matches(Regex("""tt\d{7,10}""")) }
             .distinct().singleOrNull()
         val workPath = when {
-            seasonWork -> parents.take(if (explicitWork != null) seasonIndex else parentIndex)
-                .plus(PersonalMediaMatching.canonical(parentTitle)).joinToString("/")
+            seasonWork && explicitWork == null -> parents.take(parentIndex + 1).joinToString("/")
+            seasonWork -> parents.take(seasonIndex).plus(PersonalMediaMatching.canonical(parentTitle)).joinToString("/")
             sameWorkDirectory -> parents.take(parentIndex + 1).joinToString("/")
             episode != null && contextSeason == null && title.any(Char::isLetter) ->
                 parents.plus(PersonalMediaMatching.canonical(title)).joinToString("/")

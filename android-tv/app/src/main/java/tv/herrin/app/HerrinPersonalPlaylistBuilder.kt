@@ -80,6 +80,7 @@ internal object HerrinPersonalPlaylistBuilder {
                     (coordinate.first > 0 || entries.first().first.season == 0))
                     "S" + coordinate.first + "E" + coordinate.second
                 else if (coordinate.second > 0) "第${coordinate.second}集"
+                else if (stable) "版本 $ordinal"
                 else entries.first().first.film.subtitle.ifBlank { entries.first().first.film.title },
                 lines)
         }

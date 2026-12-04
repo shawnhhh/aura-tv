@@ -276,6 +276,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         deliver()
         val cmsSlots = Semaphore(4)
         val detailSlots = Semaphore(3)
+        val attempted = java.util.concurrent.atomic.AtomicInteger()
+        val cacheReused = java.util.concurrent.atomic.AtomicInteger()
         suspend fun spiderOperation(block: suspend () -> Unit) {
             while (true) {
                 while (spiderPaused) { coroutineContext.ensureActive(); kotlinx.coroutines.delay(100) }
@@ -350,6 +352,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                 val queuedAt = System.nanoTime()
                 val cachedOutcome = snapshot.outcomes[node.id]
                 if (cachedOutcome != null && cachedOutcome != Outcome.SEARCHING) {
+                    cacheReused.incrementAndGet()
                     RuntimeDiagnostics.record("DETAIL", "NODE_REUSED_" + cachedOutcome.name, identity = node.id)
                     if (cachedOutcome == Outcome.FOUND) prefetch(node)
                     return
@@ -386,6 +389,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     }
                 }
                 suspend fun execute() {
+                    attempted.incrementAndGet()
                     RuntimeDiagnostics.record("DETAIL", "NODE_REQUEST_STARTED",
                         "QUEUE_MS" to (System.nanoTime() - queuedAt) / 1_000_000, identity = node.id)
                     update(Outcome.SEARCHING)
@@ -465,6 +469,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         }
         RuntimeDiagnostics.record("DETAIL", "LOOKUP_COVERAGE", "PLANNED" to known.size.toLong(),
             "CHECKED" to finalSnapshot.checked.toLong(), "PLAYABLE" to readyByNode.size.toLong(),
+            "EXECUTED" to attempted.get().toLong(), "CACHE_REUSED" to cacheReused.get().toLong(),
+            "FOUND" to finalSnapshot.outcomes.count { it.value == Outcome.FOUND }.toLong(),
+            "FAILED" to finalSnapshot.outcomes.count { it.value == Outcome.FAILED }.toLong(),
+            "TIMEOUT" to finalSnapshot.outcomes.count { it.value == Outcome.TIMEOUT }.toLong(),
             "WAREHOUSE_FAILURES" to finalSnapshot.warehouseFailures.toLong())
         if (work != null && snapshot.warehouseFailures == 0 && version.get() == ticket) cache?.retainNodes(work, known.values)
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_ALL_NODES_FINISHED",

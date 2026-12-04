@@ -34,7 +34,10 @@ class StablePersonalPlaylistTest {
     @Test fun unmarkedTvFilesNeverBecomeFabricatedSeasonOneEpisodeOneOrOneMergedEpisode() {
         val playlist = build(listOf(offer("a", null, null), offer("b", null, null)))
         assertEquals(2, playlist.episodes.size)
-        assertEquals(setOf("file-a", "file-b"), playlist.episodes.map { it.title }.toSet())
+        assertEquals(listOf("版本 1", "版本 2"), playlist.episodes.map { it.title })
+        assertEquals(setOf("a", "b"), playlist.mediaByLine.values.map {
+            it.uri.substringBefore('?').substringAfterLast('/')
+        }.toSet())
         assertTrue(playlist.episodes.all { it.lines.size == 1 })
         assertNull(SeasonEpisodes.fromFilm(Film("fixture", "Fixture", "", "剧集", "2026", "", 1,
             playbackEpisodes = playlist.episodes), allowSingleSeason = true))

@@ -96,6 +96,33 @@ class PlayerControlsUiTest {
         compose.onNodeWithTag("playback-selection").assertDoesNotExist()
     }
 
+    @Test fun replacedAndDismissedMenusFocusOnlyMountedTracks() {
+        var opened: String? by mutableStateOf(null)
+        var track by mutableIntStateOf(23)
+        var activated: Int? = null
+        compose.setContent {
+            androidx.compose.foundation.layout.Box(Modifier.height(160.dp)) {
+                opened?.let { name ->
+                    PlayerControlMenu(name, 1f, (0..24).map {
+                        PlaybackTransport.Option(it, 0, "Track $it", it == track)
+                    }, true, {}, { group, _ -> activated = group; opened = null })
+                }
+            }
+        }
+        repeat(8) { index ->
+            compose.runOnIdle { opened = if (index % 2 == 0) "字幕" else "音轨"; track = 24 - index }
+            compose.runOnIdle { track = 0; opened = null }
+        }
+        compose.runOnIdle { track = 23; opened = "音轨" }
+        compose.waitUntil(3000) { runCatching { compose.onNodeWithTag("player-track-23-0").assertIsFocused() }.isSuccess }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithTag("player-track-22-0").assertIsFocused()
+        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.runOnIdle { assertEquals(22, activated) }
+        compose.onNodeWithTag("player-menu-options").assertDoesNotExist()
+    }
+
     @Test fun selectedTrackOutsideTheInitialViewportIsScrolledIntoFocus() {
         val options = (0..24).map { PlaybackTransport.Option(it, 0, "受控轨道条目 $it", it == 23) }
         var selected: Pair<Int, Int>? = null

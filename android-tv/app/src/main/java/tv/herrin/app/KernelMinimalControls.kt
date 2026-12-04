@@ -70,9 +70,17 @@ internal fun KernelMinimalControls(
     var panel by remember { mutableStateOf<String?>(null) }
     val visibility = remember { MutableTransitionState(false) }
     var closing by remember { mutableStateOf<String?>(null) }
+    var restoreTarget by remember { mutableStateOf<String?>(null) }
+    val controlsWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val episodesFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val subtitleFocus = remember { FocusRequester() }
+    val placed = remember(speedFocus) { mapOf("选集" to PlacedFocusRequester(episodesFocus),
+        "倍速" to PlacedFocusRequester(speedFocus), "音轨" to PlacedFocusRequester(audioFocus),
+        "字幕" to PlacedFocusRequester(subtitleFocus)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    val foreground = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     val speedOffset = with(LocalDensity.current) { IntOffset(56.dp.roundToPx(), -124.dp.roundToPx()) }
     val panelWidth = (LocalConfiguration.current.screenWidthDp * .26f).dp
     val userReduced = Preferences(androidx.compose.ui.platform.LocalContext.current).reducedMotion
@@ -82,21 +90,43 @@ internal fun KernelMinimalControls(
         visibility.targetState = false
         onInteraction()
     }
-    LaunchedEffect(visibility.isIdle, visibility.currentState, closing) {
+    LaunchedEffect(foreground) {
+        if (!foreground) {
+            panel = null
+            closing = null
+            restoreTarget = null
+            visibility.targetState = false
+            onPanel(false)
+        }
+    }
+    LaunchedEffect(visibility.isIdle, visibility.currentState, closing, foreground) {
         val previous = closing
         if (previous != null && visibility.isIdle && !visibility.currentState) {
             panel = null
             closing = null
             onPanel(false)
-            withFrameNanos { }
-            (when (previous) { "选集" -> episodesFocus; "音轨" -> audioFocus; "字幕" -> subtitleFocus; else -> speedFocus }).requestFocus()
+            restoreTarget = previous
+        }
+    }
+    LaunchedEffect(restoreTarget, controlsWindowFocused, foreground, panel) {
+        val target = restoreTarget ?: return@LaunchedEffect
+        if (foreground && controlsWindowFocused && panel == null) {
+            placed[target]?.awaitAndRequest()
+            restoreTarget = null
         }
     }
     LaunchedEffect(panel) {
         onPanel(panel != null)
     }
     DisposableEffect(Unit) { onDispose { onPanel(false) } }
-    fun open(name: String) { closing = null; panel = name; visibility.targetState = true; onPanel(true); onInteraction() }
+    fun open(name: String) {
+        closing = null
+        restoreTarget = null
+        panel = name
+        visibility.targetState = true
+        onPanel(true)
+        onInteraction()
+    }
     fun clock(ms: Long): String {
         val seconds = (ms.coerceAtLeast(0) / 1000)
         return if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
@@ -138,10 +168,11 @@ internal fun KernelMinimalControls(
                     playWhenReady = player.playWhenReady
                     onInteraction()
                 },
-                onForward = { onSeek(10_000) }, onAudio = { open("音轨") }, onSubtitles = { open("字幕") })
+                onForward = { onSeek(10_000) }, onAudio = { open("音轨") }, onSubtitles = { open("字幕") },
+                placed = placed)
         }
     }
-    panel?.let { name ->
+    panel?.takeIf { foreground }?.let { name ->
         Popup(alignment = when (name) { "倍速" -> Alignment.BottomStart; "选集" -> Alignment.CenterStart; else -> Alignment.CenterEnd },
             offset = if (name == "倍速") speedOffset else IntOffset.Zero,
             onDismissRequest = ::close, properties = PopupProperties(focusable = true, dismissOnBackPress = false)) {

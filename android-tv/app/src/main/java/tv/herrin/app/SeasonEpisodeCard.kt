@@ -44,7 +44,7 @@ internal fun SeasonEpisodeCard(
     onFocus: () -> Unit = {},
     backdrop: String? = null,
     onClick: () -> Unit
-) = PlaybackOptionCard("第" + entry.number + "集", metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
+) = PlaybackOptionCard(entry.displayTitle, metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
 
 @Composable
 internal fun PlaybackOptionCard(
@@ -54,16 +54,20 @@ internal fun PlaybackOptionCard(
 ) {
     val context = LocalContext.current
     val still = metadata?.stillUrl ?: backdrop
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val viewport = remember(density) { with(density) {
+        android.util.Size(276.dp.roundToPx(), 156.dp.roundToPx())
+    } }
     var image by remember(still) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(still) {
+    LaunchedEffect(still, backdrop, viewport) {
         image = still?.let { url ->
             withContext(Dispatchers.IO) {
                 val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
                 kotlinx.coroutines.runInterruptible {
                     val cache = AuthorizedPosterCache(context)
                     val cancelled = { task?.isActive == false }
-                    cache.load(url, cancelled = cancelled) ?: backdrop?.takeIf { it != url && !cancelled() }
-                        ?.let { cache.load(it, cancelled = cancelled) }
+                    cache.load(url, cancelled = cancelled, viewport = viewport) ?: backdrop?.takeIf { it != url && !cancelled() }
+                        ?.let { cache.load(it, cancelled = cancelled, viewport = viewport) }
                 }
             }
         }
@@ -75,11 +79,11 @@ internal fun PlaybackOptionCard(
     val focusStroke by animateColorAsState(if (focused) Color.White
         else if (selected) Color(0xFF719BCE) else Color.Transparent,
         if (reduced) snap() else tween(175), label = "season-episode-stroke")
-    Column(modifier.width(276.dp).graphicsLayer {
+    Column(modifier.width(276.dp).padding(horizontal = 7.dp, vertical = 6.dp).graphicsLayer {
         scaleX = scale
         scaleY = scale
     }.onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
-        .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp,
+        .border(2.dp,
             focusStroke, RoundedCornerShape(14.dp))
         .clip(RoundedCornerShape(14.dp))
         .clickable(onClick = onClick)
@@ -116,8 +120,9 @@ internal fun PlaybackOptionCard(
             if (it.durationMs > 0) "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
             else formatSeasonClock(it.positionMs)
         }
-        if (durationText != null || progressText != null) {
-            Text(listOfNotNull(durationText, progressText).joinToString("  ·  "),
+        Box(Modifier.height(18.dp)) {
+            if (durationText != null || progressText != null) Text(
+                listOfNotNull(durationText, progressText).joinToString("  ·  "),
                 maxLines = 1, color = Color(0xFFB7C7D9), fontSize = 12.sp)
         }
     }

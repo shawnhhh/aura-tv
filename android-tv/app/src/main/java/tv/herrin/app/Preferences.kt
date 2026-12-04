@@ -65,10 +65,17 @@ class Preferences(context: Context) : FavoritesStore {
     var tvBoxTrustedSpiderJarSpec: String
         get() = prefs.getString("tvbox_trusted_spider_jar", "") ?: ""
         set(value) { prefs.edit().putString("tvbox_trusted_spider_jar", value).apply() }
-    fun approveTvBoxRuntime(root: String, runtime: String) {
-        require(root.isNotBlank() && runtime.isNotBlank())
-        prefs.edit().putString("tvbox_trusted_spider_root", root)
-            .putString("tvbox_trusted_spider_jar", runtime).apply()
+    fun tvBoxRuntimeGrants(root: String) = TvBoxSpiderPolicy.Grants(root,
+        prefs.getStringSet("tvbox_runtime_grants", emptySet()).orEmpty().toSet(),
+        tvBoxTrustedSpiderRootUrl, tvBoxTrustedSpiderJarSpec)
+
+    fun approveTvBoxRuntime(root: String, warehouse: String, runtime: String): Boolean {
+        val key = TvBoxSpiderPolicy.grantKey(root, warehouse, runtime) ?: return false
+        if (!TvBoxUrl.same(root, tvBoxWarehouseUrl)) return false
+        val grants = tvBoxRuntimeGrants(root)
+        if (key in grants.accepted) return false
+        prefs.edit().putStringSet("tvbox_runtime_grants", grants.accepted + key).apply()
+        return true
     }
     /** Optimization hint only: never grants permission to execute a changed Spider JAR. */
     var tvBoxLastWorkingRootUrl: String

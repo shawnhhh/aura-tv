@@ -83,3 +83,5 @@ jobs:
     if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[playback-focused]') && needs['verification-scope'].outputs.tv_mode != 'recent-diagnostic' && needs['verification-scope'].outputs.reuse_abba != 'true' && github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && (needs['startup-api31'].result == 'success' || needs['startup-api31'].result == 'failure' || ((needs['verification-scope'].outputs.abba_only == 'true' || needs['verification-scope'].outputs.reuse_api31 == 'true') && needs['startup-api31'].result == 'skipped')) }}
     needs: [verification-scope, startup-api31]
     uses: ./.github/workflows/tmdb-browse-performance.yml
+    with:
+      baseline_sha: ${{ contains(github.event.head_commit.message, '[hisense-audit]') && '34728d81bd10a5c5a0b9ce1a02c6185be0c75961' || '599d58d821b46bc364c2f325bd6e7a4220705d8b' }}

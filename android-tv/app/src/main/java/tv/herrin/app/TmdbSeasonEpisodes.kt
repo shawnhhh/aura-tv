@@ -2,7 +2,7 @@ package tv.herrin.app
 
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantLock
 
 /** TMDB is a display-only source; episode mapping is accepted only from numbered TV data. */
 internal data class TmdbEpisodeDisplay(val number: Int, val stillUrl: String?,
@@ -39,16 +39,33 @@ internal class TmdbSeasonEpisodes(
     private val cacheDir: File,
     private val fetcher: ArtworkJsonFetcher
 ) {
+    private companion object {
+        val locks = Array(32) { ReentrantLock() }
+        const val TIME_TO_LIVE_MS = 3L * 24 * 60 * 60 * 1000
+    }
+
     fun lookup(tvId: Int?, season: Int, token: String, indexedSpecials: Boolean = false): Map<Int, TmdbEpisodeDisplay> {
         if (tvId == null || tvId <= 0 || season !in (if (indexedSpecials) 0 else 1)..99 ||
             !Regex("^[A-Za-z0-9._~-]{20,1000}$").matches(token)) return emptyMap()
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest("$tvId|$season|$token".toByteArray()).joinToString("") { "%02x".format(it) }
+        val hash = SourceHealthIndex.digest("$tvId|$season|$token")
+        val lock = locks[(hash.hashCode() and Int.MAX_VALUE) % locks.size]
+        lock.lockInterruptibly()
+        try {
+            return cachedOrFetch(tvId, season, token, hash)
+        } finally { lock.unlock() }
+    }
+
+    private fun cachedOrFetch(tvId: Int, season: Int, token: String, hash: String): Map<Int, TmdbEpisodeDisplay> {
         val file = File(cacheDir, "tmdb-season-$hash.json")
         if (file.isFile && file.length() in 1..1_048_576 &&
-            System.currentTimeMillis() - file.lastModified() in 0L..(3L * 24 * 3600 * 1000)) {
-            return TmdbSeasonParser.parse(file.readText(), season)
+            System.currentTimeMillis() - file.lastModified() in 0L..TIME_TO_LIVE_MS) {
+            val ready = runCatching { TmdbSeasonParser.parse(file.readText(), season) }.getOrDefault(emptyMap())
+            if (ready.isNotEmpty()) {
+                RuntimeDiagnostics.record("SCRAPING", "SEASON_CACHE_HIT", "TMDB" to tvId.toLong(), "SEASON" to season.toLong())
+                return ready
+            }
         }
+        val began = System.nanoTime()
         val response = runCatching {
             fetcher.load("${TmdbEndpoints.PRIMARY}/tv/$tvId/season/$season?language=zh-CN", token)
         }.getOrNull() ?: return if (file.isFile && file.length() in 1..1_048_576)
@@ -56,6 +73,8 @@ internal class TmdbSeasonEpisodes(
             else emptyMap()
         if (response.length > 1_048_576) return emptyMap()
         val parsed = TmdbSeasonParser.parse(response, season)
+        RuntimeDiagnostics.record("SCRAPING", "SEASON_RESPONSE", "TMDB" to tvId.toLong(), "SEASON" to season.toLong(),
+            "COUNT" to parsed.size.toLong(), "MS" to (System.nanoTime() - began) / 1_000_000)
         if (parsed.isNotEmpty()) runCatching {
             cacheDir.mkdirs()
             cacheDir.listFiles()?.filter { it.name.startsWith("tmdb-season-") }

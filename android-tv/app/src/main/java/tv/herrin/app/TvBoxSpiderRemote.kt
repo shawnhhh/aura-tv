@@ -971,8 +971,15 @@ internal class TvBoxSpiderBridge(context: Context) {
         }
     }
 
-    suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single, searchOnly: Boolean = false): SpiderResult<List<Film>> {
-        kernelPages?.let { configurationEpoch.incrementAndGet(); return it.browse(site, config) }
+    suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single, searchOnly: Boolean = false,
+        warehouse: String? = null): SpiderResult<List<Film>> {
+        kernelPages?.let {
+            val authority = kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]
+            if (authority != null && authority.configuration != configurationEpoch.get())
+                return SpiderResult.Failure("来源配置已改变，已取消旧检索")
+            if (!searchOnly) configurationEpoch.incrementAndGet()
+            return it.browse(site, config, searchOnly = searchOnly, origin = warehouse)
+        }
         val invocation = sourceSession.snapshot()
         val payload = JSONObject().put("site", SpiderIpc.site(site))
             .put("searchOnly", searchOnly)

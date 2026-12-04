@@ -134,10 +134,12 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         } finally { writableDatabase.endTransaction() }
     }
     fun state(id: String, state: String) { writableDatabase.execSQL("UPDATE folders SET state=? WHERE id=?", arrayOf(state, id)) }
-    fun record(f: Folder, file: PersonalRemoteFile, scan: Long) {
+    fun record(f: Folder, file: PersonalRemoteFile, scan: Long) = recordBatch(f, listOf(file), scan)
+
+    fun recordBatch(f: Folder, files: List<PersonalRemoteFile>, scan: Long) {
         writableDatabase.beginTransaction()
         try {
-            recordInTransaction(f, file, scan)
+            files.forEach { recordInTransaction(f, it, scan) }
             writableDatabase.setTransactionSuccessful()
         } finally { writableDatabase.endTransaction() }
     }
@@ -148,7 +150,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             it.bindLong(1, scan); it.bindString(2, id); it.bindLong(3, file.size); it.bindString(4, file.modified); it.executeUpdateDelete()
         }
         if (changed > 0 && readableDatabase.rawQuery(
-                "SELECT 1 FROM media WHERE id=? AND (tmdb>0 OR manual=1 OR identity_revision>=9)",
+                "SELECT 1 FROM media WHERE id=? AND (tmdb>0 OR manual=1 OR identity_revision>=10)",
                 arrayOf(id)).use { it.moveToFirst() }) return
         val parsed = PersonalStoragePolicy.parse(file.name, file.path.substringBeforeLast('/', ""))
         val type = if(f.type == "auto") if(parsed.season == null && parsed.episode == null) "movie" else "tv" else f.type
@@ -158,7 +160,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision<9 THEN 0 ELSE scrape_next END,identity_revision=9
+                    scrape_next=CASE WHEN identity_revision<10 THEN 0 ELSE scrape_next END,identity_revision=10
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -168,7 +170,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 9)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 10)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -227,7 +229,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<9 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<10 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -237,7 +239,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
                 val type = if (folder.type == "auto") if (parsed.season == null && parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 9)
+                    put("identity_revision", 10)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
@@ -245,7 +247,9 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         put("scrape_next", 0L)
                     } else {
                         if (parsed.episode != null) {
-                            put("season", parsed.season); put("episode", parsed.episode)
+                            if (!row.has("season") || !row.has("episode")) {
+                                put("season", parsed.season); put("episode", parsed.episode)
+                            }
                         }
                         if (row.optString("scrape_code") != "IDENTITY_RECHECK" &&
                             (row.optString("poster").isBlank() || row.optString("synopsis").isBlank())) {
@@ -264,7 +268,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         }
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision<9", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<10", arrayOf(row.getString("id")))
             }
             // A former cursor can point past reparsed files. Let the persisted
             // queue consume new evidence after any page commits or process death.
@@ -274,6 +278,57 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         RuntimeDiagnostics.record("PERSONAL", "WORK_LAYOUT_MIGRATED", "FILES" to page.size.toLong(),
             "REVISION" to 9L, identity = folder.id)
         return page.size
+    }
+
+    fun inferVersionCoordinates(folder: Folder): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val ready = db.rawQuery("SELECT 1 FROM folders WHERE id=? AND state='complete' AND scanned=?",
+                arrayOf(folder.id, folder.scanned.toString())).use { it.moveToFirst() }
+            if (!ready) return 0
+            val moved = inferVersionCoordinatesInSnapshot(folder, db)
+            db.setTransactionSuccessful()
+            return moved
+        } finally { db.endTransaction() }
+    }
+
+    private fun inferVersionCoordinatesInSnapshot(folder: Folder, db: SQLiteDatabase): Int {
+        val candidates = rows("""SELECT id,path,tmdb,metadata,type FROM media
+            WHERE folder=? AND status='available' AND tmdb>0 AND manual=0 AND season IS NULL AND episode IS NULL""",
+            arrayOf(folder.id)).mapNotNull { row ->
+            val metadata = runCatching { JSONObject(row.optString("metadata")) }.getOrDefault(JSONObject())
+            if (metadata.optString("identityType", row.optString("type")) !in setOf("tv", "anime")) return@mapNotNull null
+            val version = PersonalFilename.numberedVersion(row.getString("path")) ?: return@mapNotNull null
+            row to version
+        }
+        var moved = 0
+        for ((source, files) in candidates.groupBy { (row, version) ->
+            Triple(row.getInt("tmdb"), version.workFolder, version.directory)
+        }) {
+            if (files.map { it.second.episode }.distinct().size < 2) continue
+            val (tmdb, root, _) = source
+            val prefix = "$root/"
+            val known = rows("""SELECT season,episode,metadata,type FROM media
+                WHERE folder=? AND status='available' AND tmdb=? AND season>=0 AND episode>0
+                AND substr(path,1,length(?))=?""", arrayOf(folder.id, tmdb.toString(), prefix, prefix))
+                .filter { row ->
+                    val metadata = runCatching { JSONObject(row.optString("metadata")) }.getOrDefault(JSONObject())
+                    metadata.optString("identityType", row.optString("type")) in setOf("tv", "anime")
+                }
+                .groupBy { it.getInt("season") }.mapValues { (_, rows) -> rows.map { it.getInt("episode") }.toSet() }
+            val season = known.entries.singleOrNull { (_, episodes) ->
+                files.all { (_, file) -> file.episode in episodes }
+            }?.key ?: continue
+            for ((row, file) in files) {
+                moved += db.update("media", ContentValues().apply { put("season", season); put("episode", file.episode) },
+                    "id=? AND tmdb=? AND manual=0 AND season IS NULL AND episode IS NULL",
+                    arrayOf(row.getString("id"), tmdb.toString()))
+            }
+            RuntimeDiagnostics.record("GROUPING", "NUMBERED_VERSION_MAPPED", "TMDB" to tmdb.toLong(),
+                "SEASON" to season.toLong(), "FILES" to files.size.toLong(), identity = folder.id)
+        }
+        return moved
     }
 
     fun verifiedIdentity(name: String, year: Int, type: String?): Pair<String, Int>? {

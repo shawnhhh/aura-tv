@@ -10,14 +10,37 @@ class TvBoxWarehousesTest {
             val api = if (n < 25) "https://example.test/provider/$n" else "csp_Fixture$n"
             """{"key":"k$n","name":"n$n","api":"$api","searchable":${n >= 18}}"""
         }
-        val cfg = TvBoxConfigParser.parse("""{"spider":"./shared.jar","sites":[$sites]}""", root) as TvBoxConfig.Single
+        val md5 = "a".repeat(32)
+        val cfg = TvBoxConfigParser.parse("""{"spider":"./shared.jar;md5;$md5","sites":[$sites]}""", root) as TvBoxConfig.Single
         fun counts(consent: String) = cfg.sites.groupingBy {
-            HerrinDiscoveryNodes.eligibility(it, cfg, root, root, consent, null)
+            HerrinDiscoveryNodes.eligibility(it, cfg, root, TvBoxSpiderPolicy.Grants(root, emptySet(), root, consent))
         }.eachCount()
         assertEquals(18, counts("").getValue(HerrinDiscoveryNodes.Eligibility.SEARCH_DISABLED))
         assertEquals(7, counts("").getValue(HerrinDiscoveryNodes.Eligibility.CMS))
         assertEquals(25, counts("").getValue(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED))
         assertEquals(25, counts(requireNotNull(cfg.spiderJar)).getValue(HerrinDiscoveryNodes.Eligibility.PINNED_JAVA))
+    }
+
+    @Test fun exactWarehouseGrantsSurviveScriptApprovalAndKeepForeignOrChangedCodeOut() {
+        val root = "https://example.test/list"
+        val warehouse = "https://example.test/box"
+        val jar = "https://example.test/plugin;md5;" + "a".repeat(32)
+        val java = TvBoxSite("Java", true, spiderApi = "csp_Example")
+        val script = TvBoxSite("Script", true, scriptApi = "https://example.test/script.js", key = "script")
+        val config = TvBoxConfig.Single(listOf(java, script), emptyList(), true, spiderJar = jar)
+        val key = requireNotNull(TvBoxSpiderPolicy.grantKey(root, warehouse, jar))
+        val scriptKey = requireNotNull(TvBoxSpiderPolicy.grantKey(root, warehouse, TvBoxSpiderPolicy.runtimeIdentity(script, config)))
+        val grants = TvBoxSpiderPolicy.Grants(root, setOf(key, scriptKey))
+        fun eligible(site: TvBoxSite, owner: TvBoxConfig.Single = config, origin: String = warehouse) =
+            HerrinDiscoveryNodes.eligibility(site, owner, origin, grants)
+        assertEquals(HerrinDiscoveryNodes.Eligibility.PINNED_JAVA, eligible(java))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.APPROVED_SCRIPT, eligible(script))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED, eligible(java, origin = "$warehouse/other"))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED, eligible(java, config.copy(spiderJar = jar.replace("a".repeat(32), "b".repeat(32)))))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.INACTIVE_SCRIPT, eligible(script.copy(extension = "different")))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.SEARCH_DISABLED, eligible(java.copy(searchable = 0)))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNPINNED, eligible(java, config.copy(spiderJar = jar.substringBefore(';'))))
+        assertFalse(TvBoxSpiderPolicy.Grants(root, emptySet(), root, jar).approves(warehouse, jar))
     }
 
     @Test fun redirectedRelativeWarehousesAndJarsKeepTheirRealOrigin() {

@@ -9,6 +9,34 @@ class M424SeasonEpisodesTest {
     private fun line(id: String, title: String = "高清", path: String = id) =
         PlaybackLine(id, title, "https://legal.example.test/$path.m3u8")
 
+    @Test fun switchingProviderOrLineRetainsCoordinatesWithoutReusingAnotherProvidersIndex() {
+        val before = listOf(PlaybackEpisode(31, "S03E10", listOf(line("old"))))
+        val after = listOf(
+            PlaybackEpisode(1, "S03E01", listOf(line("first"))),
+            PlaybackEpisode(2, "S03E10", listOf(line("matching"))),
+            PlaybackEpisode(10, "S02E10", listOf(line("first"))))
+        val previous = DetailPlaybackSelection.route(before, 31, "old")
+        assertEquals(2, DetailPlaybackSelection.select(after, previous)?.episode?.number)
+        assertEquals("matching", DetailPlaybackSelection.select(after, previous)?.line?.id)
+        val forced = DetailPlaybackSelection.select(after, previous, line = "first")
+        assertEquals(1, forced?.episode?.number)
+        assertEquals("first", forced?.line?.id)
+        assertEquals(1, DetailPlaybackSelection.select(after, previous, movie = true)?.episode?.number)
+    }
+
+    @Test fun unresolvedEpisodeStillHasItsOwnOriginalPlayableRoute() {
+        val original = film(listOf(
+            PlaybackEpisode(10, "S03E10", listOf(line("main"))),
+            PlaybackEpisode(2, "S03E02", listOf(line("main"))),
+            PlaybackEpisode(33, "特别篇", listOf(line("unmapped")))
+        ))
+        val layout = SeasonEpisodes.fromFilm(original, allowSingleSeason = true, includeUnmapped = true)!!
+        assertEquals(listOf(2,10), layout.sections.first().episodes.map { it.number })
+        val extra = layout.sections.last().episodes.single()
+        assertEquals("特别篇", extra.displayTitle)
+        assertEquals(PlaybackRequest(original.id, 33, "unmapped"), SeasonPlayback.resolve(original, extra, extra.lines.single()))
+    }
+
     @Test fun filteredDisplayCopyResolvesOnlyWhileTheExactSourceLineStillExists() {
         val lane = line("owned")
         val source = PlaybackEpisode(441, "S04E02", listOf(lane, line("other")))

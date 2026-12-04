@@ -62,8 +62,10 @@ internal class HerrinKernelPages(private val runtime: HerrinKernelRuntime) {
         require(film.playbackEpisodes.any { it.number == number && it.lines.any { choice -> choice.id == line } })
         return requireNotNull(selections[line]) { "Kernel episode selection expired" }
     }
-    suspend fun browse(selected: TvBoxSite, config: TvBoxConfig.Single): SpiderResult<List<Film>> = result("BROWSE") {
-        require(warehouse.isNotBlank()) { "Warehouse authorization is missing" }
+    suspend fun browse(selected: TvBoxSite, config: TvBoxConfig.Single, searchOnly: Boolean = false,
+        origin: String? = null): SpiderResult<List<Film>> = result("BROWSE") {
+        val configAddress = origin ?: warehouse
+        require(configAddress.isNotBlank()) { "Warehouse authorization is missing" }
         // The compile-ready build starts in whole-core mode. Legacy execution
         // is barred before activation; no live legacy worker may coexist.
         runtime.activate(runtime::retireLegacy).awaitKernel()
@@ -76,7 +78,7 @@ internal class HerrinKernelPages(private val runtime: HerrinKernelRuntime) {
         authority = SpiderFilmAuthority(selected.key,
             SpiderRuntimeCompat.sessionKey(selected.jar ?: config.spiderJar ?: selected.scriptApi.orEmpty(), selected),
             UUID.randomUUID().toString())
-        runtime.gateway.load(Kernel.WarehouseAccess(URI(warehouse), allowHttp, true, listOf(selected.key))).awaitKernel()
+        runtime.gateway.load(Kernel.WarehouseAccess(URI(configAddress), allowHttp, true, listOf(selected.key))).awaitKernel()
         check(selectedSession == session) { "Warehouse selection changed" }
         runtime.gateway.observeDetail { detail ->
             if (selectedSession == session && detail.movie().siteKey() == site?.key) projectDetail(detail)
@@ -86,7 +88,7 @@ internal class HerrinKernelPages(private val runtime: HerrinKernelRuntime) {
         // the optional home list. Do not disable an already-approved site just
         // because its home page is absent. Authorization and session failures
         // are NOT swallowed; cancellation still propagates from result().
-        val home = try {
+        val home = if (searchOnly) emptyList() else try {
             runtime.gateway.home(selected.key).awaitKernel()
         } catch (error: IllegalStateException) {
             if (error.message != "UPSTREAM_CALL_FAILED" &&

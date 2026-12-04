@@ -16,10 +16,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -42,7 +40,6 @@ internal fun PlaybackSelectionDialog(
     } }
     var season by remember(film.id) { mutableStateOf(current?.number) }
     var showLines by remember(linesOnly) { mutableStateOf(linesOnly) }
-    val selectedFocus = remember(film.id, film.playbackEpisodes, season, showLines) { FocusRequester() }
     val listState = rememberLazyListState()
     val section = layout?.sections?.firstOrNull { it.number == season }
     val episodes = section?.episodes?.map { it.source } ?: film.playbackEpisodes
@@ -58,7 +55,8 @@ internal fun PlaybackSelectionDialog(
     }
     val choices = if (showLines || movie) lineChoices else episodeChoices
     val selectedIndex = choices.indexOfFirst { it.episode == episode && (!showLines && !movie || it.line.id == line) }
-    var focusAttached by remember(film.id, film.playbackEpisodes, season, showLines) { mutableStateOf(false) }
+    val target = choices.getOrNull(selectedIndex.coerceAtLeast(0))
+    val selectedFocus = remember(film.id, target?.episode, target?.line?.id, season, showLines) { PlacedFocusRequester() }
     var visible by remember { mutableStateOf(reduced) }
     LaunchedEffect(Unit) { visible = true }
     val width = (LocalConfiguration.current.screenWidthDp * .30f).dp
@@ -79,7 +77,7 @@ internal fun PlaybackSelectionDialog(
                     }
                     LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (choices.isEmpty()) item {
-                            Box(Modifier.focusRequester(selectedFocus).focusable().onGloballyPositioned { focusAttached = true }
+                            Box(selectedFocus.modifier().focusable()
                                 .testTag("playback-selection-empty").padding(12.dp)) {
                                 Text("暂无可用版本或集数", color = Color.White)
                             }
@@ -90,22 +88,18 @@ internal fun PlaybackSelectionDialog(
                             val tag = if (showLines || movie) "playback-select-line-${choice.episode}-${choice.line.id}"
                                 else "playback-select-episode-${choice.episode}"
                             TvButton(choice.label.ifBlank { "当前版本" }, Modifier.testTag(tag)
-                                .then(if (focusTarget) Modifier.focusRequester(selectedFocus)
-                                    .onGloballyPositioned { focusAttached = true } else Modifier),
+                                .then(if (focusTarget) selectedFocus.modifier() else Modifier),
                                 selected = selectedIndex == indexed.index, reduced = reduced) { onSelect(choice.episode, choice.line.id) }
                         }
                     }
                 }
             }
         }
-        LaunchedEffect(film.id, choices, selectedIndex, season, showLines, visible) {
-            if (visible && choices.isNotEmpty()) listState.scrollToItem(selectedIndex.coerceAtLeast(0))
-        }
-        LaunchedEffect(selectedFocus, focusAttached, visible) {
-            if (visible && focusAttached) {
-                withFrameNanos { }
-                selectedFocus.requestFocus()
-            }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(selectedFocus, visible, windowFocused) {
+            if (!visible || !windowFocused) return@LaunchedEffect
+            if (choices.isNotEmpty()) listState.scrollToItem(selectedIndex.coerceAtLeast(0))
+            selectedFocus.awaitAndRequest()
         }
     }
 }

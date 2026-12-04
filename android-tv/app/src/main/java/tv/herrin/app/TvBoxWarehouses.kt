@@ -45,7 +45,34 @@ internal object TvBoxSpiderPolicy {
     fun runtimeIdentity(site: TvBoxSite, config: TvBoxConfig.Single): String {
         val jar = site.jar ?: config.spiderJar
         val script = site.scriptApi ?: return jar.orEmpty()
-        return if (jar == null) script else "script:" + SourceHealthIndex.digest(script + "\u0000" + jar)
+        return "script:" + SourceHealthIndex.digest(listOf(script, jar, site.key, site.extension, site.apiType).joinToString("\u0000"))
+    }
+
+    /** Match the existing loader's URL and checksum rules before scheduling Java. */
+    fun pinnedJar(runtime: String): String? {
+        val parts = runtime.split(";md5;", limit = 2)
+        val digest = parts.getOrNull(1)?.trim()?.lowercase()?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }
+            ?: return null
+        val url = TvBoxUrl.normalize(parts[0], true) ?: return null
+        return "$url;md5;$digest"
+    }
+
+    fun grantKey(root: String, warehouse: String, runtime: String): String? {
+        val parent = TvBoxUrl.normalize(root, true) ?: return null
+        val child = TvBoxUrl.normalize(warehouse, true) ?: return null
+        val verified = pinnedJar(runtime) ?: runtime.takeIf { it.matches(Regex("script:[0-9a-f]{64}")) } ?: return null
+        return SourceHealthIndex.digest(listOf(parent, child, verified).joinToString("\u0000"))
+    }
+
+    data class Grants(val root: String, val accepted: Set<String>, val legacyRoot: String = "", val legacyJar: String = "") {
+        fun approves(warehouse: String, runtime: String): Boolean {
+            val key = grantKey(root, warehouse, runtime) ?: return false
+            if (key in accepted) return true
+            // The legacy pair did not identify a child warehouse. Import it
+            // only for the matching direct root, never for sibling URLs.
+            val jar = pinnedJar(runtime) ?: return false
+            return TvBoxUrl.same(root, warehouse) && TvBoxUrl.same(root, legacyRoot) && jar == pinnedJar(legacyJar)
+        }
     }
 
     fun mayRun(userApplied: Boolean, source: String, jarSpec: String,

@@ -112,7 +112,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             // The underlay must already exist when the curtain starts fading.
             withContext(Dispatchers.IO) {
                 runCatching {
-                    DemoCatalog().titles().take(2).forEach {
+                    DemoCatalog().titles().take(1).forEach {
                         BundledArtworkCache.load(context, it.artwork)
                     }
                 }
