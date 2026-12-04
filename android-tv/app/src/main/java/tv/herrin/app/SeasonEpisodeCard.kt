@@ -42,15 +42,29 @@ internal fun SeasonEpisodeCard(
     reduced: Boolean,
     modifier: Modifier = Modifier,
     onFocus: () -> Unit = {},
+    backdrop: String? = null,
     onClick: () -> Unit
+) = PlaybackOptionCard("第" + entry.number + "集", metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
+
+@Composable
+internal fun PlaybackOptionCard(
+    title: String, metadata: TmdbEpisodeDisplay?, backdrop: String?, position: WatchPosition?,
+    selected: Boolean, reduced: Boolean, modifier: Modifier = Modifier,
+    onFocus: () -> Unit = {}, onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val still = metadata?.stillUrl
+    val still = metadata?.stillUrl ?: backdrop
     var image by remember(still) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(still) {
         image = still?.let { url ->
             withContext(Dispatchers.IO) {
-                runCatching { AuthorizedPosterCache(context).load(url) }.getOrNull()
+                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                kotlinx.coroutines.runInterruptible {
+                    val cache = AuthorizedPosterCache(context)
+                    val cancelled = { task?.isActive == false }
+                    cache.load(url, cancelled = cancelled) ?: backdrop?.takeIf { it != url && !cancelled() }
+                        ?.let { cache.load(it, cancelled = cancelled) }
+                }
             }
         }
     }
@@ -93,13 +107,14 @@ internal fun SeasonEpisodeCard(
             }
         }
         Text(buildString {
-            append("第").append(entry.number).append("集")
+            append(title)
             metadata?.officialTitle?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
         }, maxLines = 1, overflow = TextOverflow.Ellipsis,
             fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
         val durationText = metadata?.runtimeMinutes?.let { "约 $it 分钟" }
         val progressText = position?.let {
-            "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
+            if (it.durationMs > 0) "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
+            else formatSeasonClock(it.positionMs)
         }
         if (durationText != null || progressText != null) {
             Text(listOfNotNull(durationText, progressText).joinToString("  ·  "),

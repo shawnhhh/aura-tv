@@ -65,6 +65,11 @@ class Preferences(context: Context) : FavoritesStore {
     var tvBoxTrustedSpiderJarSpec: String
         get() = prefs.getString("tvbox_trusted_spider_jar", "") ?: ""
         set(value) { prefs.edit().putString("tvbox_trusted_spider_jar", value).apply() }
+    fun approveTvBoxRuntime(root: String, runtime: String) {
+        require(root.isNotBlank() && runtime.isNotBlank())
+        prefs.edit().putString("tvbox_trusted_spider_root", root)
+            .putString("tvbox_trusted_spider_jar", runtime).apply()
+    }
     /** Optimization hint only: never grants permission to execute a changed Spider JAR. */
     var tvBoxLastWorkingRootUrl: String
         get() = prefs.getString("tvbox_last_working_root", "") ?: ""

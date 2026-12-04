@@ -25,7 +25,7 @@ internal class HerrinTvBoxCmsSource(
 
     private suspend fun searchInternal(identity: HerrinFilmIdentity, strict: Boolean): List<HerrinSourceMovie> {
         val titles = identity.names.map(ArtworkTitle::searchQuery).filter { it.length in 2..120 }
-            .distinctBy(ArtworkTitle::normalize).take(2)
+            .distinctBy(ArtworkTitle::normalize)
         val matches = linkedMapOf<String, HerrinSourceMovie>()
         for (name in titles) {
             val result = repo.search(site, name, allowHttp)
@@ -44,7 +44,8 @@ internal class HerrinTvBoxCmsSource(
             }
             if (matches.values.any { HerrinFilmIdentityMatch.matches(identity, it) }) break
         }
-        return matches.values.take(60)
+        val candidates = matches.values
+        return candidates.sortedByDescending { HerrinFilmIdentityMatch.matches(identity, it) }.take(60)
     }
 
     suspend fun details(movie: HerrinSourceMovie): TvBoxVodDetailResult {

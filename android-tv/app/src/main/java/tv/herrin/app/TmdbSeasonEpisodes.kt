@@ -16,7 +16,7 @@ internal object TmdbSeasonParser {
         if (root.optInt("season_number", -1) != expectedSeason) return emptyMap()
         val episodes = root.optJSONArray("episodes") ?: return emptyMap()
         val accepted = linkedMapOf<Int, TmdbEpisodeDisplay>()
-        for (i in 0 until minOf(episodes.length(), 100)) {
+        for (i in 0 until minOf(episodes.length(), 999)) {
             val entry = episodes.optJSONObject(i) ?: continue
             if (entry.optInt("season_number", expectedSeason) != expectedSeason) continue
             val number = entry.optInt("episode_number", 0).takeIf { it in 1..999 } ?: continue
@@ -39,29 +39,33 @@ internal class TmdbSeasonEpisodes(
     private val cacheDir: File,
     private val fetcher: ArtworkJsonFetcher
 ) {
-    fun lookup(tvId: Int?, season: Int, token: String): Map<Int, TmdbEpisodeDisplay> {
-        if (tvId == null || tvId <= 0 || season !in 1..99 ||
+    fun lookup(tvId: Int?, season: Int, token: String, indexedSpecials: Boolean = false): Map<Int, TmdbEpisodeDisplay> {
+        if (tvId == null || tvId <= 0 || season !in (if (indexedSpecials) 0 else 1)..99 ||
             !Regex("^[A-Za-z0-9._~-]{20,1000}$").matches(token)) return emptyMap()
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("$tvId|$season|$token".toByteArray()).joinToString("") { "%02x".format(it) }
         val file = File(cacheDir, "tmdb-season-$hash.json")
-        if (file.isFile && file.length() in 1..60_000 &&
+        if (file.isFile && file.length() in 1..1_048_576 &&
             System.currentTimeMillis() - file.lastModified() in 0L..(3L * 24 * 3600 * 1000)) {
             return TmdbSeasonParser.parse(file.readText(), season)
         }
         val response = runCatching {
             fetcher.load("${TmdbEndpoints.PRIMARY}/tv/$tvId/season/$season?language=zh-CN", token)
-        }.getOrNull() ?: return if (file.isFile && file.length() in 1..60_000)
+        }.getOrNull() ?: return if (file.isFile && file.length() in 1..1_048_576)
             runCatching { TmdbSeasonParser.parse(file.readText(), season) }.getOrDefault(emptyMap())
             else emptyMap()
-        if (response.length > 60_000) return emptyMap()
+        if (response.length > 1_048_576) return emptyMap()
         val parsed = TmdbSeasonParser.parse(response, season)
         if (parsed.isNotEmpty()) runCatching {
             cacheDir.mkdirs()
             cacheDir.listFiles()?.filter { it.name.startsWith("tmdb-season-") }
                 ?.takeIf { it.size > 120 }?.sortedBy { it.lastModified() }
                 ?.take(20)?.forEach { it.delete() }
-            file.writeText(response)
+            val temp = File.createTempFile("season-write-", ".tmp", cacheDir)
+            try {
+                temp.writeText(response)
+                temp.renameTo(file)
+            } finally { temp.delete() }
         }
         return parsed
     }

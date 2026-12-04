@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** No credentials, request headers or authorized URLs enter this database. */
-internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 9) {
+internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.applicationContext, "personal-media.db", null, 10) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders(id TEXT PRIMARY KEY, connection TEXT NOT NULL, path TEXT NOT NULL, type TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending', scanned INTEGER NOT NULL DEFAULT 0, UNIQUE(connection,path))")
         db.execSQL("CREATE TABLE media(id TEXT PRIMARY KEY, connection TEXT NOT NULL, folder TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL, extension TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER, tmdb INTEGER, confidence REAL NOT NULL DEFAULT 0, manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'available', scanned INTEGER NOT NULL, synopsis TEXT, poster TEXT)")
@@ -20,7 +20,42 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         addMetadataQueue(db)
         addWorkLayout(db)
         addVerifiedNames(db)
+        TmdbWorkKnowledge.create(db)
+        createPublishedIndex(db)
     }
+
+    private val displayColumns = "id,connection,folder,path,name,type,title,year,season,episode,tmdb,manual,poster,synopsis,metadata,work_key"
+    private fun createPublishedIndex(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE folders ADD COLUMN published INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE TABLE published_media AS SELECT $displayColumns FROM media WHERE 0")
+        db.execSQL("CREATE UNIQUE INDEX published_id ON published_media(id)")
+        db.execSQL("CREATE INDEX published_folder ON published_media(folder)")
+    }
+
+    /** Commit only a completely enumerated generation. A partial/offline scan never removes an old snapshot. */
+    fun publishFolder(folder: Folder): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val ready = db.rawQuery("SELECT 1 FROM folders WHERE id=? AND state='complete' AND scanned=? AND scanned>0",
+                arrayOf(folder.id, folder.scanned.toString())).use { it.moveToFirst() }
+            if (!ready) return false
+            db.execSQL("DELETE FROM published_media WHERE folder=? AND id NOT IN (SELECT id FROM media WHERE folder=? AND status='available')",
+                arrayOf(folder.id, folder.id))
+            db.execSQL("""INSERT OR REPLACE INTO published_media SELECT $displayColumns FROM media
+                WHERE folder=? AND status='available' EXCEPT SELECT $displayColumns FROM published_media WHERE folder=?""",
+                arrayOf(folder.id, folder.id))
+            db.execSQL("UPDATE folders SET published=scanned WHERE id=?", arrayOf(folder.id))
+            db.setTransactionSuccessful()
+            return true
+        } finally { db.endTransaction() }
+    }
+
+    fun waitingForFirstSnapshot(folder: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM folders WHERE id=? AND published=0 AND state IN ('pending','scanning','complete')",
+            arrayOf(folder)).use { it.moveToFirst() }
+
+    fun publishedAfter(after: String) = rows("SELECT * FROM published_media WHERE id>? ORDER BY id LIMIT 500", arrayOf(after))
 
     private fun addVerifiedNames(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE verified_names(title TEXT NOT NULL, year INTEGER NOT NULL,
@@ -62,6 +97,13 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 WHERE manual=0""")
         }
         if (oldVersion < 9) addVerifiedNames(db)
+        if (oldVersion < 10) {
+            TmdbWorkKnowledge.create(db)
+            createPublishedIndex(db)
+            // Existing completed libraries remain visible immediately on upgrade.
+            db.execSQL("INSERT INTO published_media SELECT $displayColumns FROM media WHERE status='available' AND folder IN (SELECT id FROM folders WHERE scanned>0)")
+            db.execSQL("UPDATE folders SET published=scanned WHERE scanned>0")
+        }
     }
     data class Folder(val id: String, val connection: String, val path: String, val type: String, val enabled: Boolean, val state: String, val scanned: Long)
     fun folders(connection: String? = null): List<Folder> = readableDatabase.query("folders", null,
@@ -85,6 +127,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     fun removeFolder(id: String) {
         writableDatabase.beginTransaction()
         try {
+            writableDatabase.delete("published_media", "folder=?", arrayOf(id))
             writableDatabase.delete("media", "folder=?", arrayOf(id))
             writableDatabase.delete("folders", "id=?", arrayOf(id))
             writableDatabase.setTransactionSuccessful()
@@ -104,6 +147,9 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         val changed = writableDatabase.compileStatement("UPDATE media SET scanned=?,status='available' WHERE id=? AND size=? AND modified=?").use {
             it.bindLong(1, scan); it.bindString(2, id); it.bindLong(3, file.size); it.bindString(4, file.modified); it.executeUpdateDelete()
         }
+        if (changed > 0 && readableDatabase.rawQuery(
+                "SELECT 1 FROM media WHERE id=? AND (tmdb>0 OR manual=1 OR identity_revision>=9)",
+                arrayOf(id)).use { it.moveToFirst() }) return
         val parsed = PersonalStoragePolicy.parse(file.name, file.path.substringBeforeLast('/', ""))
         val type = if(f.type == "auto") if(parsed.season == null && parsed.episode == null) "movie" else "tv" else f.type
         if(changed > 0) {
@@ -112,7 +158,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             // and manual corrections keep all of their existing metadata.
             writableDatabase.execSQL(
                 """UPDATE media SET title=?,year=?,season=?,episode=?,type=?,work_key=?,
-                    scrape_next=CASE WHEN identity_revision<8 THEN 0 ELSE scrape_next END,identity_revision=8
+                    scrape_next=CASE WHEN identity_revision<9 THEN 0 ELSE scrape_next END,identity_revision=9
                     WHERE id=? AND tmdb IS NULL AND manual=0""",
                 arrayOf(parsed.title, parsed.year, parsed.season, parsed.episode, type, parsed.workKey(type), id))
             return
@@ -122,7 +168,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             put("size", file.size); put("modified", file.modified); put("extension", file.name.substringAfterLast('.').lowercase())
             put("type", type)
             put("title", parsed.title); put("year", parsed.year); put("season", parsed.season); put("episode", parsed.episode)
-            put("work_key", parsed.workKey(type)); put("identity_revision", 8)
+            put("work_key", parsed.workKey(type)); put("identity_revision", 9)
             put("scanned", scan); put("status", "available")
         }
         if(rows("SELECT manual FROM media WHERE id=?", arrayOf(id)).firstOrNull()?.optInt("manual") == 1) {
@@ -157,10 +203,10 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         val clause = names.joinToString(" OR ") { "title LIKE ? ESCAPE '\\'" }
         val stable = if (identity.personalWorkKey != null || identity.tmdbId != null)
             rows("""SELECT * FROM media WHERE connection=? AND status='available' AND
-                (tmdb=? OR work_key=?) ORDER BY id LIMIT 10000""",
-                arrayOf(connection, identity.tmdbId?.toString().orEmpty(), identity.personalWorkKey.orEmpty()))
+                ((tmdb=? AND CASE WHEN type='anime' THEN 'tv' ELSE type END=?) OR work_key=?) ORDER BY id""",
+                arrayOf(connection, identity.tmdbId?.toString().orEmpty(), identity.mediaType, identity.personalWorkKey.orEmpty()))
         else emptyList()
-        val named = rows("SELECT * FROM media WHERE connection=? AND status='available' AND ($clause) LIMIT 200",
+        val named = if (names.isEmpty()) emptyList() else rows("SELECT * FROM media WHERE connection=? AND status='available' AND ($clause) LIMIT 200",
             (listOf(connection) + names).toTypedArray())
         return (stable + named).distinctBy { it.getString("id") }
     }
@@ -181,7 +227,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     /** Reparse indexed paths in bounded pages after upgrade, including when a share is offline. */
     fun refreshWorkLayout(folder: Folder): Int {
         val page = rows(
-            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<8 ORDER BY id LIMIT 200",
+            "SELECT id,name,path,tmdb,season,episode,type,metadata,scrape_code,poster,synopsis FROM media WHERE folder=? AND status='available' AND manual=0 AND identity_revision<9 ORDER BY id LIMIT 200",
             arrayOf(folder.id))
         if (page.isEmpty()) return 0
         val db = writableDatabase
@@ -191,7 +237,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                 val parsed = PersonalStoragePolicy.parse(row.getString("name"), row.getString("path").substringBeforeLast('/', ""))
                 val type = if (folder.type == "auto") if (parsed.season == null && parsed.episode == null) "movie" else "tv" else folder.type
                 val values = ContentValues().apply {
-                    put("identity_revision", 8)
+                    put("identity_revision", 9)
                     put("work_key", parsed.workKey(type))
                     if (row.optInt("tmdb") <= 0) {
                         put("title", parsed.title); put("year", parsed.year); put("type", type)
@@ -218,7 +264,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
                         }
                     }
                 }
-                db.update("media", values, "id=? AND manual=0 AND identity_revision<8", arrayOf(row.getString("id")))
+                db.update("media", values, "id=? AND manual=0 AND identity_revision<9", arrayOf(row.getString("id")))
             }
             // A former cursor can point past reparsed files. Let the persisted
             // queue consume new evidence after any page commits or process death.
@@ -226,7 +272,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         RuntimeDiagnostics.record("PERSONAL", "WORK_LAYOUT_MIGRATED", "FILES" to page.size.toLong(),
-            "REVISION" to 8L, identity = folder.id)
+            "REVISION" to 9L, identity = folder.id)
         return page.size
     }
 
@@ -241,21 +287,7 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
     }
 
     fun rememberOfficialNames(film: Film, type: String, tmdb: Int) {
-        val year = film.year.toIntOrNull() ?: return
-        val names = listOfNotNull(film.title, film.originalDisplay?.title, film.subtitle.takeIf(String::isNotBlank))
-            .map { ArtworkTitle.normalize(PersonalMediaMatching.canonical(it)) }
-            .filter { it.length >= 3 && it.any(Char::isLetter) }.distinct()
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            for (name in names) db.insertWithOnConflict("verified_names", null, ContentValues().apply {
-                put("title", name); put("year", year); put("type", type); put("tmdb", tmdb)
-                put("verified", System.currentTimeMillis())
-            }, SQLiteDatabase.CONFLICT_REPLACE)
-            db.execSQL("""DELETE FROM verified_names WHERE rowid IN
-                (SELECT rowid FROM verified_names ORDER BY verified DESC LIMIT -1 OFFSET 4096)""")
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        if (film.id == "tmdb-$type-$tmdb") TmdbWorkKnowledge(this).remember(listOf(film.copy(metadataSource = "TMDB")))
     }
 
     fun reuseWorkMetadata(row: JSONObject): Boolean {
@@ -406,6 +438,12 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             if(poster.isEmpty()) putNull("poster") else put("poster", poster)
             put("synopsis", synopsis.take(2000))
         }
-        writableDatabase.update("media", values, "id=?", arrayOf(id))
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.update("media", values, "id=?", arrayOf(id))
+            writableDatabase.execSQL("""INSERT OR REPLACE INTO published_media SELECT $displayColumns FROM media
+                WHERE id=? AND id IN (SELECT id FROM published_media)""", arrayOf(id))
+            writableDatabase.setTransactionSuccessful()
+        } finally { writableDatabase.endTransaction() }
     }
 }

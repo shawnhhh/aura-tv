@@ -134,7 +134,8 @@ class PlaybackHistory(private val context: Context) {
     ) {
         // CMS / Spider adapters can expose up to 300 source positions; these are global
         // source indexes, *not* per-season episode numbers.
-        if (scope.isBlank() || filmId.isBlank() || lineId.isBlank() || episode !in 1..300) return
+        val maxEpisode = if (lineId.startsWith("personal-file:") || lineId.startsWith("personal-file-")) 100_000 else 300
+        if (scope.isBlank() || filmId.isBlank() || lineId.isBlank() || episode !in 1..maxEpisode) return
         val token = key(scope, filmId, episode, lineId)
         val completed = ended || durationMs > 0L && positionMs >= durationMs - 3_000L
         if (completed) { clear(scope, filmId, episode, lineId); prefs.edit().putBoolean("${token}:watched", true).apply(); return }

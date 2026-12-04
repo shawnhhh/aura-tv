@@ -42,6 +42,12 @@ internal data class TvBoxLive(val name: String, val playlistUrl: String?,
 
 /** A one-tap apply can run a plugin; silent relaunch cannot trust a new JAR hash or source. */
 internal object TvBoxSpiderPolicy {
+    fun runtimeIdentity(site: TvBoxSite, config: TvBoxConfig.Single): String {
+        val jar = site.jar ?: config.spiderJar
+        val script = site.scriptApi ?: return jar.orEmpty()
+        return if (jar == null) script else "script:" + SourceHealthIndex.digest(script + "\u0000" + jar)
+    }
+
     fun mayRun(userApplied: Boolean, source: String, jarSpec: String,
                trustedSource: String, trustedJarSpec: String): Boolean =
         userApplied || (source.isNotBlank() && jarSpec.isNotBlank() &&
@@ -190,6 +196,15 @@ internal object TvBoxUrl {
 internal object TvBoxConfigParser {
     private const val MAX_ENTRIES = 100
 
+    private fun searchFlag(site: JSONObject, field: String): Int? {
+        if (!site.has(field)) return null
+        return when (site.opt(field)?.toString()?.trim()?.lowercase()) {
+            "true" -> 1
+            "false" -> 0
+            else -> site.optInt(field, 0)
+        }
+    }
+
     fun parse(json: String, origin: String): TvBoxConfig {
         val root = try { JSONObject(TvBoxWrappedConfig.stripComments(json)
             .trimStart('\uFEFF', ' ', '\n', '\r', '\t')) }
@@ -241,8 +256,8 @@ internal object TvBoxConfigParser {
                             scriptApi = script,
                             headers = TvBoxHeaderCodec.decode(site.optJSONObject("header")),
                             click = site.optString("click").take(4_096), apiType = site.optInt("type", 1),
-                            searchable = site.takeIf { it.has("searchable") }?.optInt("searchable"),
-                            quickSearch = site.takeIf { it.has("quickSearch") }?.optInt("quickSearch"))
+                            searchable = searchFlag(site, "searchable"),
+                            quickSearch = searchFlag(site, "quickSearch"))
                     }
                 }
             }

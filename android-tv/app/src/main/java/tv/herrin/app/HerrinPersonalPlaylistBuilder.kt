@@ -22,10 +22,11 @@ internal object HerrinPersonalPlaylistBuilder {
 
     private fun build(options: List<HerrinSourceMovie>, resolve: (HerrinSourceMovie) -> PlaybackResult,
         stable: Boolean): HerrinPersonalPlaylist {
-        val valid = options.take(160).mapNotNull { item ->
+        val candidates = if (stable) options else options.take(160)
+        val valid = candidates.mapNotNull { item ->
             val playable = resolve(item) as? PlaybackResult.Ready ?: return@mapNotNull null
             item to playable.media
-        }.distinctBy { if (stable) "${it.first.sourceId.length}:${it.first.sourceId}|${it.first.film.id}" else it.second.uri }.take(150)
+        }.distinctBy { if (stable) "${it.first.sourceId.length}:${it.first.sourceId}|${it.first.film.id}" else it.second.uri }.let { if (stable) it else it.take(150) }
         if (valid.isEmpty()) return HerrinPersonalPlaylist(emptyList(), emptyMap())
         val tv = valid.first().first.mediaType == "tv"
         val groups = if (tv) valid.groupBy {
@@ -47,13 +48,14 @@ internal object HerrinPersonalPlaylistBuilder {
                 a.rawUserInfo == null && b.rawUserInfo == null
         }.getOrDefault(false)
         var count = 0
-        val episodes = groups.entries.take(150).map { (coordinate, entries) ->
+        val episodes = groups.entries.map { (coordinate, entries) ->
             val ordinal = ++count
-            val lines = entries.take(12).mapIndexed { index, (offer, media) ->
+            val variants = if (stable) entries else entries.take(12)
+            val lines = variants.mapIndexed { index, (offer, media) ->
                 val id = if (stable) "personal-file-" + SourceHealthIndex.digest(
                     "${offer.sourceId.length}:${offer.sourceId}|${offer.film.id}").take(32)
                     else "personal-$ordinal-$index"
-                val fallbacks = entries.filter { other ->
+                val fallbacks = if (stable && media.uri.startsWith("personal-index:")) emptyList() else entries.filter { other ->
                     other.first.sourceId == offer.sourceId &&
                         other.second.headers == media.headers &&
                         other.second.allowHttpRedirects == media.allowHttpRedirects &&

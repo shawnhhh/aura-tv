@@ -11,6 +11,22 @@ internal object HerrinDiscoveryNodes {
     private fun fingerprint(id: String, site: TvBoxSite, allowHttp: Boolean) = SourceHealthIndex.digest(
         listOf(id, site.click, site.searchable, site.quickSearch, allowHttp).joinToString("\u0000"))
 
+    enum class Eligibility { CMS, PINNED_JAVA, ACTIVE_SCRIPT, SEARCH_DISABLED, NO_RUNTIME,
+        RUNTIME_UNAPPROVED, INACTIVE_SCRIPT, UNSUPPORTED_API }
+
+    fun eligibility(site: TvBoxSite, config: TvBoxConfig.Single, root: String,
+        approvedRoot: String, approvedRuntime: String, activeScript: TvBoxSite?): Eligibility {
+        if (site.searchable == 0) return Eligibility.SEARCH_DISABLED
+        if (site.apiUrl != null) return Eligibility.CMS
+        if (site.spiderApi != null) {
+            val runtime = site.jar ?: config.spiderJar ?: return Eligibility.NO_RUNTIME
+            return if (TvBoxSpiderPolicy.mayRun(false, root, runtime, approvedRoot, approvedRuntime))
+                Eligibility.PINNED_JAVA else Eligibility.RUNTIME_UNAPPROVED
+        }
+        if (site.scriptApi != null) return if (site == activeScript) Eligibility.ACTIVE_SCRIPT else Eligibility.INACTIVE_SCRIPT
+        return Eligibility.UNSUPPORTED_API
+    }
+
     fun create(personals: List<HerrinPersonalSource>, cms: List<Triple<String, TvBoxSite, TvBoxConfig.Single?>>,
         spiders: List<TvBoxSite>, root: String, config: TvBoxConfig.Single?,
         identity: HerrinFilmIdentity, repo: TvBoxVodRepository, allowHttp: Boolean,

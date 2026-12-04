@@ -11,7 +11,7 @@ internal object DiscoveryProtocolTrace {
         if(events.size == 96) events.removeFirst()
         events.addLast(line)
         RuntimeDiagnostics.record("DETAIL", kind, "RAW" to raw.toLong(), "PARSED" to parsed.toLong(),
-            identity = site)
+            identity = site, evidence = org.json.JSONObject().put("query", DiagnosticPrivacy.sample(keyword)))
     }
     @Synchronized fun phase(site: String, stage: SourceSearchStage, outcome: SourceSearchOutcome, elapsedMs: Long, count: Int = 0) {
         if(events.size == 96) events.removeFirst()

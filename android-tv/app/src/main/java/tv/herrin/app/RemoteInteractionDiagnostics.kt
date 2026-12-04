@@ -50,6 +50,9 @@ internal object RemoteInteractionDiagnostics {
         display = "${width}x$height @ ${refreshHz} Hz"
     }
 
+    @Synchronized fun recentInput(): Boolean =
+        previousDown != 0L && System.nanoTime() - previousDown in 0L..2_000_000_000L
+
     @Synchronized fun begin(event: KeyEvent): Input? {
         val key = event.keyCode
         if (key !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER &&

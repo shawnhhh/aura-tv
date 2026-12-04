@@ -89,6 +89,7 @@ internal class PersonalLibrary(context: Context) {
             var count = 0
             try {
                 index.state(f.id, "scanning")
+                publishIndexChange()
                 val queue = ArrayDeque<Pair<String, Int>>()
                 val visited = HashSet<String>()
                 queue.add(f.path to 0)
@@ -123,7 +124,6 @@ internal class PersonalLibrary(context: Context) {
                         } else if(file.name.substringAfterLast('.').lowercase() in PersonalStoragePolicy.extensions) {
                             check(count < 100000) { "MEDIA_LIMIT" }
                             index.record(f, file, stamp); count++
-                            if (count % 32 == 0) publishIndexChange()
                         }
                     }
                 }
@@ -185,7 +185,6 @@ internal class PersonalLibrary(context: Context) {
                         do {
                             ensureActive()
                             val refreshed = index.refreshWorkLayout(folder)
-                            if (refreshed > 0) publishIndexChange()
                         } while (refreshed == 200)
                     }
                     if (token.isBlank()) {
@@ -193,17 +192,25 @@ internal class PersonalLibrary(context: Context) {
                         HerrinPlaybackDiagnosticJournal.record("PERSONAL", "SCRAPE_TOKEN_MISSING")
                     } else {
                         val scraper = PersonalMetadataScraper(index, HerrinTmdbDiscovery(cacheDir = app.cacheDir),
-                            token, { Preferences(app).tmdbReadToken }, ::publishIndexChange)
+                            token, { Preferences(app).tmdbReadToken }, {})
                         var remaining = folders
                         while (remaining.isNotEmpty()) {
                             ensureActive()
                             remaining = remaining.filter { scraper.page(it) }
                         }
                     }
+                    for (folder in folders) index.publishFolder(folder)
+                    publishIndexChange()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    HerrinPlaybackDiagnosticJournal.record("PERSONAL", "METADATA_REFRESH_FAILED")
+                } catch (failure: Exception) {
+                    RuntimeDiagnostics.record("PERSONAL", "METADATA_REFRESH_FAILED", error = failure)
+                    // A first complete enumeration still provides real file routes while metadata is offline.
+                    // Leave already published collections untouched until their next successful pass.
+                    for (folder in folders) {
+                        if (index.waitingForFirstSnapshot(folder.id)) index.publishFolder(folder)
+                    }
+                    publishIndexChange()
                 }
             } while (synchronized(scanLock) {
                 if (metadataRequested) true else {

@@ -100,6 +100,22 @@ internal object PersonalMediaMatching {
             if (ambiguous) "AMBIGUOUS" else first.second.reason)
     }
 
+    fun bilingualRelease(names: List<String>, films: List<Film>, discovery: HerrinTmdbDiscovery): Decision? {
+        fun key(value: String) = ArtworkTitle.normalize(canonical(value))
+        val expected = names.map(::key).filter { it.length >= 2 }.toSet()
+        fun hasHan(s: String) = s.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        val verified = films.filter { film ->
+            if (discovery.identity(film)?.first != "tv") return@filter false
+            val localized = key(film.title)
+            val original = key(film.subtitle)
+            localized in expected && original in expected && hasHan(localized) != hasHan(original)
+        }.distinctBy(Film::id).singleOrNull() ?: return null
+        val id = discovery.identity(verified) ?: return null
+        val evidence = Evidence(id.first, id.second, 98, "INDEPENDENT_OFFICIAL_NAMES", 100,
+            typeMatch = true, supportingNames = 2)
+        return Decision(verified, evidence = listOf(evidence), reason = evidence.reason)
+    }
+
     /** Bounded Levenshtein distance. Do not compare across scripts, erase
      * sequel digits, or accept fuzzy edits on very short titles. */
     internal fun titleSimilarity(a: String, b: String): Int {

@@ -10,6 +10,33 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 class DecemberThreeLibraryTest {
+    @Test fun snapshotKeepsTheLastCompletedGenerationWhenNextScanIsInterrupted() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val connection = UUID.randomUUID().toString()
+        val index = PersonalMediaIndex(context)
+        val id = index.folder(connection, "", "auto")
+        fun count() = index.readableDatabase.rawQuery("SELECT COUNT(*) FROM published_media WHERE folder=?", arrayOf(id))
+            .use { it.moveToFirst(); it.getInt(0) }
+        try {
+            val folder = index.folders(connection).single()
+            index.record(folder, PersonalRemoteFile("Series/S01E01.mkv", false, 12, "a"), 1)
+            assertEquals(0, count())
+            assertTrue(index.waitingForFirstSnapshot(id))
+            index.finish(id, 1)
+            val first = index.folders(connection).single()
+            assertTrue(index.publishFolder(first))
+            index.state(id, "scanning")
+            index.record(first, PersonalRemoteFile("Series/S01E02.mkv", false, 14, "b"), 2)
+            assertFalse(index.publishFolder(first))
+            assertEquals(1, count())
+            index.finish(id, 2)
+            assertFalse(index.publishFolder(first))
+            assertTrue(index.publishFolder(index.folders(connection).single()))
+            assertEquals(1, count())
+            assertFalse(index.waitingForFirstSnapshot(id))
+        } finally { index.removeFolder(id); index.close() }
+    }
+
     @Test fun multilingualSeasonFoldersMigrateAndGroup520Files(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val index = PersonalMediaIndex(context)

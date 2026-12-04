@@ -8,10 +8,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.conflate
 
 /** Keep the index projection alive across detail/player/Back; no database work per focus frame. */
+internal data class PersonalBrowseSnapshot(val films: List<Film> = emptyList(), val preparing: Boolean = false)
+
 @Composable
-internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): List<Film> {
+internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): PersonalBrowseSnapshot {
     val context = LocalContext.current.applicationContext
-    var films by remember { mutableStateOf<List<Film>>(emptyList()) }
+    var films by remember { mutableStateOf(PersonalBrowseSnapshot()) }
     val currentRevision by rememberUpdatedState(revision)
     LaunchedEffect(context, connectionEpoch) {
         snapshotFlow { currentRevision }.conflate().collect {
@@ -25,7 +27,7 @@ internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): 
             var after = ""
             while (true) {
                 ensureActive()
-                val page = library.index.mediaAfter(after)
+                val page = library.index.publishedAfter(after)
                 if (page.isEmpty()) break
                 val allowed = page.filter { it.optString("folder") in folders }
                 projection.add(allowed)
@@ -38,7 +40,7 @@ internal fun rememberPersonalBrowseFilms(revision: Long, connectionEpoch: Int): 
                 "WORKS" to output.size.toLong(), "MATCHED" to output.count { it.indexedTmdbKey != null }.toLong())
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_ELAPSED", "MS=${android.os.SystemClock.elapsedRealtime() - began}")
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_FILES", "COUNT=$files")
-            output
+            PersonalBrowseSnapshot(output, folders.any(library.index::waitingForFirstSnapshot))
         }
         films = fresh
         }

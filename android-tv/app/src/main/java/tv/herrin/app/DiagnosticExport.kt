@@ -64,6 +64,7 @@ internal object DiagnosticExport {
             var derivedExceptions = 0
             val paths = sections.values.associateWith { File(scratch, it) }.toMutableMap()
             paths["runtime.log"] = File(scratch, "runtime.log")
+            paths["node_search_coverage.jsonl"] = File(scratch, "node_search_coverage.jsonl")
             val writers = paths.mapValues { it.value.bufferedWriter() }
             try {
                 RuntimeDiagnostics.withSnapshot { snapshot, events ->
@@ -83,6 +84,7 @@ internal object DiagnosticExport {
                         first = minOf(first, time)
                         last = maxOf(last, time)
                         counts[module] = (counts[module] ?: 0) + 1
+                        if (!includeMedia && module == "DETAIL") event.optJSONObject("evidence")?.remove("query")
                         if (!includeMedia && module == "SCRAPING") {
                             val evidence = event.optJSONObject("evidence")
                             for (key in listOf("original", "relativePath", "directoryTitle", "fileTitle",
@@ -96,6 +98,11 @@ internal object DiagnosticExport {
                         val line = event.toString()
                         writers.getValue("runtime.log").appendLine(line)
                         writers.getValue(file).appendLine(line)
+                        val name = event.optString("event")
+                        if (module == "DETAIL" && (name.startsWith("PLAN_SITE_") || name.startsWith("NODE_") ||
+                                name.startsWith("LOOKUP_"))) {
+                            writers.getValue("node_search_coverage.jsonl").appendLine(line)
+                        }
                         if (module != "EXCEPTIONS" && event.has("causeChain")) {
                             writers.getValue("exceptions.jsonl").appendLine(line)
                             derivedExceptions++

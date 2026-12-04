@@ -11,6 +11,16 @@ class StablePersonalPlaylistTest {
         HerrinPersonalPlaylistBuilder.createStable(items) {
             PlaybackResult.Ready(PlaybackMedia("https://example.invalid/${it.film.id}?signature=$signature"))
         }
+    @Test fun all445IndexedEpisodesPreserveTheirOwnFileAndSeason() {
+        val rows = (0 until 445).map { offer("item-$it", it / 20 + 1, it % 20 + 1) }
+        val list = HerrinPersonalPlaylistBuilder.createStable(rows) {
+            PlaybackResult.Ready(PlaybackMedia("personal-index:" + it.film.id))
+        }
+        assertEquals(445, list.episodes.size)
+        assertEquals(rows.map { "personal-index:" + it.film.id }.toSet(), list.mediaByLine.values.map { it.uri }.toSet())
+        assertEquals(445, list.episodes.map { it.number }.distinct().size)
+    }
+
     @Test fun stableFileRouteSurvivesReorderingAndTemporaryUrlChanges() {
         val a = offer("a"); val b = offer("b")
         val first = build(listOf(a,b))

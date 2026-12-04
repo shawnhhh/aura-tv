@@ -175,6 +175,7 @@ class PhoneDiagnosticExportTest {
             assertEquals("complete", manifest.getJSONObject("mediaInventory").getString("status"))
             assertTrue(manifest.getJSONObject("mediaInventory").getLong("rows") >= 1L)
             assertTrue(files.containsKey("remote_performance.json"))
+            assertTrue(files.containsKey("node_search_coverage.jsonl"))
             assertTrue(files.getValue("media_inventory.csv").decodeToString().contains(path))
             assertTrue(files.getValue("playback.jsonl").decodeToString().contains("FIXTURE_PREPARE"))
             val errors = files.getValue("exceptions.jsonl").decodeToString()

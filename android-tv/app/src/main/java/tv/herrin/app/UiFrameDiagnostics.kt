@@ -17,23 +17,30 @@ internal class UiFrameDiagnostics(private val window: Window, private val refres
     private val mainHandler = Handler(main)
     private val startupSession = StartupTiming.session
     private var blockSamples = 0
+    private var lastInteractionStack = 0L
     @Volatile private var lastMainResponse = 0L
     private val mainPing = Runnable { lastMainResponse = SystemClock.uptimeMillis() }
     private val monitor = object : Runnable {
         override fun run() {
-            if (StartupTiming.session != startupSession || StartupTiming.lastComposeReadyMs >= 0) return
+            if (StartupTiming.session != startupSession) return
+            val startup = StartupTiming.lastComposeReadyMs < 0
+            val interval = if (startup) 250L else 1000L
+            if (startup && blockSamples >= 6 || !startup && !RemoteInteractionDiagnostics.recentInput()) {
+                metricHandler.postDelayed(this, interval)
+                return
+            }
             val posted = SystemClock.uptimeMillis()
             mainHandler.post(mainPing)
             metricHandler.postDelayed({
-                if (StartupTiming.session != startupSession || StartupTiming.lastComposeReadyMs >= 0) return@postDelayed
-                if (lastMainResponse < posted && blockSamples < 6) {
-                    blockSamples++
+                if (StartupTiming.session != startupSession) return@postDelayed
+                if (lastMainResponse < posted && (startup || posted - lastInteractionStack >= 10_000L)) {
+                    if (startup) blockSamples++ else lastInteractionStack = posted
                     val mainStack = IllegalStateException().apply { stackTrace = main.thread.stackTrace }
-                    RuntimeDiagnostics.record("PERFORMANCE", "STARTUP_MAIN_QUEUE_STALL",
+                    RuntimeDiagnostics.record("PERFORMANCE", if (startup) "STARTUP_MAIN_QUEUE_STALL" else "INPUT_MAIN_QUEUE_STALL",
                         "DELAY_LOWER_BOUND_MS" to (SystemClock.uptimeMillis() - posted),
                         session = startupSession, level = "WARN", error = mainStack)
                 }
-                if (blockSamples < 6) metricHandler.postDelayed(this, 250L)
+                metricHandler.postDelayed(this, interval)
             }, 200L)
         }
     }

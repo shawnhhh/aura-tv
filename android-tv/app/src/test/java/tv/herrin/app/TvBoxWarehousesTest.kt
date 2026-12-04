@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TvBoxWarehousesTest {
+    @Test fun booleanWarehouseFlagsPreserveIndependentSearchAndRuntimeConsentForAll50Sites() {
+        val root = "https://example.test/box.json"
+        val sites = (0 until 50).joinToString(",") { n ->
+            val api = if (n < 25) "https://example.test/provider/$n" else "csp_Fixture$n"
+            """{"key":"k$n","name":"n$n","api":"$api","searchable":${n >= 18}}"""
+        }
+        val cfg = TvBoxConfigParser.parse("""{"spider":"./shared.jar","sites":[$sites]}""", root) as TvBoxConfig.Single
+        fun counts(consent: String) = cfg.sites.groupingBy {
+            HerrinDiscoveryNodes.eligibility(it, cfg, root, root, consent, null)
+        }.eachCount()
+        assertEquals(18, counts("").getValue(HerrinDiscoveryNodes.Eligibility.SEARCH_DISABLED))
+        assertEquals(7, counts("").getValue(HerrinDiscoveryNodes.Eligibility.CMS))
+        assertEquals(25, counts("").getValue(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED))
+        assertEquals(25, counts(requireNotNull(cfg.spiderJar)).getValue(HerrinDiscoveryNodes.Eligibility.PINNED_JAVA))
+    }
+
     @Test fun redirectedRelativeWarehousesAndJarsKeepTheirRealOrigin() {
         val origin = "https://config.example/actual/config.json"
         val list = TvBoxConfigParser.parse("""{"urls":[{"name":"Relative","url":"../box.json"}]}""",origin) as TvBoxConfig.Warehouses

@@ -80,8 +80,9 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             state.preferences = prefs
         }
     }
-    LaunchedEffect(state.prepareHome) {
-        if (!state.prepareHome) return@LaunchedEffect
+    // Native first glyphs are already on screen when this host mounts.
+    // Warm Compose text independently before the large home composition starts.
+    LaunchedEffect(state) {
         val startupSession = StartupTiming.session
         withContext(Dispatchers.IO) {
             val started = System.nanoTime()

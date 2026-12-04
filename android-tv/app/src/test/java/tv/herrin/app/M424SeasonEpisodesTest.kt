@@ -9,6 +9,17 @@ class M424SeasonEpisodesTest {
     private fun line(id: String, title: String = "高清", path: String = id) =
         PlaybackLine(id, title, "https://legal.example.test/$path.m3u8")
 
+    @Test fun filteredDisplayCopyResolvesOnlyWhileTheExactSourceLineStillExists() {
+        val lane = line("owned")
+        val source = PlaybackEpisode(441, "S04E02", listOf(lane, line("other")))
+        val original = film(listOf(source))
+        val display = source.copy(lines = listOf(lane))
+        val entry = SeasonEpisode(4, 2, display, display.lines)
+        assertEquals(PlaybackRequest(original.id, 441, "owned"), SeasonPlayback.resolve(original, entry, lane))
+        val changed = original.copy(playbackEpisodes = listOf(source.copy(lines = listOf(line("owned", path = "changed")))))
+        assertNull(SeasonPlayback.resolve(changed, entry, lane))
+    }
+
     @Test fun acceptsThreeStrictExplicitSeasonEpisodeFormatsWithoutChangingSourceIndex() {
         val original = film(listOf(
             PlaybackEpisode(41, "S02E05", listOf(line("a"))),

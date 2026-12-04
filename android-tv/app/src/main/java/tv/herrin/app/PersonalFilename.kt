@@ -49,6 +49,7 @@ internal object PersonalFilename {
                 ?: numeric.matchEntire(cleanValue)?.groupValues?.get(1)?.toIntOrNull()
         }
         val parentIndex = parents.indices.lastOrNull { index ->
+            if (contextSeason != null && index > seasonIndex) return@lastOrNull false
             val value = parents[index]
             val episodeChild = contextSeason != null && index > seasonIndex &&
                 episodeDirectory(value) != null
@@ -101,14 +102,18 @@ internal object PersonalFilename {
         val seasonWork = episode != null && (explicitWork != null || parents.getOrNull(parentIndex + 1)?.let(::folderSeason) != null) &&
             parentTitle.any(Char::isLetter) &&
             (cleaned.isBlank() || numberedFile != null || genericFile.matches(cleaned) || releaseOnly.matches(stripped) || qualityFolder.matches(stripped) || ArtworkTitle.normalize(parentTitle) == ArtworkTitle.normalize(cleaned) ||
-                scripts(parentTitle).intersect(scripts(cleaned)).isEmpty()) &&
+                scripts(parentTitle).intersect(scripts(cleaned)).isEmpty() ||
+                // When the coordinate starts the filename, its suffix is an episode title.
+                marker?.range?.first == 0) &&
             (findYear(parent) == null || findYear(stripped) == null || findYear(parent) == findYear(stripped))
         val directoryEvidence = parentTitle.isNotBlank() && (seasonWork || episodeOnly || contextualFile ||
             episode != null && (contextSeason != null && numeric.matches(cleaned) || cleaned.isBlank()) ||
             releaseOnly.matches(stripped) || qualityFolder.matches(stripped) ||
             genericFile.matches(cleaned) && episode == null ||
             parents.any { it.equals("BDMV", true) } && raw.matches(Regex("""\d{5}""")))
-        val fileTitle = if (directoryEvidence) parentTitle else cleaned
+        val seriesPrefix = paired?.let { clean(raw.take(it.range.first)) }
+            ?.takeIf { it.length >= 2 && it.any(Char::isLetter) && !releaseOnly.matches(it) }
+        val fileTitle = if (directoryEvidence) parentTitle else seriesPrefix ?: cleaned
         val segment = disc.find(fileTitle)
         // “Part 2” can be a distinct movie. Only reinterpret it as a file
         // segment if the nearby work directory independently names the base.
@@ -120,12 +125,14 @@ internal object PersonalFilename {
             .replace(Regex("""(?i)\s+part\s+\d{1,2}$"""), "")) else fileTitle
         val title = (suffix?.let { fileTitle.take(it.range.first).trim() } ?: seasonTitle)
             .ifBlank { raw.takeUnless { technicalOnly || episodeOnly }.orEmpty() }
-        val variants = (title.split(Regex("""\s*[|／/]\s*|\s+[-–—]\s+""")) +
-            listOfNotNull(cleaned.takeIf { seasonWork && numberedFile == null },
+        val sourcePrefix = marker?.let { clean(raw.take(it.range.first)) }
+            ?.takeIf { it.length >= 2 && it.any(Char::isLetter) && !generic.matches(it) }
+        val variants = (listOfNotNull(sourcePrefix) + title.split(Regex("""\s*[|／/]\s*|\s+[-–—]\s+""")) +
+            listOfNotNull(cleaned.takeIf { seasonWork && numberedFile == null && sourcePrefix == null },
                 parentTitle.takeIf { parentTitle != title && parentTitle.any(Char::isLetter) &&
                     (season != null || scripts(parentTitle).intersect(scripts(title)).isEmpty()) }))
             .filter { it.length >= 2 && it.any(Char::isLetter) }
-            .distinct().take(3)
+            .filter { it != title }.distinct().take(4)
         val seriesYear = if (season != null) {
             // A standalone season folder under "Work (2021)" supplies the
             // premiere year. A named season "(2024)" does not.

@@ -27,9 +27,9 @@ internal object HerrinDiscoveryWarehouses {
         val slots=Semaphore(2)
         val failed=AtomicInteger()
         val seen=mutableSetOf<String>()
-        var pending=warehouses.distinctBy { it.url }.take(10)
+        var pending=warehouses.distinctBy { it.url }
         repeat(2) {
-            val batch=pending.filter { seen.add(it.url) }.take(10)
+            val batch=pending.filter { seen.add(it.url) }
             pending=coroutineScope {
                 batch.map { warehouse -> async {
                     slots.withPermit {

@@ -16,6 +16,7 @@ internal class PersonalMetadataScraper(
     private val currentToken: () -> String,
     private val publish: () -> Unit
 ) {
+    private val knowledge = TmdbWorkKnowledge(index)
     private val searches = LinkedHashMap<Pair<String, String>, List<Film>>()
     private val identityNames = linkedMapOf<Pair<String, Int>, List<String>>()
     private val details = LinkedHashMap<Pair<String, Int>, Film>()
@@ -252,7 +253,7 @@ internal class PersonalMetadataScraper(
             val needsArtwork = detail.artworkUrl == null || detail.synopsis.isBlank()
             if (index.acceptMatch(claim, detail, identity.second, identity.first,
                     detailsPending = needsArtwork, retryAt = ticker() + DAY_MS)) {
-                index.rememberOfficialNames(detail, identity.first, identity.second)
+                knowledge.remember(listOf(detail), mapOf(detail.id to identityNames[identity].orEmpty()))
                 RuntimeDiagnostics.record("CLASSIFICATION", "METADATA_SAVED",
                     "TMDB" to identity.second.toLong(), identity = row.getString("id"),
                     evidence = JSONObject().put("category", DiagnosticPrivacy.sample(detail.category))
@@ -266,10 +267,11 @@ internal class PersonalMetadataScraper(
 
     private suspend fun match(names: List<String>, year: Int?, type: String?): PersonalMediaMatching.Decision {
         val primary = names.firstOrNull() ?: return PersonalMediaMatching.Decision(null)
-        val collected = mutableListOf<Film>()
+        val collected = knowledge.candidates(names).toMutableList()
+        RuntimeDiagnostics.record("SCRAPING", "KNOWLEDGE_CANDIDATES", "COUNT" to collected.size.toLong())
         collected += search(primary, "zh-CN")
         val initial = PersonalMediaMatching.decide(names, year, type, collected, discovery, allowApproximate = false)
-        if (initial.ambiguous || (initial.film != null && year != null && type != null)) return initial
+        if (!initial.ambiguous && initial.film != null && year != null && type != null) return initial
         // Original and alternative localized titles, with a strict per-work request cap.
         val secondary = names.drop(1).firstOrNull() ?: primary
         collected += search(secondary, "en-US")
@@ -298,7 +300,11 @@ internal class PersonalMetadataScraper(
                 identityNames[key] = it
             })
         }.toMap()
-        return PersonalMediaMatching.decide(names, year, type, collected, discovery, aliases = aliases)
+        val resolved = PersonalMediaMatching.decide(names, year, type, collected, discovery, aliases = aliases)
+        if (resolved.film != null || resolved.ambiguous || type != "tv" || year == null) return resolved
+        // A folder year can date a season or release. Require independent exact
+        // primary AND original names from different scripts to override it.
+        return PersonalMediaMatching.bilingualRelease(names, collected, discovery) ?: resolved
     }
 
     private suspend fun search(query: String, language: String): List<Film> {
@@ -317,6 +323,7 @@ internal class PersonalMetadataScraper(
                         .put("id", discovery.identity(film)?.second).put("year", film.year.toIntOrNull())
                         .put("title", DiagnosticPrivacy.sample(film.title))
                 })))
+        knowledge.remember(result)
         if (searches.size >= 128) searches.remove(searches.keys.first())
         searches[key] = result
         return result

@@ -347,8 +347,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                 }
             }
             suspend fun run(node: Node) {
+                val queuedAt = System.nanoTime()
                 val cachedOutcome = snapshot.outcomes[node.id]
                 if (cachedOutcome != null && cachedOutcome != Outcome.SEARCHING) {
+                    RuntimeDiagnostics.record("DETAIL", "NODE_REUSED_" + cachedOutcome.name, identity = node.id)
                     if (cachedOutcome == Outcome.FOUND) prefetch(node)
                     return
                 }
@@ -384,6 +386,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     }
                 }
                 suspend fun execute() {
+                    RuntimeDiagnostics.record("DETAIL", "NODE_REQUEST_STARTED",
+                        "QUEUE_MS" to (System.nanoTime() - queuedAt) / 1_000_000, identity = node.id)
                     update(Outcome.SEARCHING)
                     val started = System.nanoTime()
                     var failureStage = SourceSearchStage.SEARCH
@@ -448,6 +452,20 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                 }
             }
         }
+        val finalSnapshot = snapshot
+        if (version.get() != ticket || finalSnapshot.revision != revision) return@withLock
+        val readyByNode = finalSnapshot.readyHits.groupingBy { it.node.id }.eachCount()
+        val hitsByNode = finalSnapshot.hits.groupBy { it.node.id }
+        for (node in known.values) {
+            val hits = hitsByNode[node.id].orEmpty()
+            RuntimeDiagnostics.record("DETAIL", "NODE_COMPLETED_" + (finalSnapshot.outcomes[node.id]?.name ?: "PENDING"),
+                "RAW" to hits.size.toLong(), "READY" to (readyByNode[node.id] ?: 0).toLong(),
+                "CONFIRMED" to hits.count { it.relevance == SourceRelevance.CONFIRMED }.toLong(),
+                "LAYOUT_FAILURES" to hits.count { it.key in finalSnapshot.failedDetails }.toLong(), identity = node.id)
+        }
+        RuntimeDiagnostics.record("DETAIL", "LOOKUP_COVERAGE", "PLANNED" to known.size.toLong(),
+            "CHECKED" to finalSnapshot.checked.toLong(), "PLAYABLE" to readyByNode.size.toLong(),
+            "WAREHOUSE_FAILURES" to finalSnapshot.warehouseFailures.toLong())
         if (work != null && snapshot.warehouseFailures == 0 && version.get() == ticket) cache?.retainNodes(work, known.values)
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_ALL_NODES_FINISHED",
             "MS=${(System.nanoTime() - startedAt) / 1_000_000}")

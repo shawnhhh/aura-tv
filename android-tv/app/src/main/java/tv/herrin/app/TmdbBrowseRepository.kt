@@ -95,6 +95,18 @@ internal class TmdbBrowseRepository(
         }
     }
 
+    /** One low-priority unfiltered page; browse country/release filters remain confined to their rails. */
+    suspend fun knowledgePage(step: Int, token: String): List<Film> {
+        val sources = listOf("/movie/popular" to "movie", "/tv/popular" to "tv",
+            "/movie/top_rated" to "movie", "/tv/top_rated" to "tv",
+            "/discover/movie" to "movie", "/discover/tv" to "tv")
+        val (path, type) = sources[step % sources.size]
+        val page = (step / sources.size) % 250 + 1
+        val root = get("$path?page=$page", token)
+        if (root.optInt("page") != page || !root.has("results")) throw IOException("TMDB_KNOWLEDGE_PAGE_INVALID")
+        return parser.parsePage(root.toString(), type)
+    }
+
     private val rowFields = setOf("id", "title", "name", "original_title", "original_name", "release_date",
         "first_air_date", "overview", "poster_path", "backdrop_path", "vote_average", "vote_count",
         "genre_ids", "adult", "popularity", "media_type", "origin_country", "query_origin_country")

@@ -28,8 +28,14 @@ internal data class SeasonResume(val entry: SeasonEpisode, val line: PlaybackLin
 /** The original id/index/lineId triple must reach every existing player implementation intact. */
 internal object SeasonPlayback {
     fun target(film: Film, entry: SeasonEpisode, line: PlaybackLine): PlaybackRequest {
-        require(film.playbackEpisodes.any { it.number == entry.source.number && it === entry.source })
-        require(entry.lines.any { it.id == line.id && it.uri == line.uri })
+        return requireNotNull(resolve(film, entry, line))
+    }
+
+    fun resolve(film: Film, entry: SeasonEpisode, line: PlaybackLine): PlaybackRequest? {
+        if (line !in entry.lines) return null
+        // Filtering a line copies its display episode. Resolve against the resource
+        // with the original number and the complete line (URI, proof and owner).
+        if (film.playbackEpisodes.singleOrNull { it.number == entry.source.number }?.lines?.contains(line) != true) return null
         return PlaybackRequest(film.id, entry.source.number, line.id)
     }
 
