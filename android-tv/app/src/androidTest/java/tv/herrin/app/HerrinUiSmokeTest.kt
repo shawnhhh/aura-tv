@@ -343,4 +343,19 @@ class HerrinUiSmokeTest {
         compose.onNodeWithTag("poster-cache-clear").assertIsDisplayed()
         capture("settings-refresh-diagnostics")
     }
+
+    @Test fun liveGuideIsOptionalAndConfiguredViaRemoteSettings() {
+        focus("nav-直播")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithTag("live-epg-status").assertTextContains("未配置 XMLTV", substring = true)
+        key(KeyEvent.KEYCODE_BACK)
+        focus("settings")
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        val settings = compose.onNodeWithTag("settings-list")
+        settings.performScrollToNode(hasTestTag("config-epg-url"))
+        compose.onNodeWithTag("config-epg-url").assertIsDisplayed()
+        settings.performScrollToNode(hasTestTag("epg-save"))
+        compose.onNodeWithTag("epg-save").assertIsDisplayed()
+        capture("settings-xmltv-guide")
+    }
 }
