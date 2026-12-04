@@ -45,7 +45,10 @@ internal class HerrinTvBoxCmsSource(
             if (matches.values.any { HerrinFilmIdentityMatch.matches(identity, it) }) break
         }
         val candidates = matches.values
-        return candidates.sortedByDescending { HerrinFilmIdentityMatch.matches(identity, it) }.take(60)
+        // Reserve the bounded candidate set for matches first, but retain provider
+        // response order in discovery (strict callers still receive ranked results).
+        val prioritized = candidates.sortedByDescending { HerrinFilmIdentityMatch.matches(identity, it) }.take(60)
+        return if (strict) prioritized else candidates.filter { it in prioritized }
     }
 
     suspend fun details(movie: HerrinSourceMovie): TvBoxVodDetailResult {

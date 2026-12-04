@@ -3042,11 +3042,15 @@ private fun Herrin(startup: StartupPresentation) {
         ?.flatMap { it.sources.asSequence() }?.firstOrNull { option ->
             option.film.id == film.id && option.source.number == episode && option.line.id == line
         } ?: groupResume?.first
-    val seasonResume = produceState<SeasonResume?>(null, seasonLayout, catalogScope, screen to film.id) {
-        value = if (screen != "detail" || seasonLayout == null) null else withContext(Dispatchers.IO) {
+    val seasonResumeState = remember(seasonLayout, catalogScope, screen, film.id) {
+        mutableStateOf<SeasonResume?>(null)
+    }
+    LaunchedEffect(seasonLayout, catalogScope, screen, film.id) {
+        seasonResumeState.value = if (screen != "detail" || seasonLayout == null) null else withContext(Dispatchers.IO) {
             SeasonPlayback.latest(seasonLayout) { number, route -> watchHistory.load(catalogScope, film.id, number, route) }
         }
-    }.value
+    }
+    val seasonResume = seasonResumeState.value
     val detailSeason = seasonLayout?.sections?.firstOrNull {
         it.number == detailSelectedSeason
     } ?: seasonLayout?.sections?.firstOrNull {
