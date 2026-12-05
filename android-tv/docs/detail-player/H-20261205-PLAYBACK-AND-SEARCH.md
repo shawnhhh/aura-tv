@@ -57,3 +57,7 @@
 固定 FongMi/TV `305dff2` 的上游副本及验证规则继续使用。原 MPV 与 FFmpeg AAR、对应定制 Media3 配套和 SDK 37 工具链尚无新的可信输入。默认 APK 使用已发布的 Media3 和当前应用打包的已有协议适配。
 
 实际 HEVC 测试片段由 FFmpeg 的测试图案和音源合成，96×64、12 fps、3 秒。ffprobe 确认为 HEVC Main 10、DTS 5.1、AAC LC 2.0。它不含用户媒体，也不能证明电视支持 DTS-HD 或 TrueHD。
+
+## 统一验证断点
+
+`458c2f23` 的 JVM 882 项、Lint、Debug、API 28 及 API 34 专项通过。API 30 首轮预检在 Compose 1.7.6 的单节点断言生成语义调试树时遇到 `SnapshotStateObserver` 线程检查。保留原有真实按键及音轨焦点、确认断言，通过同步节点集合读取焦点快照。下一轮验证以修复后的源码 SHA 为准。[首轮验证](https://github.com/shawnhhh/aura-tv/actions/runs/47520828431)

@@ -113,11 +113,17 @@ class PlayerControlsUiTest {
             compose.runOnIdle { opened = if (index % 2 == 0) "字幕" else "音轨"; track = 24 - index }
             compose.runOnIdle { track = 0; opened = null }
         }
+        // Compose 1.7 prints the matched node's child tree on the test thread
+        // for single-node assertions. Read the synchronized focus snapshot.
+        fun trackHasFocus(group: Int): Boolean {
+            val node = compose.onAllNodesWithTag("player-track-$group-0").fetchSemanticsNodes().singleOrNull()
+            return node != null && isFocused().matches(node)
+        }
         compose.runOnIdle { track = 23; opened = "音轨" }
-        compose.waitUntil(3000) { runCatching { compose.onNodeWithTag("player-track-23-0").assertIsFocused() }.isSuccess }
+        compose.waitUntil(3000) { trackHasFocus(23) }
         val inst = InstrumentationRegistry.getInstrumentation()
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-        compose.onNodeWithTag("player-track-22-0").assertIsFocused()
+        assertTrue("UP focuses the preceding mounted track", trackHasFocus(22))
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.runOnIdle { assertEquals(22, activated) }
         compose.onNodeWithTag("player-menu-options").assertDoesNotExist()
