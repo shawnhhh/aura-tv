@@ -547,15 +547,22 @@ internal object NetworkArtworkFetcher : ArtworkJsonFetcher {
     }
 
     internal fun requestOnce(url: String, readAccessToken: String): String? {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        val started = System.nanoTime()
+        val requestId = PlaybackDiagnosticSession.newId()
+        val apiKey = TmdbTokenEntry.isApiKey(readAccessToken)
+        val connection = (URL(TmdbTokenEntry.requestUrl(url, readAccessToken)).openConnection() as HttpURLConnection).apply {
             connectTimeout = 3000
             readTimeout = 5000
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("Authorization", "Bearer $readAccessToken")
+            if (!apiKey) setRequestProperty("Authorization", "Bearer $readAccessToken")
         }
         return try {
             val status = connection.responseCode
+            RuntimeDiagnostics.record("NAVIGATION", "TMDB_HTTP_RESPONSE", "HTTP" to status.toLong(),
+                "MS" to (System.nanoTime() - started) / 1_000_000,
+                "API_KEY" to if (apiKey) 1L else 0L, session = requestId,
+                identity = java.net.URI(url).path)
             if (status == 401 || status == 403) throw ArtworkAuthenticationFailure(status)
             if (status == 429) throw ArtworkRateLimitFailure()
             if (status != 200) throw ArtworkHttpStatusFailure(status)
@@ -572,6 +579,18 @@ internal object NetworkArtworkFetcher : ArtworkJsonFetcher {
                 }
                 data.toString(Charsets.UTF_8.name())
             }
+        } catch (error: java.io.IOException) {
+            val event = when {
+                Thread.currentThread().isInterrupted -> "TMDB_REQUEST_CANCELLED"
+                error is java.net.SocketTimeoutException -> "TMDB_HTTP_TIMEOUT"
+                error is java.io.InterruptedIOException -> "TMDB_IO_INTERRUPTED"
+                else -> "TMDB_HTTP_FAILURE"
+            }
+            RuntimeDiagnostics.record("NAVIGATION", event,
+                "MS" to (System.nanoTime() - started) / 1_000_000, session = requestId,
+                identity = java.net.URI(url).path, level = if (event == "TMDB_REQUEST_CANCELLED") "DEBUG" else "WARN",
+                error = error)
+            throw error
         } finally { connection.disconnect() }
     }
 }

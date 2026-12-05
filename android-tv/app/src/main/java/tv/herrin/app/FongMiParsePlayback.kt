@@ -93,6 +93,13 @@ internal object FongMiParsePlayback {
         val useParse = result.jx == 1 || (result.playUrl.isEmpty() && vipFlags.contains(flag))
         if (!result.needParse() && !useParse && result.playUrl.isEmpty())
             return SpiderVodCodec.player(playerContent, allowHttp, siteHeaders)
+        // Some Spiders set parse=1 on an explicit media result. Without a
+        // configured parser directive, keep a typed direct candidate and let
+        // the authorized byte/manifest gate validate its real response.
+        if (!useParse && result.playUrl.isEmpty() && parsers.isEmpty()) {
+            val direct = SpiderVodCodec.player(playerContent, allowHttp, siteHeaders)
+            if (direct is PlaybackResult.Ready) return direct
+        }
         if (TvBoxUrl.normalize(result.url.v(), allowHttp) == null)
             return PlaybackResult.Unavailable("PARSE_INVALID_URL：待解析地址无效")
         return coroutineScope {
@@ -140,6 +147,10 @@ internal object FongMiParsePlayback {
                             jxs: LinkedHashMap<String, HashMap<String, String>>, url: String): Any =
                             FongMiJarPlayback.invoke(loader, 3, key, name, flag, null, jxs, url)
                         override fun convertUrl(url: String): String = normalizeMedia?.invoke(url) ?: url
+                        override fun selectParsedUrls(raw: String, fallback: String, headers: Map<String, String>): List<String> {
+                            val variants = runCatching { JSONObject(raw).opt("url") }.getOrNull()
+                            return SpiderVodCodec.parsedUrls(variants, fallback, allowHttp, SpiderVodCodec.hasOriginBoundHeaders(headers))
+                        }
                         override fun webSupported() = true
                         override fun post(task: Runnable) {
                             ParseUiDispatcher.post({ main.post(it) }, task)
@@ -157,7 +168,10 @@ internal object FongMiParsePlayback {
                         }
                     }
                     val job = ParseJob.create(host, object : ParseCallback {
-                        override fun onParseSuccess(headers: Map<String, String>, url: String, from: String) {
+                        override fun onParseSuccess(headers: Map<String, String>, url: String, from: String) =
+                            onParseSuccess(headers, url, from, emptyList())
+
+                        override fun onParseSuccess(headers: Map<String, String>, url: String, from: String, alternateUrls: List<String>) {
                             if (!cont.isActive) return
                             val boundUrl = if (normalizeMedia == null) url else normalizeMedia(url)
                             val normalized = boundUrl?.let { TvBoxUrl.normalize(it, allowHttp) }
@@ -165,9 +179,14 @@ internal object FongMiParsePlayback {
                                 ?: selected?.url?.takeIf { it.startsWith("http") }
                                 ?: result.playUrl.removePrefix("json:").takeIf { it.startsWith("http") }
                                 ?: result.url.v()
+                            val alternates = alternateUrls.mapNotNull { variant ->
+                                val bound = if (normalizeMedia == null) variant else normalizeMedia(variant)
+                                bound?.let { TvBoxUrl.normalize(it, allowHttp) }
+                            }.filter { it != normalized }.distinct()
                             cont.resume(if (normalized == null) PlaybackResult.Unavailable("PARSE_INVALID_RESULT_URL：解析器未提供有效媒体地址")
                             else PlaybackResult.Ready(PlaybackMedia(uri = normalized,
-                                headers = safeHeaders(headers, parserUrl, normalized),
+                                headers = safeHeaders(headers, parserUrl, normalized), alternateUris = alternates,
+                                safeNotFoundFallback = headers.isEmpty() && alternates.isNotEmpty(),
                                 subtitles = SpiderVodCodec.subtitles(root, allowHttp),
                                 allowHttpRedirects = allowHttp,
                                 declaredMime = PlaybackFormatRetry.declaredMime(root.optString("format")))))

@@ -1,0 +1,98 @@
+name: HERRIN Diagnostic ZIP
+on:
+  workflow_call:
+    inputs:
+      api_level:
+        type: number
+        default: 30
+      test_classes:
+        type: string
+        default: tv.herrin.app.PhoneDiagnosticExportTest
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: android-tv
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: |
+          sdk_manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)
+          test -x "$sdk_manager"
+          "$sdk_manager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: JVM, lint and Debug build
+        run: |
+          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests tv.herrin.app.DiagnosticExportJobTest --tests tv.herrin.app.ConfigPairingSessionTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: HTTPS diagnostics on Android API ${{ inputs.api_level }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          working-directory: android-tv
+          api-level: ${{ inputs.api_level }}
+          target: ${{ inputs.api_level == 30 && 'android-tv' || 'default' }}
+          arch: ${{ inputs.api_level == 34 && 'x86_64' || 'x86' }}
+          profile: ${{ inputs.api_level == 30 && 'tv_1080p' || 'pixel_2' }}
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            mkdir -p build
+            # The emulator action runs each non-comment line in its own shell.
+            if [ "${{ inputs.api_level }}" = "34" ]; then adb shell wm size 1920x1080 && adb shell wm density 240; fi
+            gradle --max-workers=2 :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=${{ inputs.test_classes }}" || { adb logcat -d -s HerrinStartup:I HerrinStartupFrames:I AndroidRuntime:E TestRunner:I > build/herrin-device-failure.log; exit 1; }
+            adb logcat -d -v raw -s HerrinZipFixture:I '*:S' > build/herrin-zip-sample.log
+            if [ "${{ inputs.api_level }}" = "34" ]; then adb logcat -d -v raw -s HerrinPerf:I '*:S' > build/herrin-remote-timing.log; fi
+            if [ "${{ inputs.api_level }}" = "34" ]; then adb logcat -d -v raw -s HerrinFixtureAudit:I '*:S' > build/herrin-workflow-fixtures.log; fi
+      - name: Recover and validate the controlled ZIP sample
+        run: |
+          python3 - <<'PYTHON'
+          import base64, pathlib, re, zipfile
+          rows = re.findall(r'^ZIP_SAMPLE ([0-9]+) ([0-9]+) ([A-Za-z0-9+/=]+)$',
+                            pathlib.Path('build/herrin-zip-sample.log').read_text(), re.M)
+          assert rows, 'No ZIP sample from the HTTPS instrumentation test'
+          expected = int(rows[-1][1])
+          parts = {int(index): chunk for index, total, chunk in rows if int(total) == expected}
+          data = base64.b64decode(''.join(parts[index] for index in range(expected)), validate=True)
+          path = pathlib.Path('build/herrin-diagnostic-sample.zip')
+          path.write_bytes(data)
+          with zipfile.ZipFile(path) as archive:
+              assert archive.testzip() is None
+              assert 'manifest.json' in archive.namelist()
+          PYTHON
+      - name: Record source and signature
+        run: |
+          git rev-parse HEAD > app/build/outputs/apk/debug/SOURCE_COMMIT.txt
+          cd app/build/outputs/apk/debug
+          sha256sum app-debug.apk > SHA256SUMS.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app-debug.apk > APK_SIGNER.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HERRIN-diagnostic-zip-debug-apk-api${{ inputs.api_level }}
+          path: android-tv/app/build/outputs/apk/debug/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: HERRIN-diagnostic-zip-verification-api${{ inputs.api_level }}
+          path: |
+            android-tv/app/build/reports/
+            android-tv/app/build/test-results/
+            android-tv/app/build/outputs/androidTest-results/
+            android-tv/build/herrin-diagnostic-sample.zip
+            android-tv/build/herrin-device-failure.log
+            android-tv/build/herrin-remote-timing.log
+            android-tv/build/herrin-workflow-fixtures.log

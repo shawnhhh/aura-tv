@@ -4,6 +4,55 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TvBoxWarehousesTest {
+    @Test fun booleanWarehouseFlagsPreserveIndependentSearchAndRuntimeConsentForAll50Sites() {
+        val root = "https://example.test/box.json"
+        val sites = (0 until 50).joinToString(",") { n ->
+            val api = if (n < 25) "https://example.test/provider/$n" else "csp_Fixture$n"
+            """{"key":"k$n","name":"n$n","api":"$api","searchable":${n >= 18}}"""
+        }
+        val md5 = "a".repeat(32)
+        val cfg = TvBoxConfigParser.parse("""{"spider":"./shared.jar;md5;$md5","sites":[$sites]}""", root) as TvBoxConfig.Single
+        fun counts(consent: String) = cfg.sites.groupingBy {
+            HerrinDiscoveryNodes.eligibility(it, cfg, root, TvBoxSpiderPolicy.Grants(root, emptySet(), root, consent))
+        }.eachCount()
+        assertEquals(18, counts("").getValue(HerrinDiscoveryNodes.Eligibility.SEARCH_DISABLED))
+        assertEquals(7, counts("").getValue(HerrinDiscoveryNodes.Eligibility.CMS))
+        assertEquals(25, counts("").getValue(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED))
+        assertEquals(25, counts(requireNotNull(cfg.spiderJar)).getValue(HerrinDiscoveryNodes.Eligibility.PINNED_JAVA))
+    }
+
+    @Test fun exactWarehouseGrantsSurviveScriptApprovalAndKeepForeignOrChangedCodeOut() {
+        val root = "https://example.test/list"
+        val warehouse = "https://example.test/box"
+        val jar = "https://example.test/plugin;md5;" + "a".repeat(32)
+        val java = TvBoxSite("Java", true, spiderApi = "csp_Example")
+        val script = TvBoxSite("Script", true, scriptApi = "https://example.test/script.js", key = "script")
+        val config = TvBoxConfig.Single(listOf(java, script), emptyList(), true, spiderJar = jar)
+        val key = requireNotNull(TvBoxSpiderPolicy.grantKey(root, warehouse, jar))
+        val scriptKey = requireNotNull(TvBoxSpiderPolicy.grantKey(root, warehouse, TvBoxSpiderPolicy.runtimeIdentity(script, config)))
+        val grants = TvBoxSpiderPolicy.Grants(root, setOf(key, scriptKey))
+        fun eligible(site: TvBoxSite, owner: TvBoxConfig.Single = config, origin: String = warehouse) =
+            HerrinDiscoveryNodes.eligibility(site, owner, origin, grants)
+        assertEquals(HerrinDiscoveryNodes.Eligibility.PINNED_JAVA, eligible(java))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.APPROVED_SCRIPT, eligible(script))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED, eligible(java, origin = "$warehouse/other"))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNAPPROVED, eligible(java, config.copy(spiderJar = jar.replace("a".repeat(32), "b".repeat(32)))))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.INACTIVE_SCRIPT, eligible(script.copy(extension = "different")))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.SEARCH_DISABLED, eligible(java.copy(searchable = 0)))
+        assertEquals(HerrinDiscoveryNodes.Eligibility.RUNTIME_UNPINNED, eligible(java, config.copy(spiderJar = jar.substringBefore(';'))))
+        assertFalse(TvBoxSpiderPolicy.Grants(root, emptySet(), root, jar).approves(warehouse, jar))
+    }
+
+    @Test fun redirectedRelativeWarehousesAndJarsKeepTheirRealOrigin() {
+        val origin = "https://config.example/actual/config.json"
+        val list = TvBoxConfigParser.parse("""{"urls":[{"name":"Relative","url":"../box.json"}]}""",origin) as TvBoxConfig.Warehouses
+        assertEquals("https://config.example/box.json",list.entries.single().url)
+        val single = TvBoxConfigParser.parse("""{"spider":"./engine.jar;md5;original","sites":[{"name":"Java","api":"csp_Real"},{"name":"Script","api":"./rule.js"}]}""",origin) as TvBoxConfig.Single
+        assertEquals("https://config.example/actual/engine.jar;md5;original",single.spiderJar)
+        assertEquals("csp_Real",single.sites.first().spiderApi)
+        assertNull(single.sites.first().apiUrl)
+        assertEquals("https://config.example/actual/rule.js",single.sites.last().scriptApi)
+    }
     @Test fun manualWarehouseConsentIsExplicitAndFormatErrorsAreNotReportedAsHttpDenial(): Unit = kotlinx.coroutines.runBlocking {
         val repo = TvBoxConfigRepository()
         assertTrue((repo.load("not a URL", true) as TvBoxConfig.Error).reason.startsWith("WAREHOUSE_URL_INVALID"))
@@ -160,5 +209,13 @@ class TvBoxWarehousesTest {
         assertEquals(100, result.entries.size)
         assertEquals(20, result.ignored)
         assertEquals(48, result.entries.first().name.length)
+    }
+    @Test fun initialSelectionKeepsDeclaredOrderAndNeverImpliesSpiderAuthorization() {
+        val spider = TvBoxSite("First",true,key="first",spiderApi="csp_Fixture")
+        val cms = TvBoxSite("Second",false,"https://cms.invalid/api",key="second")
+        val config = TvBoxConfig.Single(listOf(spider,cms),emptyList(),true,spiderJar="https://jar.invalid/site.jar")
+        assertSame(spider,TvBoxAutoSites.initialSelection(config,""))
+        assertSame(cms,TvBoxAutoSites.initialSelection(config,TvBoxAutoSites.identity(cms,config.spiderJar)))
+        assertFalse(TvBoxSpiderPolicy.mayRun(false,"https://root.invalid/box",config.spiderJar!!,"",""))
     }
 }

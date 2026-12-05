@@ -17,6 +17,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -58,7 +61,6 @@ internal object FongMiExoPlayerFactory {
             .experimentalSetEnableMediaCodecVideoRendererPrewarming(true)
         val selector = DefaultTrackSelector(appContext)
         selector.setParameters(selector.buildUponParameters().apply {
-            setForceHighestSupportedBitrate(true)
             setTunnelingEnabled(settings.tunneling)
             setPreferredTextLanguages(*settings.preferredTextLanguages.toTypedArray())
             if (settings.preferAac) setPreferredAudioMimeType("audio/mp4a-latm")
@@ -90,7 +92,22 @@ internal object FongMiExoPlayerFactory {
     fun mediaSourceFactory(context: Context, media: PlaybackMedia): ExoMediaSourceFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
-        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)))
+        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media))).apply {
+            setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val status = PlaybackFailureHints.causes(info.exception)
+                        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()?.responseCode
+                    // A missing asset, revoked credential or another final 4xx
+                    // cannot be fixed by reloading the same URL or rendition.
+                    if (status != null && status in 400..499 && status != 408) return C.TIME_UNSET
+                    return super.getRetryDelayMsFor(info)
+                }
+
+                override fun getFallbackSelectionFor(options: LoadErrorHandlingPolicy.FallbackOptions,
+                    info: LoadErrorHandlingPolicy.LoadErrorInfo): LoadErrorHandlingPolicy.FallbackSelection? = null
+            })
+        }
     }
 
     /** Same HTTP request stack/settings for the player and opt-in real-source diagnostics. */

@@ -42,15 +42,33 @@ internal fun SeasonEpisodeCard(
     reduced: Boolean,
     modifier: Modifier = Modifier,
     onFocus: () -> Unit = {},
+    backdrop: String? = null,
     onClick: () -> Unit
+) = PlaybackOptionCard(entry.displayTitle, metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
+
+@Composable
+internal fun PlaybackOptionCard(
+    title: String, metadata: TmdbEpisodeDisplay?, backdrop: String?, position: WatchPosition?,
+    selected: Boolean, reduced: Boolean, modifier: Modifier = Modifier,
+    onFocus: () -> Unit = {}, onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val still = metadata?.stillUrl
+    val still = metadata?.stillUrl ?: backdrop
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val viewport = remember(density) { with(density) {
+        android.util.Size(276.dp.roundToPx(), 156.dp.roundToPx())
+    } }
     var image by remember(still) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(still) {
+    LaunchedEffect(still, backdrop, viewport) {
         image = still?.let { url ->
             withContext(Dispatchers.IO) {
-                runCatching { AuthorizedPosterCache(context).load(url) }.getOrNull()
+                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                kotlinx.coroutines.runInterruptible {
+                    val cache = AuthorizedPosterCache(context)
+                    val cancelled = { task?.isActive == false }
+                    cache.load(url, cancelled = cancelled, viewport = viewport) ?: backdrop?.takeIf { it != url && !cancelled() }
+                        ?.let { cache.load(it, cancelled = cancelled, viewport = viewport) }
+                }
             }
         }
     }
@@ -61,11 +79,11 @@ internal fun SeasonEpisodeCard(
     val focusStroke by animateColorAsState(if (focused) Color.White
         else if (selected) Color(0xFF719BCE) else Color.Transparent,
         if (reduced) snap() else tween(175), label = "season-episode-stroke")
-    Column(modifier.width(276.dp).graphicsLayer {
+    Column(modifier.width(276.dp).padding(horizontal = 7.dp, vertical = 6.dp).graphicsLayer {
         scaleX = scale
         scaleY = scale
     }.onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
-        .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp,
+        .border(2.dp,
             focusStroke, RoundedCornerShape(14.dp))
         .clip(RoundedCornerShape(14.dp))
         .clickable(onClick = onClick)
@@ -93,16 +111,18 @@ internal fun SeasonEpisodeCard(
             }
         }
         Text(buildString {
-            append("第").append(entry.number).append("集")
+            append(title)
             metadata?.officialTitle?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
         }, maxLines = 1, overflow = TextOverflow.Ellipsis,
             fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
         val durationText = metadata?.runtimeMinutes?.let { "约 $it 分钟" }
         val progressText = position?.let {
-            "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
+            if (it.durationMs > 0) "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
+            else formatSeasonClock(it.positionMs)
         }
-        if (durationText != null || progressText != null) {
-            Text(listOfNotNull(durationText, progressText).joinToString("  ·  "),
+        Box(Modifier.height(18.dp)) {
+            if (durationText != null || progressText != null) Text(
+                listOfNotNull(durationText, progressText).joinToString("  ·  "),
                 maxLines = 1, color = Color(0xFFB7C7D9), fontSize = 12.sp)
         }
     }

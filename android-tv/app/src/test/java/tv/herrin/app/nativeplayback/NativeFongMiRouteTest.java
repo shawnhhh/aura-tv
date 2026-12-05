@@ -123,4 +123,23 @@ public final class NativeFongMiRouteTest {
                 "{\"url\":\"proxy://do=parse&siteKey=forged\"}", "approved", proxy));
         }
     }
+
+    @Test public void labelledArraysPreserveCaptionsAndApplyAuthorityToEveryAddress() throws Exception {
+        try (NativeFongMiProxy proxy = new NativeFongMiProxy("approved", p -> null, p -> null)) {
+            JSONObject result = new JSONObject(NativeFongMiRoute.playerContent(
+                "{\"url\":[\"4K 原画 HDR\",\"proxy://do=parse&siteKey=approved\","
+                    + "\"HD 1080p\",\"https://example.org/movie.mkv\"]}", "approved", proxy));
+            var urls = result.getJSONArray("url");
+            assertEquals("4K 原画 HDR", urls.getString(0));
+            assertTrue(urls.getString(1).startsWith(proxy.baseUrl()));
+            assertEquals("HD 1080p", urls.getString(2));
+            assertEquals("https://example.org/movie.mkv", urls.getString(3));
+            assertNull(NativeFongMiRoute.playerContent(
+                "{\"url\":[\"4K 原画 HDR\",\"proxy://do=parse&siteKey=foreign\"]}", "approved", proxy));
+            assertNull(NativeFongMiRoute.playerContent(
+                "{\"url\":[\"说明文字\",\"说明文字\"]}", "approved", proxy));
+            assertNull(NativeFongMiRoute.playerContent(
+                "{\"url\":[\"原画\",\"file:///private/example.mkv\"]}", "approved", proxy));
+        }
+    }
 }

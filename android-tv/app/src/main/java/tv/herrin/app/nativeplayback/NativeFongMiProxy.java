@@ -38,10 +38,14 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     public void setManifestResolver(ManifestResolver resolver) { manifestResolver = resolver; }
 
     private final String siteKey;
-    private final String token;
+    private volatile String token;
     private final SpiderCallback siteProxy;
     private final SpiderCallback staticJarProxy;
     private volatile java.util.List<StaticOrigin> inheritedStaticOrigins = java.util.List.of();
+    // Init may cache a site-free URL before the first play. Its origin is
+    // evidence for reminting inside this exact approved JAR, not a valid
+    // HTTP capability after playback release.
+    private final StaticOrigin initialStaticOrigin;
 
     /** In-memory capabilities issued by this exact approved JAR/grant, never URLs from config. */
     public static final class StaticOrigin {
@@ -65,6 +69,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     boolean ownsRetiredStaticOrigin(int port, String supplied) {
         if (staticJarProxy == null || supplied == null) return false;
+        if (initialStaticOrigin != null && initialStaticOrigin.port == port && MessageDigest.isEqual(
+                initialStaticOrigin.token.getBytes(StandardCharsets.US_ASCII),
+                supplied.getBytes(StandardCharsets.US_ASCII))) return true;
         for (StaticOrigin origin : inheritedStaticOrigins) {
             if (origin.port == port && MessageDigest.isEqual(
                     origin.token.getBytes(StandardCharsets.US_ASCII),
@@ -81,14 +88,19 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         this.siteKey = siteKey;
         this.siteProxy = siteProxy;
         this.staticJarProxy = staticJarProxy;
-        byte[] secret = new byte[24];
-        new SecureRandom().nextBytes(secret);
-        this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        renewPlaybackCapability();
         start(SOCKET_READ_TIMEOUT, true);
+        initialStaticOrigin = staticJarProxy == null ? null : new StaticOrigin(port(), token);
     }
 
     public int port() { return getListeningPort(); }
     public String sessionToken() { return token; }
+    public synchronized String renewPlaybackCapability() {
+        byte[] secret = new byte[24];
+        new SecureRandom().nextBytes(secret);
+        token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        return token;
+    }
     public boolean hasStaticHandler() { return staticJarProxy != null; }
     public String baseUrl() {
         return "http://127.0.0.1:" + port() + "/proxy?session=" + token;
@@ -155,7 +167,16 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
         }
         try {
-            return fromUpstreamResponse(rewriteHls(callback.proxy(params), session.getHeaders()));
+            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied);
+            if (!validToken(supplied)) {
+                // An in-flight callback must not return a playlist signed for the new player.
+                if (response != null && response.length > 2 && response[2] instanceof InputStream input)
+                    input.close();
+                if (response != null && response.length > 0 && response[0] instanceof Response raw)
+                    raw.close();
+                return error(Response.Status.FORBIDDEN);
+            }
+            return fromUpstreamResponse(response);
         } catch (Throwable failure) {
             // Never disclose plugin URLs, credentials or stack traces on wire.
             diagnosticFailure("PROXY_CALLBACK_OR_REWRITE_FAILED");
@@ -174,7 +195,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
      * private Spider session. Inspect only status-200 playlist bytes and leave
      * binary MP4/TS, partial responses and compressed streams untouched.
      */
-    private Object[] rewriteHls(Object[] response, Map<String, String> headers) throws Exception {
+    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability) throws Exception {
         if (response == null || response.length < 3 ||
             !(response[0] instanceof Integer) || ((Integer) response[0]) != 200 ||
             !(response[1] instanceof String) || !(response[2] instanceof InputStream)) {
@@ -238,7 +259,11 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             diagnosticFailure("HLS_URL_REFERENCE");
             playlist = manifestResolver.load(reference, headers);
         }
-        String rewritten = NativeFongMiHls.rewrite(playlist, siteKey, this);
+        String rewritten;
+        synchronized (this) {
+            if (!validToken(capability)) throw new IOException("Playback capability retired");
+            rewritten = NativeFongMiHls.rewrite(playlist, siteKey, this);
+        }
         if (rewritten == null) {
             diagnosticFailure("HLS_MANIFEST_REJECTED");
             diagnosticFailure(NativeFongMiHls.rejectionCode(playlist));

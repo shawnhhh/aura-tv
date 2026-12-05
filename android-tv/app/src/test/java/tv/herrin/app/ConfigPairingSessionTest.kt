@@ -21,6 +21,38 @@ class ConfigPairingSessionTest {
         assertFalse(s.authorized(session))
         assertTrue(s.expired())
     }
+    @Test fun anExportRetainsOwnershipAcrossManagementExpiryUntilExplicitRevocation() {
+        var now = 0L
+        val session = ConfigPairingSession() { now }
+        assertTrue(session.request(session.pairing))
+        session.confirm()
+        val grant = session.claim(session.pairing)!!
+        now = 30 * 60_000L
+        assertTrue(session.expired())
+        assertFalse(session.authorized(grant))
+        assertFalse(session.ownsExport("another-session"))
+        assertTrue(session.ownsExport(grant))
+        session.close()
+        assertFalse(session.ownsExport(grant))
+    }
+
+    @Test fun managementResumesAcrossQrAndThirtyMinuteBoundaryOnlyWithUserActivity() {
+        var now = 0L
+        val pairing = ConfigPairingSession { now }
+        assertTrue(pairing.request(pairing.pairing))
+        pairing.confirm()
+        val grant = pairing.claim(pairing.pairing)!!
+        now = 29 * 60_000L
+        assertTrue(pairing.authorized(grant, interactive = true))
+        now = 31 * 60_000L
+        assertTrue(pairing.authorized(grant, interactive = false))
+        assertFalse(pairing.request(pairing.pairing))
+        now = 58 * 60_000L
+        assertTrue(pairing.authorized(grant, interactive = false))
+        now = 59 * 60_000L
+        assertFalse(pairing.authorized(grant, interactive = false))
+    }
+
     @Test fun pairingTimeoutAndExplicitClose() {
         var now = 0L
         val s = ConfigPairingSession { now }

@@ -1,7 +1,7 @@
 name: HERRIN P0 Serial Verification
 on:
   push:
-    branches: ['codex/m471-tmdb-personal-to-tvbox-playback-20261102', 'codex/herrin-responsive-config-20261106', 'codex/herrin-startup-source-health-20261107']
+    branches: ['codex/herrin-p0-live-playback-20261110', 'codex/m471-tmdb-personal-to-tvbox-playback-20261102', 'codex/herrin-responsive-config-20261106', 'codex/herrin-startup-source-health-20261107']
     paths:
       - 'android-tv/**'
       - '!android-tv/docs/**'
@@ -9,19 +9,79 @@ on:
       - '.github/workflows/android-emulator.yml'
       - '.github/workflows/p0-playback.yml'
       - '.github/workflows/android-startup.yml'
+      - '.github/workflows/herrin-diagnostic-zip.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: p0-playback-${{ github.ref }}-${{ github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' && github.sha || 'latest' }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/codex/herrin-responsive-config-20261106' || github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' || github.ref == 'refs/heads/codex/herrin-responsive-config-20261106' || github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' }}
 jobs:
+  diagnostic-zip:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[diagnostic-zip]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
+  diagnostic-api28:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
+    with:
+      api_level: 28
+  diagnostic-api34:
+    if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
+    uses: ./.github/workflows/herrin-diagnostic-zip.yml
+    with:
+      api_level: 34
+      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest,tv.herrin.app.RemoteInteractionDiagnosticTest,tv.herrin.app.DecemberThreeLibraryTest,tv.herrin.app.DecemberThreeDetailTest,tv.herrin.app.P0StartupFrameProbeTest#recreatingActivityUsesANewExportableSessionAndLeavesColdTimingUnset,tv.herrin.app.P0ExitAndEntryTest#firstPhoneImportSearchesAllApprovedJavaSitesWithoutSelectingAnySite,tv.herrin.app.PlayerControlsUiTest#replacedAndDismissedMenusFocusOnlyMountedTracks,tv.herrin.app.HevcMain10PlaybackTest
+  verification-scope:
+    if: github.ref != 'refs/heads/codex/herrin-p0-live-playback-20261110' || !contains(github.event.head_commit.message, '[diagnostic-zip]')
+    runs-on: ubuntu-latest
+    outputs:
+      startup_only: ${{ steps.scope.outputs.startup_only }}
+      abba_only: ${{ steps.scope.outputs.abba_only }}
+      tv_only: ${{ steps.scope.outputs.tv_only }}
+      reuse_abba: ${{ steps.scope.outputs.reuse_abba }}
+      reuse_api31: ${{ steps.scope.outputs.reuse_api31 }}
+      tv_mode: ${{ steps.scope.outputs.tv_mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check verification reuse boundaries
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_p0_verification_scope.py -v
+          python3 -m unittest discover -s android-tv/scripts -p test_check_startup_probe.py -v
+          python3 -m unittest discover -s android-tv/scripts -p test_capture_startup_ui.py -v
+          python3 -m unittest discover -s android-tv/scripts -p test_await_startup_home.py -v
+      - id: scope
+        run: python3 .github/scripts/p0_verification_scope.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HERRIN-verification-scope
+          path: verification-scope.json
   debug:
+    needs: verification-scope
+    if: needs['verification-scope'].outputs.startup_only != 'true' && needs['verification-scope'].outputs.tv_only != 'true' && !contains(github.event.head_commit.message, '[playback-focused]')
     uses: ./.github/workflows/android-debug.yml
+  native-bridge-check:
+    needs: [verification-scope, debug]
+    if: ${{ !cancelled() && needs.debug.result == 'success' && contains(github.event.head_commit.message, '[kernel-bridge-check]') }}
+    uses: ./.github/workflows/herrin-fongmi-native-source-build.yml
+    with:
+      build_original_bridge_adapter: true
   emulator:
-    needs: debug
+    needs: [verification-scope, debug, native-bridge-check]
+    if: ${{ !cancelled() && needs['verification-scope'].outputs.startup_only != 'true' && (needs.debug.result == 'success' || (needs.debug.result == 'skipped' && (needs['verification-scope'].outputs.tv_only == 'true' || contains(github.event.head_commit.message, '[playback-focused]')))) }}
     uses: ./.github/workflows/android-emulator.yml
+    with:
+      tv_mode: ${{ contains(github.event.head_commit.message, '[playback-focused]') && 'playback-focused' || needs['verification-scope'].outputs.tv_mode }}
+  # These independent probes still run after a test failure. The failed TV or
+  # startup job remains failed; no continue-on-error or acceptance bypass.
   startup-api31:
-    if: github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107'
-    needs: debug
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[playback-focused]') && needs['verification-scope'].outputs.reuse_api31 != 'true' && needs['verification-scope'].outputs.abba_only != 'true' && (github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' || github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110') && (needs.emulator.result == 'success' || needs.emulator.result == 'failure' || (needs['verification-scope'].outputs.startup_only == 'true' && needs.emulator.result == 'skipped')) }}
+    needs: [verification-scope, emulator]
     uses: ./.github/workflows/android-startup.yml
+  tmdb-abba:
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[playback-focused]') && needs['verification-scope'].outputs.tv_mode != 'recent-diagnostic' && needs['verification-scope'].outputs.reuse_abba != 'true' && github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && (needs['startup-api31'].result == 'success' || needs['startup-api31'].result == 'failure' || ((needs['verification-scope'].outputs.abba_only == 'true' || needs['verification-scope'].outputs.reuse_api31 == 'true') && needs['startup-api31'].result == 'skipped')) }}
+    needs: [verification-scope, startup-api31]
+    uses: ./.github/workflows/tmdb-browse-performance.yml
+    with:
+      baseline_sha: ${{ contains(github.event.head_commit.message, '[dec05-audit]') && '70c7ec36344f4d612b75628db6b1e81f398b89ce' || contains(github.event.head_commit.message, '[hisense-audit]') && '34728d81bd10a5c5a0b9ce1a02c6185be0c75961' || '599d58d821b46bc364c2f325bd6e7a4220705d8b' }}

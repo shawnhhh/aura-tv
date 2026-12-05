@@ -35,6 +35,49 @@ internal object PlaybackFormatRetry {
         }
     }
 
+    /** Only ambiguous, extensionless HTTP(S) sources need a pre-play format lookup. */
+    fun needsInitialMimeProbe(uri: String): Boolean {
+        val parsed = runCatching { java.net.URI(uri) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase(java.util.Locale.ROOT)
+        if (scheme !in setOf("http", "https") || parsed.host == null || parsed.userInfo != null) return false
+        return parsed.path.orEmpty().substringAfterLast('/').let { '.' !in it }
+    }
+
+    /**
+     * One bounded metadata lookup before the first prepare, never after player failure.
+     * Keep credentials on the selected origin; do not follow redirects or inspect
+     * alternate addresses. Unsupported HEAD leaves the original format unknown.
+     * Caller must run this on IO, outside the player and Compose main thread.
+     */
+    fun probeInitialMime(uri: String, headers: Map<String, String>): String? {
+        if (!needsInitialMimeProbe(uri)) return null
+        var connection: java.net.HttpURLConnection? = null
+        return try {
+            val request = java.net.URL(uri).openConnection() as java.net.HttpURLConnection
+            connection = request
+            request.instanceFollowRedirects = false
+            request.connectTimeout = 2_000
+            request.readTimeout = 2_000
+            request.useCaches = false
+            request.requestMethod = "HEAD"
+            headers.forEach { (name, value) ->
+                if (name.lowercase(java.util.Locale.ROOT) !in
+                    setOf("range", "content-length", "transfer-encoding", "host", "connection")) {
+                    request.setRequestProperty(name, value)
+                }
+            }
+            if (request.responseCode in 200..299) declaredMime(request.contentType) else null
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     fun nextMime(uri: String, current: String?, errorCode: Int): String? {
         // Media3 3000–3999 denote parsing/content errors. Trying HLS/DASH for
         // HTTP 403 or a decoder failure would mask the actual root cause.

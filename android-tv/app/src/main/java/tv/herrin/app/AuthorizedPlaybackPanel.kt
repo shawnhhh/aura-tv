@@ -26,16 +26,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,21 +83,25 @@ fun AuthorizedPlaybackPanel(
     /** Re-run the source's playerContent; differs from replaying a stale signed URL. */
     onRefreshSource: (() -> Unit)? = null,
     onTryOtherSource: (() -> Unit)? = null,
-    onSourceExhausted: ((FongMiPlaybackRecovery.Failure, Long) -> Boolean)? = null,
+    onFailure: (() -> Unit)? = null,
     onBack: () -> Unit,
     /** Instrumentation-only diagnostics; never shown in the consumer player. */
     testDiagnostics: Boolean = false,
     /** Budget belongs to the selected episode/line, including refreshed media URLs. */
-    recoverySession: FongMiPlaybackRecovery.Session = remember(media) { FongMiPlaybackRecovery.Session() }
+    recoverySession: FongMiPlaybackRecovery.Session = remember(media) { FongMiPlaybackRecovery.Session() },
+    externalPanelOpen: Boolean = false,
+    /** Private indexed media must reacquire its saved connection, not replay a signed CDN URL. */
+    onRetryMedia: (() -> Unit)? = null,
+    onRemoteBack: ((Long?, () -> Unit) -> Unit)? = null
 ) {
     // A media replacement owns a fresh composition, including callbacks,
     // effects, focus nodes and native surfaces. No outgoing resource can be
     // retained in a slot that now represents another episode or line.
-    key(media) {
+    key(media.kernelPlayback?.session ?: media) {
         AuthorizedPlaybackSession(media, onPlayer, startPositionMs, onPlaybackProgress,
             onMediaSpecDetected, isLive, onLiveMenu, focusRestoreEpoch,
-            onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onSourceExhausted, onBack,
-            testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode)
+            onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onFailure, onBack,
+            testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack)
     }
 }
 
@@ -113,12 +120,15 @@ private fun AuthorizedPlaybackSession(
     onEpisodeSelection: (() -> Unit)?,
     onRefreshSource: (() -> Unit)?,
     onTryOtherSource: (() -> Unit)?,
-    onSourceExhausted: ((FongMiPlaybackRecovery.Failure, Long) -> Boolean)?,
+    onFailure: (() -> Unit)?,
     onBack: () -> Unit,
     testDiagnostics: Boolean,
     recoverySession: FongMiPlaybackRecovery.Session,
     onNextEpisode: (() -> Unit)?,
-    onPreviousEpisode: (() -> Unit)?
+    onPreviousEpisode: (() -> Unit)?,
+    externalPanelOpen: Boolean,
+    onRetryMedia: (() -> Unit)?,
+    onRemoteBack: ((Long?, () -> Unit) -> Unit)?
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -127,10 +137,17 @@ private fun AuthorizedPlaybackSession(
     var errorMessage by remember(media) { mutableStateOf<String?>(null) }
     var playbackState by remember(media) { mutableIntStateOf(Player.STATE_IDLE) }
     var uiEpoch by remember(media) { mutableIntStateOf(0) }
-    var activeVariant by remember(media) { mutableIntStateOf(0) }
+    var frameSinceSelection by remember(media) { mutableStateOf(false) }
+    var kernelSelectedEpisode by remember(media) { mutableStateOf<String?>(null) }
+    val metricToken = remember(media) { DetailPlaybackMetrics.timeline.token() }
     var shownPosition by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var shownDuration by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var showVerification by remember { mutableStateOf(false) }
+    LaunchedEffect(errorMessage) {
+        errorMessage?.let { android.util.Log.w("HerrinPlaybackFailure", it) }
+    }
+    var kernelPanelOpen by remember { mutableStateOf(false) }
+    var kernelRemoteHeld by remember { mutableStateOf(false) }
     var verificationTick by remember { mutableIntStateOf(0) }
     val initialControl = remember { FocusRequester() }
     val retryControl = remember { FocusRequester() }
@@ -148,27 +165,61 @@ private fun AuthorizedPlaybackSession(
     var playerRootFocused by remember { mutableStateOf(false) }
     var controlsInteractionEpoch by remember { mutableIntStateOf(0) }
     var focusControlsEpoch by remember { mutableIntStateOf(0) }
+    LaunchedEffect(media) { DetailPlaybackMetrics.timeline.mediaReady(metricToken) }
     val remoteHoldSeek = remember(media) { RemoteHoldSeek() }
+    var seekKeyCode by remember(media) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
+    var seekPreview by remember(media) { mutableStateOf<Long?>(null) }
+    var seekGestureEpoch by remember(media) { mutableIntStateOf(0) }
+    var resumeAfterSeek by remember(media) { mutableStateOf<(() -> Unit)?>(null) }
+    fun discardHoldSeek() {
+        remoteHoldSeek.reset(); seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
+        seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
+        resumeAfterSeek = null
+    }
+    fun resetHoldSeek() {
+        val resume = resumeAfterSeek
+        discardHoldSeek()
+        resume?.invoke()
+    }
+    LaunchedEffect(remoteHoldSeek, seekGestureEpoch) {
+        val owner = seekGestureEpoch
+        while (remoteHoldSeek.isLongPress && owner == seekGestureEpoch) {
+            withFrameNanos { }
+            if (remoteHoldSeek.isLongPress && owner == seekGestureEpoch)
+                seekPreview = remoteHoldSeek.preview(android.os.SystemClock.uptimeMillis())
+        }
+    }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(kernelPanelOpen, externalPanelOpen, playbackState, windowFocused) {
+        if (!windowFocused || kernelPanelOpen || externalPanelOpen || playbackState == Player.STATE_ENDED)
+            resetHoldSeek()
+    }
     // Keep updates within one media session, while retaining the old session's
     // callbacks until its DisposableEffect has persisted and released its player.
     // A single shared State would route old onDispose progress into the new episode.
-    val recoveryScope = rememberCoroutineScope()
-    var pendingRecovery by remember { mutableStateOf<Job?>(null) }
-    val latestRefreshSource by rememberUpdatedState(onRefreshSource)
-    val latestSourceExhausted by rememberUpdatedState(onSourceExhausted)
+    val latestFailure by rememberUpdatedState(onFailure)
+    LaunchedEffect(errorMessage != null) {
+        if (errorMessage != null) latestFailure?.invoke()
+    }
     val latestProgressCallback by rememberUpdatedState(onPlaybackProgress)
     val latestMediaSpecCallback by rememberUpdatedState(onMediaSpecDetected)
-    val retries = remember(media, isLive) {
-        PlaybackFormatRetry.Session(media.uri, media.alternateUris, media.declaredMime,
-            allowNotFoundFallback = (isLive && media.headers.isEmpty()) ||
-                media.safeNotFoundFallback)
+    val declaredInitialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
+    var initialMime by remember(media) { mutableStateOf(declaredInitialMime) }
+    val needsInitialMimeProbe = remember(media) {
+        declaredInitialMime == null && PlaybackFormatRetry.needsInitialMimeProbe(media.uri)
     }
-    val candidates = retries.candidates
+    val candidateCount = 1 + media.alternateUris.size
     val journey = remember(media) { PlaybackJourneyTrace() }
-    val playback = remember(media, context, lifecycle) { HerrinPlaybackAdapter(context, media, persistTrackPreferences = !testDiagnostics) }
-    val player = remember(playback) {
-        journey.begin(0, candidates.size, android.os.SystemClock.elapsedRealtime())
-        playback.player.apply {
+    val playback = remember(media.kernelPlayback?.session ?: media, context, lifecycle) {
+        HerrinPlayerSession(context, media, persistTrackPreferences = !testDiagnostics)
+    }
+    var kernelFirstFrame by remember(playback) { mutableStateOf(false) }
+    val displayPlayer = remember(playback) { mutableStateOf(playback.player) }
+    var currentMediaSession by remember(playback) { mutableStateOf<MediaSession?>(null) }
+    val decoderEvidence = remember(playback) { PlaybackDecoderEvidence(media.diagnosticSessionId) }
+    val player = remember(playback, displayPlayer.value) {
+        journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime())
+        displayPlayer.value.apply {
             val events = object : Player.Listener {
                 override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
                     uiEpoch++
@@ -179,10 +230,41 @@ private fun AuthorizedPlaybackSession(
                             (0 until group.length).any { group.isTrackSelected(it) } },
                         tracks.groups.any { group -> group.type == C.TRACK_TYPE_AUDIO &&
                             (0 until group.length).any { group.isTrackSelected(it) } })
+                    val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "VIDEO_TRACKS_AVAILABLE",
+                        "COUNT=${video.sumOf { it.length }} HEIGHT=${video.maxOfOrNull { group ->
+                            (0 until group.length).filter { group.isTrackSupported(it) }
+                                .maxOfOrNull { group.getTrackFormat(it).height.coerceAtLeast(0) } ?: 0
+                        } ?: 0}", media.diagnosticSessionId)
+                    video.flatMap { group ->
+                        (0 until minOf(group.length, 24)).map { index -> group to index }
+                    }.take(32).forEach { (group, index) ->
+                        val format = group.getTrackFormat(index)
+                        RuntimeDiagnostics.record("PLAYBACK", "VIDEO_TRACK", "WIDTH" to format.width.toLong(),
+                            "HEIGHT" to format.height.toLong(), "BITRATE" to format.bitrate.toLong(),
+                            "FPS_MILLI" to (format.frameRate * 1_000).toLong(),
+                            "SUPPORTED" to if (group.isTrackSupported(index)) 1L else 0L,
+                            "SELECTED" to if (group.isTrackSelected(index)) 1L else 0L,
+                            session = media.diagnosticSessionId)
+                    }
                     uiEpoch++
                 }
-                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { uiEpoch++ }
-                override fun onRenderedFirstFrame() { uiEpoch++ }
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0)
+                        HerrinPlaybackDiagnosticJournal.record("MEDIA3", "DECODED_VIDEO_SIZE",
+                            "WIDTH=${videoSize.width} HEIGHT=${videoSize.height}", media.diagnosticSessionId)
+                    uiEpoch++
+                }
+                override fun onRenderedFirstFrame() {
+                    if (!playback.whole || kernelSelectedEpisode == media.kernelPlayback?.episode) {
+                        val first = !frameSinceSelection
+                        frameSinceSelection = true
+                        if (first) DetailPlaybackMetrics.timeline.firstFrame(metricToken)
+                        RuntimeDiagnostics.record("PLAYBACK",
+                            if (first) "FIRST_VIDEO_FRAME" else "VIDEO_OUTPUT_RESUMED", session = media.diagnosticSessionId)
+                    }
+                    uiEpoch++
+                }
                 override fun onIsPlayingChanged(isPlaying: Boolean) { uiEpoch++ }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     journey.onPlayWhenReady(playWhenReady, android.os.SystemClock.elapsedRealtime())
@@ -194,110 +276,39 @@ private fun AuthorizedPlaybackSession(
                     uiEpoch++
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    pendingRecovery?.cancel()
-                    recoverySession.cancelPending()
+                    if (isReleased || errorMessage != null) return
                     val httpStatus = PlaybackFailureHints.safeHttpStatus(
                         PlaybackFailureHints.causes(error)
                             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                             .firstOrNull()?.responseCode)
                     journey.onFailure(PlaybackFailureHints.category(error.errorCodeName, httpStatus))
+                    val decoderDiagnostic = (this@apply as? ExoPlayer)?.let { decoderEvidence.report(it, error) }
+                    if (decoderDiagnostic != null) android.util.Log.i("HerrinDecoderEvidence", decoderDiagnostic)
                     val failedUrl = PlaybackFailureHints.causes(error)
                         .filterIsInstance<HttpDataSource.HttpDataSourceException>()
-                        .firstOrNull()?.dataSpec?.uri?.toString() ?: retries.current.uri
-                    val failure = FongMiPlaybackRecovery.classify(error.errorCodeName,
-                        httpStatus, error, failedUrl)
-                    val diagnostic = PlaybackErrorReport.media(error.errorCodeName,
-                        error.errorCode, httpStatus, error, failedUrl, activeVariant + 1, candidates.size)
-                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR",
-                        "CODE=${error.errorCode}")
-                    // FongMi source fallback: a server-side 5xx on one explicitly
-                    // authorized URL need not consume two delayed retries while a
-                    // separately provided healthy media URL is available. Switch
-                    // synchronously before scheduling the per-source retry budget.
-                    // This is NEVER allowed for HTTP 401/403/429 denials.
-                    // A missing live M3U channel (404/410) is not a valid
-                    // reason to ignore a user-authorized TVBox backup. Only
-                    // header-free live choices may cross source origins; 401,
-                    // 403 and 429 still stop automatic retries.
-                    val liveNotFoundBackup = ((isLive && media.headers.isEmpty()) ||
-                        media.safeNotFoundFallback) && httpStatus in setOf(404, 410)
-                    val failover = if (liveNotFoundBackup ||
-                        FongMiPlaybackRecovery.preferAuthorizedAlternate(
-                            httpStatus, retries.current.candidateIndex < candidates.lastIndex))
-                        retries.next(error.errorCode, httpStatus) else null
-                    if (failover != null) {
-                        val resume = currentPosition.coerceAtLeast(0L)
-                        activeVariant = failover.candidateIndex
-                        journey.begin(failover.candidateIndex, candidates.size,
-                            android.os.SystemClock.elapsedRealtime(),
-                            videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-                        errorMessage = null
-                        android.util.Log.i("HerrinRecovery",
-                            "action=authorized-alternate http=5xx index=${failover.candidateIndex}")
-                        playback.start(failover.uri, failover.mime,
-                            if (!isLive && resume > 0L) resume else C.TIME_UNSET)
-                        return
-                    }
-                    val plan = recoverySession.next(failure, latestRefreshSource != null, isLive)
-                    if (plan != null) {
-                        pendingRecovery?.cancel()
-                        val resumePosition = currentPosition.coerceAtLeast(0L)
-                        pendingRecovery = recoveryScope.launch {
-                            delay(plan.delayMs)
-                            if (!recoverySession.isCurrent(plan) || isReleased) return@launch
-                            when (plan.action) {
-                                FongMiPlaybackRecovery.Action.REFRESH_SOURCE -> {
-                                    latestProgressCallback(resumePosition,
-                                        duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
-                                    latestRefreshSource?.invoke()
-                                }
-                                FongMiPlaybackRecovery.Action.SEEK_LIVE -> {
-                                    playback.start(retries.current.uri, retries.current.mime)
-                                }
-                                FongMiPlaybackRecovery.Action.RETRY_MEDIA -> {
-                                    // After a fatal Media3 source error, prepare() alone
-                                    // may leave the failed period/loadable attached.
-                                    // Reinstall the SAME authorized media candidate and
-                                    // MIME before preparing so the next HTTP GET is real;
-                                    // retain the original per-source headers and seek.
-                                    val current = retries.current
-                                    playback.start(current.uri, current.mime,
-                                        if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
-                                }
-                            }
-                        }
-                        errorMessage = null
-                        return
-                    }
-                    val next = if (failure.kind !in setOf(FongMiPlaybackRecovery.Kind.AUTHENTICATION,
-                            FongMiPlaybackRecovery.Kind.NETWORK_POLICY,
-                            FongMiPlaybackRecovery.Kind.PROXY_CONNECTION))
-                        retries.next(error.errorCode, httpStatus) else null
-                    if (next != null) {
-                        // Retry only the exact provider-supplied URLs. The session owns
-                        // both the per-address MIME and a finite monotonic retry budget.
-                        val recoveryPositionMs = currentPosition.coerceAtLeast(0L)
-                        activeVariant = next.candidateIndex
-                        journey.begin(next.candidateIndex, candidates.size,
-                            android.os.SystemClock.elapsedRealtime(),
-                            videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-                        errorMessage = null
-                        playback.start(next.uri, next.mime,
-                            if (!isLive && recoveryPositionMs > 0L) recoveryPositionMs else C.TIME_UNSET)
-                    } else {
-                        val position = currentPosition.coerceAtLeast(0L)
-                        latestProgressCallback(position,
-                            duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L, false)
-                        if (!isLive && latestSourceExhausted?.invoke(failure, position) == true) {
-                            playback.manager.stop()
-                            errorMessage = null
-                        } else errorMessage = diagnostic
-                    }
+                        .firstOrNull()?.dataSpec?.uri?.toString() ?: media.uri
+                    errorMessage = PlaybackErrorReport.media(error.errorCodeName, error.errorCode, httpStatus,
+                        error, failedUrl, 1, candidateCount) + (decoderDiagnostic?.let { "\n$it" } ?: "")
+                    RuntimeDiagnostics.record("PLAYBACK", "PLAYBACK_ERROR", "CODE" to error.errorCode.toLong(),
+                        "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
+                        session = media.diagnosticSessionId, error = error)
+                    PlaybackTermination.record(media.diagnosticSessionId,
+                        PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
+                        PlaybackFailureHints.safeCode(error.errorCodeName))
+                    HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
+                    latestProgressCallback(currentPosition.coerceAtLeast(0L),
+                        duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
+                    playback.manager.stop()
                 }
             }
             addListener(events)
-            playback.manager.onTimeout = events::onPlayerError
+            if (!playback.whole) playback.manager.onTimeout = events::onPlayerError
         }
+    }
+    DisposableEffect(player) {
+        val exo = player as? ExoPlayer
+        exo?.addAnalyticsListener(decoderEvidence)
+        onDispose { exo?.removeAnalyticsListener(decoderEvidence) }
     }
     fun reportProgress() {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
@@ -310,21 +321,20 @@ private fun AuthorizedPlaybackSession(
         if (playbackState == Player.STATE_ENDED && !endHandled) {
             endHandled = true
             reportProgress()
-            if (!isLive) latestNextEpisode?.invoke()
+            if (!isLive && !playback.whole) latestNextEpisode?.invoke()
         }
     }
     fun retryPlayback() {
-        pendingRecovery?.cancel()
-        recoverySession.userRetry()
+        if (onRetryMedia != null) {
+            onRetryMedia()
+            return
+        }
         val resumePosition = player.currentPosition.coerceAtLeast(0L)
-        val first = retries.restart()
         journey.clearPreviousFailure()
-        journey.begin(first.candidateIndex, candidates.size,
-            android.os.SystemClock.elapsedRealtime(),
+        journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime(),
             player.videoDecoderCounters?.renderedOutputBufferCount ?: 0)
-        activeVariant = first.candidateIndex
         errorMessage = null
-        playback.start(first.uri, first.mime,
+        playback.start(media.uri, initialMime,
             if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
     }
     LaunchedEffect(player) {
@@ -333,6 +343,7 @@ private fun AuthorizedPlaybackSession(
         val initialPosition = player.currentPosition
         while (true) {
             delay(500)
+            playback.snapshot()
             journey.onFrames(player.videoDecoderCounters?.renderedOutputBufferCount ?: 0,
                 android.os.SystemClock.elapsedRealtime())
             shownPosition = player.currentPosition.coerceAtLeast(0L)
@@ -390,29 +401,37 @@ private fun AuthorizedPlaybackSession(
             PlayerRemoteFocusPolicy.Destination.NONE -> Unit
         }
     }
-    LaunchedEffect(player, controlsVisible, playbackState, controlsInteractionEpoch, uiEpoch, showVerification) {
+    LaunchedEffect(player, controlsVisible, player.playbackState, controlsInteractionEpoch, player.isPlaying, errorMessage, showVerification, kernelPanelOpen, kernelRemoteHeld, externalPanelOpen) {
         // A focused button must not pin the overlay forever. Any remote key restarts
         // this timer; while paused the controls remain available for resuming.
         if (!isLive && controlsVisible && player.isPlaying &&
-            playbackState == Player.STATE_READY && !showVerification && errorMessage == null) {
+            player.playbackState == Player.STATE_READY && !showVerification && !kernelPanelOpen && !externalPanelOpen && !kernelRemoteHeld && errorMessage == null) {
             // Compact controls clear quickly so they do not obstruct film.
             // An explicitly expanded TV settings sheet gets more time.
-            delay(if (advancedControlsVisible) 8_000 else 4_500)
+            delay(if (testDiagnostics && advancedControlsVisible) 8_000 else 4_000)
             controlsVisible = false
             if (!testDiagnostics) advancedControlsVisible = false
             playerRootFocus.requestFocus()
         }
     }
-    DisposableEffect(player, lifecycle) {
+    var wasExternalPanelOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(externalPanelOpen) {
+        if (!externalPanelOpen && wasExternalPanelOpen && !isLive) {
+            controlsVisible = true; controlsInteractionEpoch++; focusControlsEpoch++
+        }
+        wasExternalPanelOpen = externalPanelOpen
+    }
+    val latestReportProgress by rememberUpdatedState({ reportProgress() })
+    DisposableEffect(if (playback.whole) playback else player, lifecycle) {
         // Compose/Activity transitions can briefly overlap outgoing and incoming
         // players. Media3's default empty ID is process-global and rejects that
         // valid handoff; each player owns a distinct, credential-free session ID.
         val session = MediaSession.Builder(context, player)
             .setId("herrin-${java.util.UUID.randomUUID()}").build()
+        if (playback.whole) currentMediaSession = session
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                pendingRecovery?.cancel()
-                recoverySession.cancelPending()
+                discardHoldSeek()
                 reportProgress()
                 playback.pause()
             }
@@ -421,33 +440,88 @@ private fun AuthorizedPlaybackSession(
         // Start only after this composition has committed and the outgoing
         // effect has released its session. Starting inside remember overlaps
         // prepare/play with the previous player's teardown during inline swaps.
-        playback.start(candidates.first(),
-            PlaybackFormatRetry.candidateMime(candidates.first(), 0, media.declaredMime),
+        if (!playback.whole && !needsInitialMimeProbe) playback.start(media.uri, initialMime,
             if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
         onDispose {
-            pendingRecovery?.cancel()
-            recoverySession.cancelPending()
-            reportProgress()
+            discardHoldSeek()
+            latestReportProgress()
             lifecycle.removeObserver(observer)
             session.release()
+            if (currentMediaSession === session) currentMediaSession = null
             playback.close()
+        }
+    }
+    // Resolve the selected extensionless URL before its first prepare. The
+    // composition owns this job, so a Back/episode change cannot start an old
+    // player. Never re-probe or change formats in the player error callback.
+    LaunchedEffect(playback, player, lifecycle) {
+        if (!playback.whole && needsInitialMimeProbe) {
+            val resolvedMime = withContext(Dispatchers.IO) {
+                PlaybackFormatRetry.probeInitialMime(media.uri, media.headers)
+            }
+            // Compose's instrumentation continuation interceptor can resume
+            // an effect on the IO worker. Explicitly return to the player's
+            // application thread before touching lifecycle/UI/player state.
+            withContext(Dispatchers.Main.immediate) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!playback.isClosed) {
+                    initialMime = resolvedMime
+                    playback.start(media.uri, resolvedMime,
+                        if (startPositionMs > 0L) startPositionMs.coerceAtMost(12L * 60L * 60_000L) else C.TIME_UNSET)
+                }
+            }
         }
     }
     // Publish the player from the committed composition, after remember/dispose
     // callbacks. A transition must never leave an observer holding a player
     // created by an outgoing or abandoned composition.
-    SideEffect { onPlayer(player) }
-    val backGate = remember { PlaybackBackGate() }
-    fun requestBack(source: String, physicalKey: Long? = null) {
-        if (!backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) return
-        if (!testDiagnostics && controlsVisible && !isLive) {
-            controlsVisible = false
-            advancedControlsVisible = false
-            playerRootFocus.requestFocus()
+    SideEffect {
+        (player as? ExoPlayer)?.let(onPlayer)
+        if (playback.whole) currentMediaSession?.setPlayer(player)
+    }
+    LaunchedEffect(playback, media.kernelPlayback, if (playback.whole) media.diagnosticSessionId else null) {
+        if (playback.whole) {
+            var frameRequest: Long? = null
+            playback.observe { state ->
+                if (!playback.isClosed && state.phase() in setOf(tv.herrin.kernel.Kernel.Phase.RESOLVING,
+                    tv.herrin.kernel.Kernel.Phase.BUFFERING, tv.herrin.kernel.Kernel.Phase.PLAYING,
+                    tv.herrin.kernel.Kernel.Phase.PAUSED)) displayPlayer.value = playback.player
+                kernelSelectedEpisode = state.selectedEpisodeHandle()
+                val belongsToSelection = kernelSelectedEpisode == media.kernelPlayback?.episode
+                if (belongsToSelection && !state.renderedFirstFrame()) frameRequest = state.request()
+                kernelFirstFrame = belongsToSelection && state.renderedFirstFrame() && frameRequest == state.request()
+                if (kernelFirstFrame) DetailPlaybackMetrics.timeline.firstFrame(metricToken)
+                uiEpoch++
+                if (state.phase() == tv.herrin.kernel.Kernel.Phase.ERROR)
+                    errorMessage = "原版内核播放失败；可重新解析、切集或返回详情"
+            }
+            playback.select(media, if (startPositionMs > 0) startPositionMs else C.TIME_UNSET)?.whenComplete { _, failure ->
+                if (failure != null && !playback.isClosed)
+                    errorMessage = "原版内核请求失败；请返回详情重新选择"
+            }
+        }
+    }
+    val backGate = remember(playback) { PlaybackBackGate() }
+    fun requestBack(source: String, physicalKey: Long? = null, closePanel: (() -> Unit)? = null) {
+        if (playback.isClosed) return
+        if (onRemoteBack != null) {
+            resetHoldSeek()
+            onRemoteBack(physicalKey, closePanel ?: {
+                when {
+                    showVerification -> showVerification = false
+                    controlsVisible -> {
+                        controlsVisible = false
+                        playerRootFocus.requestFocus()
+                    }
+                }
+            })
             return
         }
+        if (!backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) return
+        if (closePanel != null) { closePanel(); return }
         android.util.Log.i("HerrinPlayerBack",
-            "source=$source focus=${context.javaClass.simpleName} released=${player.isReleased}")
+            "source=$source focus=${context.javaClass.simpleName} released=${playback.isClosed}")
         onBack()
     }
     fun applyRemoteSeek(deltaMs: Long) {
@@ -457,13 +531,59 @@ private fun AuthorizedPlaybackSession(
         if (!isLive) controlsVisible = true
         controlsInteractionEpoch++
     }
+    fun holdSeek(direction: Int, key: KeyEvent): Boolean {
+        if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) { resetHoldSeek(); return true }
+        when (key.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (key.repeatCount == 0 && seekKeyCode != key.keyCode) {
+                    if (remoteHoldSeek.isHeld) resetHoldSeek()
+                    seekKeyCode = key.keyCode
+                }
+                if (seekKeyCode != key.keyCode) return true
+                val becameHold = remoteHoldSeek.down(direction, key.repeatCount, key.eventTime,
+                    player.currentPosition, player.duration, key.downTime)
+                if (remoteHoldSeek.isHeld) kernelRemoteHeld = true
+                if (becameHold) {
+                    if (player.playWhenReady && resumeAfterSeek == null) {
+                        resumeAfterSeek = { playback.play() }
+                        playback.pause()
+                    }
+                    seekPreview = remoteHoldSeek.preview(key.eventTime)
+                    seekGestureEpoch++
+                }
+                if (!isLive) controlsVisible = true
+            }
+            KeyEvent.ACTION_UP -> {
+                if (seekKeyCode != key.keyCode || !remoteHoldSeek.owns(direction)) return true
+                if (key.isCanceled) { resetHoldSeek(); return true }
+                // Virtual keyboard taps can deliver an UP stamped with its own
+                // event time. Hardware repeats and releases keep the DOWN time.
+                val downTime = key.downTime.takeUnless {
+                    key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD && it == key.eventTime
+                }
+                val target = remoteHoldSeek.up(direction, key.eventTime, player.currentPosition, player.duration, downTime)
+                if (target == null) return true
+                seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
+                shownPosition = playback.manager.seekTo(target)
+                controlsInteractionEpoch++
+                val resume = resumeAfterSeek; resumeAfterSeek = null; resume?.invoke()
+            }
+        }
+        return true
+    }
     BackHandler { requestBack("dispatcher") }
     Box(Modifier.fillMaxSize().background(Color.Black)
         .testTag("player-root-focus")
         .focusRequester(playerRootFocus)
-        .onFocusChanged { playerRootFocused = it.isFocused }.focusable()
+        .onFocusChanged { if (playerRootFocused != it.isFocused) resetHoldSeek(); playerRootFocused = it.isFocused }.focusable()
         .onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
+        if (!isLive && key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)) {
+            kernelRemoteHeld = key.action == KeyEvent.ACTION_DOWN
+        }
         if (key.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT || key.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                 if (key.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) onNextEpisode?.invoke() else onPreviousEpisode?.invoke()
@@ -475,7 +595,7 @@ private fun AuthorizedPlaybackSession(
         if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0)
             controlsInteractionEpoch++
         if (key.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (key.action == KeyEvent.ACTION_UP) requestBack("compose-preview", key.downTime)
+            if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) requestBack("compose-preview", key.downTime)
             true
         } else if (!isLive && transportFocused && mainTransportRowFocused &&
             key.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
@@ -489,14 +609,7 @@ private fun AuthorizedPlaybackSession(
             (key.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
                 key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             val direction = if (key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-            val delta = when (key.action) {
-                KeyEvent.ACTION_DOWN -> remoteHoldSeek.down(
-                    direction, key.repeatCount, key.eventTime)
-                KeyEvent.ACTION_UP -> remoteHoldSeek.up(direction)
-                else -> null
-            }
-            if (delta != null) applyRemoteSeek(delta)
-            true
+            holdSeek(direction, key)
         } else if (!isLive && playerRootFocused &&
             key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
@@ -514,14 +627,7 @@ private fun AuthorizedPlaybackSession(
         } else if (key.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
             key.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
             val direction = if (key.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) 1 else -1
-            val delta = when (key.action) {
-                KeyEvent.ACTION_DOWN -> remoteHoldSeek.down(
-                    direction, key.repeatCount, key.eventTime)
-                KeyEvent.ACTION_UP -> remoteHoldSeek.up(direction)
-                else -> null
-            }
-            if (delta != null) applyRemoteSeek(delta)
-            true
+            holdSeek(direction, key)
         } else if (key.keyCode in setOf(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
@@ -538,22 +644,20 @@ private fun AuthorizedPlaybackSession(
         // player. Replacing media must replace that surface too: the outgoing
         // decoder can still be detaching while Compose installs the new player.
         key(player) {
+        // Track changes invalidate this subtree; the subtitle view retains authored cue geometry.
+        val subtitleTracks = remember(player, uiEpoch) { player.currentTracks }
         AndroidView(
             factory = { ctx -> object : PlayerView(ctx) {
                 // Native PlayerView otherwise consumes the first Back to hide its controller.
                 // The shared handler closes Compose controls before leaving playback.
                 override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                     if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                        if (event.action == KeyEvent.ACTION_UP) requestBack("native-player-view", event.downTime)
+                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) requestBack("native-player-view", event.downTime)
                         return true
                     }
                     if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
                         event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
-                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                            playback.manager.seekBy(
-                                if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) 10_000L else -10_000L)
-                        }
-                        return true
+                        return holdSeek(if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) 1 else -1, event)
                     }
                     return super.dispatchKeyEvent(event)
                 }
@@ -567,18 +671,20 @@ private fun AuthorizedPlaybackSession(
                 keepScreenOn = true
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 setPadding(0, 0, 0, 0)
+                PlaybackSubtitlePresentation.configure(this)
             } },
             update = {
                 it.resizeMode = viewportMode.resizeMode
-                it.player = player
+                if (playback.whole) playback.bind(it) else it.player = player
+                PlaybackSubtitlePresentation.avoidControls(it, subtitleTracks, controlsVisible && !isLive)
             },
-            onRelease = { it.player = null },
+            onRelease = { playback.unbind(it); it.subtitleView?.setCues(emptyList()) },
             modifier = Modifier.fillMaxSize()
         )
         }
-        if (!isLive) Media3DanmakuOverlay(player, media.uri, media.danmakuSources,
+        if (testDiagnostics && !isLive && !playback.whole) Media3DanmakuOverlay(player, media.uri, media.danmakuSources,
             danmaku.value, Modifier.fillMaxSize())
-        val hasDecodedVideo = (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
+        val hasDecodedVideo = if (playback.whole) kernelFirstFrame else (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
         if (isLive) {
             // A tiny focus anchor lets DPAD_LEFT/OK open the channel drawer while
             // the video remains edge-to-edge. No visible transport controls.
@@ -587,7 +693,8 @@ private fun AuthorizedPlaybackSession(
             if (errorMessage != null) {
                 Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp)
                     .background(Color(0xD9161B25), RoundedCornerShape(14.dp)).padding(16.dp)) {
-                    Text(errorMessage!!, color = Color(0xFFFFD0D0),
+                    Text(if (testDiagnostics) errorMessage!! else "暂时无法播放，请重试",
+                        color = Color(0xFFFFD0D0),
                         modifier = Modifier.testTag("player-error"))
                     Button(onClick = { retryPlayback() }, modifier = Modifier.testTag("player-retry")) {
                         Text("重试")
@@ -595,7 +702,6 @@ private fun AuthorizedPlaybackSession(
                 }
             }
         } else if ((testDiagnostics && showVerification) || errorMessage != null ||
-            (controlsVisible && activeVariant > 0 && playbackState != Player.STATE_READY) ||
             (controlsVisible && playbackState == Player.STATE_ENDED))
             // No permanent top-left text or buttons over the video.
             // Diagnostics appear only when deliberately opened from the
@@ -623,8 +729,9 @@ private fun AuthorizedPlaybackSession(
                     color = Color(0xFFADBBD0))
             }
             if (errorMessage != null) {
-                Text(errorMessage!!, color = Color(0xFFFFD0D0), modifier = Modifier.testTag("player-error"))
-                Button(onClick = {
+                Text(if (testDiagnostics) errorMessage!! else "暂时无法播放，请重试或选择其他线路",
+                    color = Color(0xFFFFD0D0), modifier = Modifier.testTag("player-error"))
+                if (testDiagnostics) Button(onClick = {
                     val clipboard = context.getSystemService(
                         android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
@@ -662,22 +769,18 @@ private fun AuthorizedPlaybackSession(
                         }
                         if (onEpisodeSelection != null) Button(onClick = onEpisodeSelection,
                             modifier = Modifier.testTag("player-error-change-episode")) {
-                            Text("返回选集")
+                            Text("选集")
                         }
                     }
                 }
-            } else if (activeVariant > 0 && playbackState != Player.STATE_READY) {
-                Text("正在尝试备用播放地址 ${activeVariant + 1} / ${candidates.size}",
-                    color = Color(0xFFCFD7E4), modifier = Modifier.testTag("player-fallback-status"))
-
             } else if (playbackState == Player.STATE_ENDED) {
                 Text("播放结束 · 可返回详情选择其他集数", color = Color(0xFFCFD7E4))
             }
         }
         // One visible, original HERRIN transport surface; no competing native overlay.
-        val _observeTrackChanges = uiEpoch
-        val audios = PlaybackTransport.options(player, C.TRACK_TYPE_AUDIO)
-        val captions = PlaybackTransport.options(player, C.TRACK_TYPE_TEXT)
+        val controlState = remember(player, uiEpoch) { PlayerControlState.read(player) }
+        val audios = controlState.audio
+        val captions = controlState.subtitles
         val percent = if (shownDuration > 0L)
             (shownPosition.toDouble() / shownDuration.toDouble()).toFloat().coerceIn(0f, 1f)
             else 0f
@@ -685,7 +788,14 @@ private fun AuthorizedPlaybackSession(
             val seconds = (ms / 1000L).coerceAtLeast(0L)
             return "%02d:%02d".format(seconds / 60L, seconds % 60L)
         }
-        if (PlayerRemoteFocusPolicy.showTransport(
+        if (!isLive && !testDiagnostics && controlsVisible && errorMessage == null) KernelMinimalControls(
+            playback, controlState, media.kernelPlayback?.title ?: media.displayTitle, seekPreview ?: shownPosition, shownDuration,
+            initialControl, moreControl, ::applyRemoteSeek,
+            { controlsInteractionEpoch++ }, { kernelPanelOpen = it; if (it) resetHoldSeek() },
+            { transportFocused = it; mainTransportRowFocused = it }, onEpisodeSelection ?: onLineSelection,
+            onHoldSeek = ::holdSeek, resetHoldSeek = ::resetHoldSeek,
+            onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) }, specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection)
+        if (testDiagnostics && !playback.whole && PlayerRemoteFocusPolicy.showTransport(
                 live = isLive, controlsVisible = controlsVisible,
                 errorVisible = errorMessage != null)) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.78f).padding(bottom = 24.dp)
@@ -785,10 +895,10 @@ private fun AuthorizedPlaybackSession(
                         Text("单集循环：" + if (player.repeatMode == Player.REPEAT_MODE_ONE) "开" else "关")
                     }
                     Button(onClick = {
-                        playback.manager.setSkipSilenceEnabled(!player.skipSilenceEnabled)
+                        playback.manager.setSkipSilenceEnabled(!playback.skipSilenceEnabled)
                         uiEpoch++
                     }, modifier = Modifier.testTag("transport-skip-silence")) {
-                        Text("跳过静音：" + if (player.skipSilenceEnabled) "开" else "关")
+                        Text("跳过静音：" + if (playback.skipSilenceEnabled) "开" else "关")
                     }
                     if (testDiagnostics) {
                         Button(onClick = { showVerification = !showVerification

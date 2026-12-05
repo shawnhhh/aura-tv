@@ -1,37 +1,145 @@
 package tv.herrin.app
 
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
-/** Lazy provider groups retain every hit without mounting thousands of TV buttons at once. */
-internal fun LazyListScope.herrinDiscoveryItems(snapshot: HerrinSourceDiscovery.Snapshot,
-    running: Boolean, reduced: Boolean, select: (HerrinSourceDiscovery.Hit) -> Unit,
-    pause: () -> Unit, resume: () -> Unit) {
-    // Raw OTHER entries remain in the snapshot for diagnosis, with no episode/play actions.
-    listOf(SourceRelevance.CONFIRMED, SourceRelevance.POSSIBLE).forEach { tier ->
-    val relevant = snapshot.hits.filter { it.relevance == tier }
-    if (relevant.isNotEmpty()) item(key = "relevance-$tier") { Text(tier.label, fontSize = 20.sp) }
-    relevant.groupBy { it.node.id }.forEach { (id, hits) ->
-        item(key = "discovery-provider-$tier-$id") {
-            Text(hits.first().node.name + " · ${hits.size} 个真实搜索条目", fontSize = 18.sp)
+/** Show a node as soon as it has a confirmed route with an episode layout. */
+internal fun LazyListScope.herrinDiscoveryItems(
+    snapshot: HerrinSourceDiscovery.Snapshot,
+    running: Boolean, reduced: Boolean,
+    select: (HerrinSourceDiscovery.Hit, String?) -> Unit,
+    resume: (String?) -> Unit, selectedNode: String?, onNode: (String) -> Unit,
+    lineFocus: (Int) -> FocusRequester,
+    onLineFocus: (Int) -> Unit, onDown: () -> Unit,
+    selectedLine: String? = null, selectedHit: String? = null,
+    nodeFocus: FocusRequester? = null,
+    onNodeFocus: () -> Unit = {},
+    onNodeUp: () -> Boolean = { false },
+    onLineUp: () -> Boolean = { false }
+) {
+    item(key = "source-region") {
+        val groups = remember(snapshot.hits, snapshot.selectableNodeIds) {
+            snapshot.readyHits.sortedByDescending { it.node.bundledPersonalLayout }.groupBy { it.node.id }
         }
-        items(hits, key = { "discovery-hit-" + it.key }) { hit ->
-            val loaded = if(hit.episodes.isEmpty()) "" else " · 已读取 ${hit.episodes.size} 集 / " +
-                "${hit.episodes.flatMap { it.lines }.distinctBy { it.first }.size} 条线路"
-            TvButton(hit.movie.film.title + " · " + hit.movie.film.subtitle + loaded,
-                modifier = Modifier.testTag("source-hit-" + hit.key), reduced = reduced) { select(hit) }
+        var expanded by remember(snapshot.revision) { mutableStateOf(false) }
+        val current = snapshot.readyHit(selectedHit)?.node?.id
+            ?: if (selectedHit == null) groups.keys.firstOrNull() else selectedNode?.takeIf(groups::containsKey)
+        val personal = groups[current]?.firstOrNull()?.node?.bundledPersonalLayout == true
+        val routes = remember(snapshot.routes, snapshot.readyRoutes, current, personal) {
+            val available = if (personal) emptySet() else snapshot.readyRoutes.toHashSet()
+            snapshot.routes.filter { it.nodeId == current }.withIndex().filter { it.value in available }
         }
-    }
-    }
-    if(snapshot.excluded > 0) item { Text("其他未确认结果 ${snapshot.excluded} 条（未作为当前影片来源）", fontSize = 16.sp) }
-    if(running) item(key = "discovery-pause") {
-        TvButton("暂停站点搜索（保留结果）", modifier = Modifier.testTag("source-discovery-pause"), reduced = reduced, onClick = pause)
-    }
-    if(snapshot.hasRemaining && !running) item(key = "discovery-resume") {
-        TvButton("继续未完成站点（保留结果）", modifier = Modifier.testTag("source-discovery-resume"), reduced = reduced, onClick = resume)
+        val lines = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        Column(
+            Modifier.testTag("source-region").drawWithContent {
+                drawContent()
+                SourceSearchDiagnostics.feedbackDraw(SourceSearchDiagnostics.currentStart())
+            },
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Box {
+                    TvButton(
+                        (current?.let(groups::get)?.firstOrNull()?.node?.name ?: "节点") + " ▾",
+                        modifier = Modifier.testTag(if (groups.isEmpty()) "source-node-wait" else "source-node-menu")
+                            .then(if (nodeFocus != null) Modifier.focusRequester(nodeFocus) else Modifier)
+                            .onPreviewKeyEvent { key ->
+                                if (key.type != KeyEventType.KeyDown) false
+                                else if (key.key == Key.DirectionUp) onNodeUp()
+                                else if (key.key == Key.DirectionDown && routes.isNotEmpty()) {
+                                    val index = routes.indexOfFirst {
+                                        it.value.hitKey == selectedHit && it.value.lineId == selectedLine
+                                    }.coerceAtLeast(0)
+                                    scope.launch {
+                                        if (lines.layoutInfo.visibleItemsInfo.none { it.index == index }) lines.scrollToItem(index)
+                                        withFrameNanos { }
+                                        runCatching { lineFocus(routes[index].index).requestFocus() }
+                                    }
+                                    true
+                                } else if (key.key == Key.DirectionDown && personal) {
+                                    onDown()
+                                    true
+                                } else false
+                            },
+                        reduced = reduced, onFocus = onNodeFocus
+                    ) {
+                        if (groups.isNotEmpty()) expanded = true
+                        else if (!running) resume(null)
+                    }
+                    DropdownMenu(expanded = expanded && groups.isNotEmpty(), onDismissRequest = { expanded = false }) {
+                        groups.forEach { (id, hits) ->
+                            DropdownMenuItem(
+                                modifier = Modifier.testTag("source-node-$id"),
+                                text = { Text(hits.first().node.name) },
+                                onClick = {
+                                    expanded = false
+                                    val hit = hits.firstOrNull() ?: return@DropdownMenuItem
+                                    select(hit, null)
+                                    onNode(id)
+                                }
+                            )
+                        }
+                        if (!running) DropdownMenuItem(
+                            modifier = Modifier.testTag("source-node-search-again"),
+                            text = { Text("重新搜索") },
+                            onClick = { expanded = false; resume(null) }
+                        )
+                    }
+                }
+                if (running) CircularProgressIndicator(
+                    Modifier.size(18.dp).testTag("source-spinner"), strokeWidth = 2.dp
+                )
+            }
+            LazyRow(
+                modifier = Modifier.testTag("source-lines")
+                    .drawWithContent {
+                        drawContent()
+                        if (routes.isNotEmpty()) DetailPlaybackMetrics.timeline.linesDrawn()
+                    },
+                horizontalArrangement = Arrangement.spacedBy(10.dp), state = lines
+            ) {
+                items(routes, key = {
+                    "${it.value.hitKey.length}:${it.value.hitKey}|${it.value.lineId.length}:${it.value.lineId}"
+                }) { indexed ->
+                    val route = indexed.value
+                    val hit = snapshot.hits.firstOrNull { it.key == route.hitKey }
+                    if (hit != null) TvButton(
+                        "线路 ${indexed.index + 1}",
+                        modifier = Modifier
+                            .testTag("source-line-${route.hitKey}-${route.lineId}")
+                            .focusRequester(lineFocus(indexed.index))
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) false
+                                else when (event.key) {
+                                    Key.DirectionUp -> onLineUp()
+                                    Key.DirectionDown -> {
+                                        onDown()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                        reduced = reduced,
+                        selected = route.lineId == selectedLine && route.hitKey == selectedHit,
+                        onFocus = { onLineFocus(indexed.index) }
+                    ) { select(hit, route.lineId) }
+                }
+            }
+        }
     }
 }

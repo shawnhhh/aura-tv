@@ -10,11 +10,25 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 REQUIRED_CLASSES = (
+    "PlayerHoldPreviewTest",
+    "SettingsModulesTest",
+    "PlayerControlsUiTest",
+    "SpiderRuntimeActivityTest",
+    "PersonalLibraryDirectPlaybackTest",
+    "PersonalMediaIndexTest",
+    "BrowseScrollStatesTest",
+    "TmdbCacheHydrationTest",
+    "SpiderAuthorizationInstrumentedTest",
+    "SpiderAuthorizationPlaybackTest",
+    "SpiderPasswordAuthorizationTest",
     "HerrinSplashTest",
+    "StartupMotionPreferenceTest",
     "LanConfigurationTest",
+    "LanSourceImportTest",
     "LanHttpConfigurationTest",
     "LanTlsIdentityTest",
     "SmbRealPlaybackTest",
+    "HevcMain10PlaybackTest",
     "SmbConfigSecurityTest",
     "P0QrFailureTest",
     "P0ExitAndEntryTest",
@@ -29,9 +43,13 @@ REQUIRED_CLASSES = (
     "M438SingleWarehousePerformanceTest",
     "M442RemoteBurstPerformanceTest",
     "M443RemoteBurstWithoutIdleTest",
+    "DecemberThreeLibraryTest",
+    "DecemberThreeDetailTest",
     "M445FrameBaselineTest",
     "M449SettingsNoIdleBurstTest",
     "M453BufferingRemoteFocusInstrumentedTest",
+    "MinimalPlayerGeometryTest",
+    "PlaybackHistoryTest",
     "M454CmsOneTapRecoveryInstrumentedTest",
     "M456NativeFullscreenPlayerTest",
     "P0PlayerDeadlineTest",
@@ -53,6 +71,7 @@ REQUIRED_CLASSES = (
     "TmdbBrowsePageTest",
     "TmdbBrowseRefreshTest",
     "TmdbBrowsePaginationTest",
+    "TmdbBrowseLoadingNavigationTest",
     "P0Top250NavigationTest",
     "HeroArtworkRetentionTest",
     "M467FongMiTrackRestoreTest",
@@ -77,10 +96,13 @@ REQUIRED_CLASSES = (
     "PlaybackTransportTest",
     "PlaybackButtonsTest",
     "PlaybackSessionIsolationTest",
+    "PersonalIndexTransactionTest",
+    "PersonalLibraryImportTest",
+    "PlaybackDiagnosticsIntegrationTest",
     "MediaDecoderTest",
     "PosterArtworkTest",
 )
-MIN_DEVICE_TESTS = 100
+MIN_DEVICE_TESTS = 338
 
 
 def summarize(folder: Path):

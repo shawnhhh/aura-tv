@@ -14,11 +14,11 @@ import javax.net.ssl.SSLException
 internal enum class TmdbProbeState(val text: String) {
     NOT_CONFIGURED("尚未配置 TMDB 令牌"),
     CHECKING("正在验证 TMDB 令牌和影片搜索接口…"),
-    INVALID_FORMAT("TMDB 令牌格式不正确，请使用 API 读访问令牌（v4）"),
+    INVALID_FORMAT("TMDB 令牌格式不正确，请核对 API Key 或读访问令牌"),
     CONNECTED("TMDB 配置与影片搜索接口均已连接，可以查询海报和影片资料"),
     SEARCH_UNAVAILABLE("TMDB 配置接口可访问，但影片搜索接口没有返回有效结果"),
     RATE_LIMITED("TMDB 请求受到限流（429），请稍后重新刮削"),
-    UNAUTHORIZED("TMDB 令牌未通过授权（401/403），请核对 v4 读访问令牌"),
+    UNAUTHORIZED("TMDB 令牌未通过授权（401/403），请核对 API Key 或读访问令牌"),
     CONNECTION_FAILED("无法连接 TMDB，请检查电视网络、DNS 或访问限制"),
     SERVER_UNAVAILABLE("TMDB 服务暂时不可用，请稍后重试")
 }
@@ -42,7 +42,10 @@ internal object TmdbConnectivityProbe {
         fetcher: ArtworkJsonFetcher = NetworkArtworkFetcher
     ): TmdbProbeReport {
         if (token.isBlank()) return TmdbProbeReport(TmdbProbeState.NOT_CONFIGURED)
-        val trimmed = token.trim()
+        // Retain the historical probe contract for already-stored opaque credentials.
+        // Entry validation still applies to new submissions; actual authorization
+        // is decided by the TMDB endpoints, not by guessing the token's format.
+        val trimmed = TmdbTokenEntry.normalize(token)
         if (!Regex("^[A-Za-z0-9._~-]{20,1000}$").matches(trimmed))
             return TmdbProbeReport(TmdbProbeState.INVALID_FORMAT)
         var stage = "配置接口"

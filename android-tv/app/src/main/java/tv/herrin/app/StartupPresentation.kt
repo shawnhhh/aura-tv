@@ -6,11 +6,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal class StartupPresentation {
+    var diagnostics = false
+    var nativeElapsedMs = 0f
+    var nativeAnimationTime: (() -> Float)? = null
+    var releaseLowPriorityWork: (() -> Unit)? = null
+    var onComposeWordmarkDrawn: (() -> Unit)? = null
     // Activity owns this transient callback; no cache/network work on window focus.
     var restoreBrowseFocus:(()->Boolean)?=null
     var showing by mutableStateOf(true)
@@ -18,6 +25,9 @@ internal class StartupPresentation {
     var homeReady by mutableStateOf(false)
     var prepareHome by mutableStateOf(false)
     var reduced by mutableStateOf(false)
+    var systemReduced by mutableStateOf(false)
+    var surfaceReady by mutableStateOf(true)
+    var allowSkip by mutableStateOf(false)
     var preferences by mutableStateOf<Preferences?>(null)
     var profiles:CatalogProfiles?=null
     var initialProfiles:List<CatalogProfile> = emptyList()
@@ -32,29 +42,82 @@ internal class StartupPresentation {
 internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable (StartupPresentation) -> Unit) {
     val state = remember { initial ?: StartupPresentation() }
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        state.preferences = withContext(Dispatchers.IO) {
-            prepareStartupText()
-            CrashJournal.loadPrevious(context)
-            // Keystore migration/decryption must not occupy the first input frame.
-            context.getSharedPreferences("herrin-watch-history", 0).all
-            // CatalogProfiles performs a one-time synchronous migration/commit.
-            // Complete it here, never in the home composition.
-            val profiles=CatalogProfiles(context)
-            state.profiles=profiles;state.initialProfiles=profiles.list();state.initialProfileId=profiles.activeId()
-            // Brand-to-home must never wait for artwork decoding. Optional
-            // bundled cache warmup starts only after the splash has exited.
-            Preferences(context).apply {
-                tmdbReadToken
-                state.reduced=reducedMotion ||android.provider.Settings.Global.getFloat(context.contentResolver,
-                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f
+    val motionResolver = context.contentResolver
+    val animationScale = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+    DisposableEffect(motionResolver) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                state.systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
             }
         }
-        while (true) { withContext(Dispatchers.IO) { CrashJournal.sampleMemory(); CrashJournal.checkpoint(context) }; delay(5000) }
+        motionResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(animationScale), false, observer)
+        onDispose { motionResolver.unregisterContentObserver(observer) }
+    }
+    DisposableEffect(state, state.showing) {
+        val lease = if (state.showing && initial == null) StartupBackgroundWork.hold() else null
+        onDispose { lease?.close() }
+    }
+    LaunchedEffect(Unit) {
+        val startupSession = StartupTiming.session
+        val prepared = withContext(Dispatchers.IO) {
+            coroutineScope {
+                fun <T> stage(name: String, work: () -> T): T {
+                    val started = System.nanoTime()
+                    return try { work() } finally {
+                        RuntimeDiagnostics.record("STARTUP", name, "MS" to (System.nanoTime() - started) / 1_000_000,
+                            session = startupSession)
+                    }
+                }
+                val profiles = async { stage("CATALOG_PROFILES_PREPARED") {
+                    CatalogProfiles(context).let { Triple(it, it.list(), it.activeId()) }
+                } }
+                val preferences = async { stage("PREFERENCES_PREPARED") {
+                    Preferences(context).apply { tmdbReadToken }
+                } }
+                val prefs = preferences.await()
+                val reduced = prefs.reducedMotion
+                val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
+                val systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
+                Triple(profiles.await(), prefs, Triple(reduced, allowSkip, systemReduced))
+            }
+        }
+        val (profiles, prefs, motion) = prepared
+        // Publish once on the UI thread. Intermediate background writes used to
+        // invalidate the splash composition while its native layer was revealing.
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            state.profiles = profiles.first
+            state.initialProfiles = profiles.second
+            state.initialProfileId = profiles.third
+            state.reduced = motion.first
+            state.allowSkip = motion.second
+            state.systemReduced = motion.third
+            state.preferences = prefs
+        }
+    }
+    // Native first glyphs are already on screen when this host mounts.
+    // Warm Compose text independently before the large home composition starts.
+    LaunchedEffect(state) {
+        val startupSession = StartupTiming.session
+        withContext(Dispatchers.IO) {
+            val started = System.nanoTime()
+            val prepared = runCatching { prepareStartupText() }.isSuccess
+            RuntimeDiagnostics.record("STARTUP", "TEXT_PREPARED", "MS" to (System.nanoTime() - started) / 1_000_000,
+                "READY" to if (prepared) 1L else 0L, session = startupSession)
+        }
     }
     LaunchedEffect(state.showing) {
-        if (!state.showing) {
-            withFrameNanos { }; state.networkReady=true;StartupTiming.networkStart()
+        if (state.showing) return@LaunchedEffect
+        withContext(Dispatchers.IO) { CrashJournal.loadPrevious(context) }
+        while (true) { withContext(Dispatchers.IO) { CrashJournal.sampleMemory(); CrashJournal.checkpoint(context) }; delay(5000) }
+    }
+    LaunchedEffect(state.prepareHome, state.preferences) {
+        if (state.prepareHome && state.preferences != null) {
+            // onVisible admits home construction after the branding layer is
+            // mounted. Yield a frame before releasing its network effects;
+            // waiting for showing=false would serialize all I/O after splash.
+            withFrameNanos { }
+            state.networkReady = true
+            StartupTiming.networkStart()
         }
     }
     LaunchedEffect(state.prepareHome,state.preferences) {
@@ -63,7 +126,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             // The underlay must already exist when the curtain starts fading.
             withContext(Dispatchers.IO) {
                 runCatching {
-                    DemoCatalog().titles().take(2).forEach {
+                    DemoCatalog().titles().take(1).forEach {
                         BundledArtworkCache.load(context, it.artwork)
                     }
                 }
@@ -78,7 +141,14 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         }
         if (state.showing) SplashExitCurtain(state.reduced, state.exiting,
             onReady = { state.exiting = true },
-            onFinished = { state.showing = false }, homeReady = state.homeReady,
-            onVisible = { state.prepareHome = true },wordmarkWidthDp=state.wordmarkWidthDp)
+            onFinished = {
+                state.showing = false
+                state.releaseLowPriorityWork?.invoke()
+                context.getSharedPreferences("herrin", 0).edit().putBoolean("startup_v13_completed", true).apply()
+            }, homeReady = state.homeReady,
+            onVisible = { state.prepareHome = true },wordmarkWidthDp=state.wordmarkWidthDp,
+            surfaceReady = state.surfaceReady, allowSkip = state.allowSkip,
+            initialElapsedMs = state.nativeElapsedMs, nativeTime = { state.nativeAnimationTime?.invoke() },
+            firstDrawn = { state.onComposeWordmarkDrawn?.invoke() })
     }
 }

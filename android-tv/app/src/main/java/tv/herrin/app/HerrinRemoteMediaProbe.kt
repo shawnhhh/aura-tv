@@ -42,26 +42,69 @@ internal class HerrinRemoteMediaProbe(
 
     suspend fun canRead(media: PlaybackMedia): Boolean = probe(media) == Result.MEDIA
 
-    suspend fun probe(media: PlaybackMedia): Result {
+    suspend fun probe(media: PlaybackMedia): Result = inspect(media)
+
+    /** Validate redirects and the bytes of the final response in the same request.
+     * Only the verified address and its remaining origin-scoped headers reach playback. */
+    suspend fun preparePersonal(media: PlaybackMedia): Pair<Result, PlaybackMedia?> = prepare(media, personal = true)
+
+    suspend fun prepareRemote(media: PlaybackMedia): Pair<Result, PlaybackMedia?> = prepare(media, personal = false)
+
+    private suspend fun prepare(media: PlaybackMedia, personal: Boolean): Pair<Result, PlaybackMedia?> {
+        var prepared: PlaybackMedia? = null
+        val result = inspect(media, personal = personal) { address, headers, mime ->
+            prepared = media.copy(uri = address, headers = headers,
+                declaredMime = media.declaredMime ?: mime.takeIf { PlaybackFormatRetry.needsInitialMimeProbe(address) })
+        }
+        return result to prepared
+    }
+
+    private suspend fun inspect(media: PlaybackMedia, personal: Boolean = false,
+        verified: (String, Map<String, String>, String?) -> Unit = { _, _, _ -> }): Result {
+        require(media.kernelPlayback == null) { "Whole-kernel selections must not enter the legacy media probe" }
         val began = System.nanoTime()
+        val ioPhase = java.util.concurrent.atomic.AtomicReference("NO_CONNECT_EVENT")
         val observedClient = client.newBuilder().eventListener(object: okhttp3.EventListener() {
-            override fun dnsStart(call: okhttp3.Call, domainName: String) { evidence("MEDIA_DNS_STARTED", "") }
+            override fun dnsStart(call: okhttp3.Call, domainName: String) { ioPhase.set("DNS"); evidence("MEDIA_DNS_STARTED", "") }
             override fun dnsEnd(call: okhttp3.Call, domainName: String, inetAddressList: List<java.net.InetAddress>) { evidence("MEDIA_DNS_FINISHED", "") }
-            override fun secureConnectStart(call: okhttp3.Call) { evidence("MEDIA_TLS_STARTED", "") }
+            override fun connectStart(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                ioPhase.set("CONNECT")
+                evidence("MEDIA_CONNECT_STARTED", "")
+                evidence(if(proxy.type()==java.net.Proxy.Type.DIRECT) "MEDIA_TRANSPORT_DIRECT" else "MEDIA_TRANSPORT_VIA_PROXY", "")
+            }
+            override fun connectEnd(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy, protocol: okhttp3.Protocol?) {
+                ioPhase.set("REQUEST_HEADERS"); evidence("MEDIA_CONNECT_FINISHED", "")
+            }
+            override fun connectFailed(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy, protocol: okhttp3.Protocol?, ioe: java.io.IOException) {
+                evidence("MEDIA_CONNECT_FAILED", "")
+            }
+            override fun requestHeadersEnd(call: okhttp3.Call, request: Request) {
+                ioPhase.set("RESPONSE_HEADERS"); evidence("MEDIA_REQUEST_HEADERS_SENT", "")
+            }
+            override fun responseHeadersEnd(call: okhttp3.Call, response: okhttp3.Response) {
+                ioPhase.set("RESPONSE_BODY"); evidence("MEDIA_RESPONSE_HEADERS_RECEIVED", "")
+            }
+            override fun responseBodyStart(call: okhttp3.Call) { evidence("MEDIA_RESPONSE_BODY_STARTED", "") }
+            override fun secureConnectStart(call: okhttp3.Call) { ioPhase.set("TLS"); evidence("MEDIA_TLS_STARTED", "") }
             override fun secureConnectEnd(call: okhttp3.Call, handshake: okhttp3.Handshake?) { evidence("MEDIA_TLS_FINISHED", "") }
             override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
                 evidence(if (call.isCanceled()) "MEDIA_SOCKET_CANCELLED" else "MEDIA_CALL_FAILED", "")
             }
         }).build()
         var receivedBytes = 0
+        var permittedLocalOrigin: URI? = null
         var url = media.uri
         var headers = media.headers
-        repeat(3) { hop ->
+        val hops = if (personal) 5 else 3
+        repeat(hops) { hop ->
             val target = runCatching { URI(url) }.getOrNull() ?: return Result.INVALID_URL
             if (target.scheme?.lowercase() !in setOf("http", "https") ||
                 target.rawUserInfo != null || target.host.isNullOrBlank() ||
                 target.fragment != null) return Result.INVALID_URL
-            if (isLoopback(target) && !authorizeLocal(url)) return Result.UNAUTHORIZED_LOCAL
+            if (isLoopback(target) && permittedLocalOrigin?.let { sameOrigin(it, target) } != true) {
+                if (!authorizeLocal(url)) return Result.UNAUTHORIZED_LOCAL
+                if (personal) permittedLocalOrigin = target
+            }
             val request = try {
                 Request.Builder().url(url).get().apply {
                     headers.forEach { (name, value) -> header(name, value) }
@@ -81,18 +124,21 @@ internal class HerrinRemoteMediaProbe(
             }
             evidence("MEDIA_REQUEST", "HOP=$hop")
             evidence(if (isLoopback(target)) "MEDIA_TARGET_PROXY" else "MEDIA_TARGET_REMOTE", "")
+            var declaredMime: String? = null
             val result = try { readSourceResponse(observedClient,request) { reply ->
                 evidence("MEDIA_HEADERS", "MS=${((System.nanoTime()-began)/1_000_000).coerceAtMost(99999)}")
                 evidence("MEDIA_HTTP", "STATUS=${reply.code}")
                 evidence(if (reply.header("Transfer-Encoding").equals("chunked", true)) "MEDIA_CHUNKED" else "MEDIA_NOT_CHUNKED", "")
                 if (reply.code in setOf(301, 302, 303, 307, 308)) {
-                    if (hop >= 2) return@readSourceResponse Result.HTTP_ERROR
+                    if (hop >= hops - 1) return@readSourceResponse Result.HTTP_ERROR
                     val location = reply.header("Location") ?: return@readSourceResponse Result.HTTP_ERROR
                     val redirected = runCatching { target.resolve(location) }.getOrNull()
                         ?: return@readSourceResponse Result.INVALID_URL
                     if (redirected.scheme?.lowercase() !in setOf("http", "https") ||
                         redirected.host.isNullOrBlank() || redirected.rawUserInfo != null ||
-                        redirected.fragment != null || isLoopback(redirected))
+                        redirected.fragment != null ||
+                        isLoopback(redirected) && permittedLocalOrigin?.let { sameOrigin(it, redirected) } != true ||
+                        personal && target.scheme == "https" && redirected.scheme != "https")
                         return@readSourceResponse Result.INVALID_URL
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed
                     // source-specific request header to a new CDN origin.
@@ -117,6 +163,7 @@ internal class HerrinRemoteMediaProbe(
                 if (contentType in setOf("text/html", "application/xhtml+xml",
                         "application/json", "text/json"))
                     return@readSourceResponse Result.LOGIN_OR_TEXT
+                declaredMime = PlaybackFormatRetry.declaredMime(contentType)
                 evidence("MEDIA_TYPE_" + when {
                     contentType.contains("mpegurl") -> "HLS"
                     contentType.startsWith("video/") -> "VIDEO"
@@ -145,6 +192,9 @@ internal class HerrinRemoteMediaProbe(
                     throw cancel
                 } catch (error: Exception) {
                     evidence("MEDIA_BYTES", "COUNT=$receivedBytes")
+                    // This inner catch returns before the outer phase reporter.
+                    // Preserve the actual failure phase without changing I/O or its result.
+                    evidence("MEDIA_FAILURE_RESPONSE_BODY", "")
                     evidence("MEDIA_BODY_IO_" + ioCode(error), "")
                     evidence("MEDIA_IO_" + ioCode(error), "")
                     return@readSourceResponse Result.NETWORK_ERROR
@@ -173,12 +223,15 @@ internal class HerrinRemoteMediaProbe(
                     return@readSourceResponse Result.LOGIN_OR_TEXT
                 Result.MEDIA
             } } catch(cancel:CancellationException){evidence("MEDIA_CANCELLED_CALLER", "");throw cancel} catch(error:Exception){
-                evidence("MEDIA_CONNECT_IO_" + ioCode(error), "")
+                evidence("MEDIA_FAILURE_" + ioPhase.get(), "")
                 evidence("MEDIA_IO_" + ioCode(error), "")
                 if(strictHttpFailure &&error is SourceHttpFailure)throw error
                 return Result.NETWORK_ERROR
             }
-            if(result!=null)return result
+            if (result != null) {
+                if (result == Result.MEDIA) verified(url, headers, declaredMime)
+                return result
+            }
         }
         return Result.HTTP_ERROR
     }

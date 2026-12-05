@@ -15,16 +15,15 @@ class LanSourceAddressTest {
         assertThrows(IllegalArgumentException::class.java) { AdditionalServiceConfigs.checkedAddress("http://example.org/a") }
     }
 
-    @Test fun absoluteHttpSessionDeadlineCannotBeExtended() {
+    @Test fun pairingDeadlineCannotBeExtendedByUnapprovedRequests() {
         var now = 0L
-        val pairing = ConfigPairingSession(maxLifetimeMs = 300_000) { now }
+        val pairing = ConfigPairingSession() { now }
         assertTrue(pairing.request(pairing.pairing))
+        now = 179_999
+        assertTrue(pairing.request(pairing.pairing))
+        now = 180_000
         pairing.confirm()
-        val grant = requireNotNull(pairing.claim(pairing.pairing))
-        now = 299_999
-        assertTrue(pairing.authorized(grant))
-        now = 300_000
         assertTrue(pairing.expired())
-        assertFalse(pairing.authorized(grant))
+        assertNull(pairing.claim(pairing.pairing))
     }
 }

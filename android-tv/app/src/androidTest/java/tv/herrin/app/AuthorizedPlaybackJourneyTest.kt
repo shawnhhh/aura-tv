@@ -208,21 +208,22 @@ class AuthorizedPlaybackJourneyTest {
         }
     }
 
-    @Test fun inaccessiblePrimaryAutomaticallyUsesProviderSuppliedBackupAndRendersFrames() {
+    @Test fun inaccessiblePrimaryNeverRequestsTheProviderSuppliedBackup() {
         withOriginalTlsFixtures { server, paths, _, _ ->
             ActivityScenario.launch<PlaybackTestActivity>(
                 Intent(inst.targetContext, PlaybackTestActivity::class.java)
                     .putExtra("fixture", server.url("/flaky.mp4").toString())
                     .putExtra("alternate", server.url("/first.mp4").toString())
             ).use { scenario ->
-                until("Second supplied media URL must recover a real decoder frame") {
-                    var rendered = false
-                    scenario.onActivity { rendered =
-                        (it.player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 3 }
-                    rendered
+                compose.waitUntil(30_000) {
+                    runCatching { compose.onNodeWithTag("player-error").assertExists() }.isSuccess
                 }
                 assertTrue(paths.contains("/flaky.mp4"))
-                assertTrue(paths.contains("/first.mp4"))
+                assertTrue("A confirmed failure must not switch URLs", !paths.contains("/first.mp4"))
+                scenario.onActivity {
+                    assertEquals("Only the first media was prepared", 0,
+                        it.player.videoDecoderCounters?.renderedOutputBufferCount ?: 0)
+                }
                 inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 compose.waitForIdle()
             }

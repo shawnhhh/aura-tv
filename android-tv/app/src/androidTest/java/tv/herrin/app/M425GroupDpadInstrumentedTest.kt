@@ -56,6 +56,9 @@ class M425GroupDpadInstrumentedTest {
             androidx.compose.ui.semantics.SemanticsActions.RequestFocus) { it() }
         compose.onNodeWithTag("group-season-tab-1").performKeyInput { pressKey(Key.DirectionRight) }
         compose.onNodeWithTag("group-season-tab-2").assertIsFocused()
+        compose.onNodeWithTag("group-season-card-1-0").assertExists()
+        compose.onNodeWithTag("group-season-tab-2").performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithTag("group-season-tab-2").assertIsFocused()
         compose.onNodeWithTag("group-season-tab-2").performKeyInput { pressKey(Key.DirectionDown) }
         compose.waitUntil(3_000) {
             runCatching { compose.onNodeWithTag("group-season-card-2-0").assertIsFocused() }.isSuccess

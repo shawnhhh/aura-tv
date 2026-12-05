@@ -11,6 +11,17 @@ class PlaybackFormatRetryTest {
         assertNull(PlaybackFormatRetry.initialMime("https://media.test/play?id=abc"))
     }
 
+    @Test fun initialProbeIsLimitedToExtensionlessHttpSources() {
+        assertTrue(PlaybackFormatRetry.needsInitialMimeProbe("https://media.test/play?id=1"))
+        assertTrue(PlaybackFormatRetry.needsInitialMimeProbe("http://127.0.0.1:12345/proxy?part=playlist"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("https://media.test/expired.mp4"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("https://media.test/a.m3u8?token=abc"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("https://media.test/a.mpd"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("file:///tmp/video"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("https://name:password@media.test/play"))
+        assertFalse(PlaybackFormatRetry.needsInitialMimeProbe("invalid"))
+    }
+
     @Test fun sourceDeclaredManifestMimeIsNormalizedAndUntrustedMimeIsIgnored() {
         assertEquals(PlaybackFormatRetry.HLS, PlaybackFormatRetry.declaredMime("application/vnd.apple.mpegurl"))
         assertEquals(PlaybackFormatRetry.HLS, PlaybackFormatRetry.declaredMime("application/x-mpegURL; charset=utf-8"))
