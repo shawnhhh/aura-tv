@@ -399,7 +399,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         // hold the mutation lock and a network slot for a Main
                         // roundtrip before each request has even started.
                         // Results/ready layouts/failures still publish immediately.
-                        if (outcome != Outcome.SEARCHING) saveNode(node)
+                        // Persist in-flight nodes as well: a cancelled pass must
+                        // restore the pending node without losing completed layouts.
+                        // This does not reintroduce a Main-thread publication barrier.
+                        saveNode(node)
                         if (outcome != Outcome.SEARCHING) deliver()
                     }
                 }
