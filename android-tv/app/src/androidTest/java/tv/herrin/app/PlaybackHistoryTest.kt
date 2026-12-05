@@ -8,6 +8,27 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlaybackHistoryTest {
+    @Test fun recentIndexedVersionRebindsToCurrentFileAcrossOrdinalAndWorkAliasChanges() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("herrin-watch-history", 0)
+        val old = prefs.getString("recent-index", null)
+        val history = PlaybackHistory(context)
+        val file = SourceHealthIndex.digest("fixture-" + System.nanoTime())
+        val line = PlaybackLine("personal-file:$file", "原画", "personal-index:$file", personalConnection = "fixture")
+        val work = Film("personal-$file", "受控作品", "", "剧集", "2026", "", 1,
+            playbackEpisodes = listOf(PlaybackEpisode(3, "S03E03", listOf(line))))
+        try {
+            val ticket = history.begin("fixture-local", work.id, 3, line.id)
+            history.recordFilm(ticket, "fixture-local", work, 3, line.id, 33_000L, 120_000L)
+            val current = work.copy(id = "tmdb-tv-490122", playbackEpisodes = listOf(PlaybackEpisode(36, "S03E03", listOf(line))))
+            assertEquals(PlaybackRequest(current.id, 36, line.id) to 33_000L,
+                PlaybackHistory(context).resolveIndexed(current, "fixture-online"))
+            assertNull(PlaybackHistory(context).resolveIndexed(current.copy(playbackEpisodes = emptyList()), "fixture-online"))
+        } finally {
+            prefs.edit().apply { if (old == null) remove("recent-index") else putString("recent-index", old) }.commit()
+        }
+    }
+
     @Test fun playbackOffsetsPersistAndAreIsolatedByCatalogAndLine() {
         val scope = "test-catalog-${System.nanoTime()}"
         val context = InstrumentationRegistry.getInstrumentation().targetContext

@@ -20,13 +20,21 @@ internal class HerrinTvBoxSpiderSource(
         searchInternal(identity, strict = false)
 
     private suspend fun searchInternal(identity: HerrinFilmIdentity, strict: Boolean): List<HerrinSourceMovie> {
+        SpiderDiscoveryTurn.beforeRequest()
         if (activate != null && !activate.invoke())
             throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED)
         val found = linkedMapOf<String, HerrinSourceMovie>()
+        var completedQueries = 0
+        var failedQueries = false
         for (name in identity.names.map(ArtworkTitle::searchQuery).filter { it.trim().length >= 2 }
             .distinctBy(ArtworkTitle::normalize)) {
+            SpiderDiscoveryTurn.beforeRequest()
             val search = bridge.search(site, name)
-            if(search is SpiderResult.Failure)throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.ERROR)
+            if (search is SpiderResult.Failure) {
+                failedQueries = true
+                continue
+            }
+            completedQueries++
             val films = (search as? SpiderResult.Ready)?.value.orEmpty()
             for (film in films) {
                 val kind = ArtworkTitle.identify(film).mediaType ?: identity.mediaType
@@ -39,8 +47,10 @@ internal class HerrinTvBoxSpiderSource(
                 if (!strict || HerrinFilmIdentityMatch.matches(identity, offered))
                     found[film.spiderVodId ?: film.id] = offered
             }
-            if (found.values.any { HerrinFilmIdentityMatch.matches(identity, it) }) break
+            if (found.values.any { HerrinSourceRelevance.classify(identity, it) == SourceRelevance.CONFIRMED }) break
         }
+        if (completedQueries == 0 && failedQueries)
+            throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.ERROR)
         val candidates = found.values
         // Reserve the bounded candidate set for matches first, but retain provider
         // response order in discovery (strict callers still receive ranked results).

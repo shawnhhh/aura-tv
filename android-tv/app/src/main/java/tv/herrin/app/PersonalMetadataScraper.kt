@@ -181,7 +181,8 @@ internal class PersonalMetadataScraper(
                         changed()
                         return null
                     }
-                    val names = (listOf(parsed.title) + parsed.aliases).map(PersonalMediaMatching::canonical)
+                    val names = (listOf(parsed.title) + parsed.aliases).filter(PersonalFilename::validLookupName)
+                        .map(PersonalMediaMatching::canonical)
                         .filter { it.isNotBlank() && !it.matches(Regex("[0-9]{1,3}")) }.distinct().take(3)
                     // A current-year label on a later-season folder cannot
                     // safely constrain the work premiere. Keep exact names and

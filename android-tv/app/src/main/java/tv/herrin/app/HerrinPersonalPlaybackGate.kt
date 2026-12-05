@@ -52,14 +52,15 @@ internal fun SelectedPersonalPlayback(media: PlaybackMedia, retry: Int): Playbac
 
 /** Reopen the saved connection per playback attempt, including process restart and line changes. */
 @Composable
-internal fun SelectedIndexedPersonalPlayback(id: String, retry: Int, streams: HerrinSmbSessions, operation: String): PlaybackResult? {
+internal fun SelectedIndexedPersonalPlayback(id: String, retry: Int, streams: HerrinSmbSessions, operation: String,
+    expectedConnection: String? = null): PlaybackResult? {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    var result by remember(id, retry, operation) { mutableStateOf<PlaybackResult?>(null) }
-    LaunchedEffect(id, retry, operation) {
+    var result by remember(id, retry, operation, expectedConnection) { mutableStateOf<PlaybackResult?>(null) }
+    LaunchedEffect(id, retry, operation, expectedConnection) {
         val prepared = withContext(Dispatchers.IO + PlaybackDiagnosticSession.context(operation)) {
             try {
                 val source = PlaybackDiagnosticSession.stage("PERSONAL", "OPEN_INDEXED_CONNECTION") {
-                    PersonalLibrary(context).play(id, streams)
+                    PersonalLibrary(context).play(id, streams, expectedConnection)
                 }
                 if (source is PlaybackResult.Ready) verifySelectedPersonalMedia(source.media)
                 else {

@@ -25,6 +25,7 @@ internal class StartupPresentation {
     var homeReady by mutableStateOf(false)
     var prepareHome by mutableStateOf(false)
     var reduced by mutableStateOf(false)
+    var systemReduced by mutableStateOf(false)
     var surfaceReady by mutableStateOf(true)
     var allowSkip by mutableStateOf(false)
     var preferences by mutableStateOf<Preferences?>(null)
@@ -41,6 +42,17 @@ internal class StartupPresentation {
 internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable (StartupPresentation) -> Unit) {
     val state = remember { initial ?: StartupPresentation() }
     val context = LocalContext.current
+    val motionResolver = context.contentResolver
+    val animationScale = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+    DisposableEffect(motionResolver) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                state.systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
+            }
+        }
+        motionResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(animationScale), false, observer)
+        onDispose { motionResolver.unregisterContentObserver(observer) }
+    }
     DisposableEffect(state, state.showing) {
         val lease = if (state.showing && initial == null) StartupBackgroundWork.hold() else null
         onDispose { lease?.close() }
@@ -65,7 +77,8 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
                 val prefs = preferences.await()
                 val reduced = prefs.reducedMotion
                 val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
-                Triple(profiles.await(), prefs, reduced to allowSkip)
+                val systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
+                Triple(profiles.await(), prefs, Triple(reduced, allowSkip, systemReduced))
             }
         }
         val (profiles, prefs, motion) = prepared
@@ -77,6 +90,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             state.initialProfileId = profiles.third
             state.reduced = motion.first
             state.allowSkip = motion.second
+            state.systemReduced = motion.third
             state.preferences = prefs
         }
     }

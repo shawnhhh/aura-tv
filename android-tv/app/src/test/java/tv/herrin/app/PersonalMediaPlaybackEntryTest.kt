@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalMediaPlaybackEntryTest {
+    @Test fun currentIndexedVersionOwnsItsFileWithoutAnEphemeralPlaybackMap() {
+        val file = "a".repeat(64)
+        val owned = PlaybackLine("personal-file:$file", "原画", "personal-index:$file", personalConnection = "nas")
+        assertEquals(PersonalMediaPlaybackEntry.Route(file, "nas"), PersonalMediaPlaybackEntry.route(owned, null))
+        assertNull(PersonalMediaPlaybackEntry.route(owned.copy(id = "foreign", personalConnection = null), null))
+        assertNull(PersonalMediaPlaybackEntry.route(owned, PlaybackMedia("personal-index:" + "b".repeat(64))))
+        assertNull(PersonalMediaPlaybackEntry.route(null, PlaybackMedia("personal-index:aggregate-work-id")))
+    }
+
     private fun indexed() = Film("personal-index:representative", "Personal", "", "剧集", "2026", "", 1,
         playbackEpisodes = listOf(
             PlaybackEpisode(8, "第8集", listOf(PlaybackLine("personal-file:episode-eight", "原文件", "personal-index:episode-eight"))),

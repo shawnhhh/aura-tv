@@ -143,16 +143,28 @@ internal object PersonalMediaProjection {
                 val legacyIds = parts.flatMap { part ->
                     listOfNotNull(part.base.id, part.work?.let { "personal-index:" + SourceHealthIndex.digest(it) })
                 }.toSet()
-                val episodes = parts.flatMap { part ->
+                val groupedEpisodes = parts.flatMap { part ->
                     part.film().playbackEpisodes.map { entry ->
                         val season = part.season
-                        if (season == null) entry else {
+                        if (season == null) null to entry else {
                             val coordinate = if (season == 1) entry.number else (season + 1) * 1_000 + entry.number
-                            entry.copy(number = coordinate, title = "S${season}E${entry.number}")
+                            coordinate to entry.copy(number = coordinate, title = "S${season}E${entry.number}")
                         }
                     }
-                }.groupBy { it.number }.toSortedMap().values.map { versions ->
+                }
+                val known = groupedEpisodes.filter { it.first != null }.map { it.second }
+                    .groupBy { it.number }.toSortedMap().values.map { versions ->
                     versions.first().copy(lines = versions.flatMap { it.lines }.distinctBy { it.id })
+                }
+                val unresolved = groupedEpisodes.filter { it.first == null }.map { it.second }
+                val tv = best.base.indexedTmdbKey?.startsWith("tmdb-tv-") == true || known.isNotEmpty()
+                val episodes = if (!tv) known + unresolved.groupBy { it.number }.values.map { versions ->
+                    versions.first().copy(lines = versions.flatMap { it.lines }.distinctBy { it.id })
+                } else {
+                    val lastKnown = known.lastOrNull()?.number ?: 0
+                    known + unresolved.sortedBy { it.lines.firstOrNull()?.id }.mapIndexed { index, entry ->
+                        entry.copy(number = lastKnown + index + 1, title = "其他版本 ${index + 1}")
+                    }
                 }
                 val id = when {
                     identifications[best.work].orEmpty().size > 1 -> "personal-index:" + SourceHealthIndex.digest(identity)

@@ -152,34 +152,64 @@ public final class NativeFongMiRoute {
             JSONObject root = new JSONObject(json);
             Object data = root.opt("url");
             if (data instanceof String) {
-                String next = url((String) data, siteKey, proxy);
+                String next = mediaUrl((String) data, siteKey, proxy);
                 if (next == null) return null;
                 root.put("url", next);
             } else if (data instanceof JSONArray) {
                 JSONArray all = (JSONArray) data;
+                if (all.length() == 0 || all.length() > 32) return null;
+                boolean captionPending = false;
                 for (int i = 0; i < all.length(); i++) {
                     Object entry = all.opt(i);
-                    if (!(entry instanceof String)) continue;
-                    String next = url((String) entry, siteKey, proxy);
-                    if (next == null) return null;
-                    all.put(i, next);
-                }
-            } else if (data instanceof JSONObject) {
-                JSONArray values = ((JSONObject) data).optJSONArray("values");
-                if (values != null) {
-                    for (int i = 0; i < values.length(); i++) {
-                        JSONObject row = values.optJSONObject(i);
-                        if (row == null || !row.has("v")) continue;
-                        String next = url(row.optString("v"), siteKey, proxy);
+                    if (!(entry instanceof String)) return null;
+                    String value = ((String) entry).trim();
+                    if (hasMediaScheme(value)) {
+                        String next = mediaUrl(value, siteKey, proxy);
                         if (next == null) return null;
-                        row.put("v", next);
+                        all.put(i, next);
+                        captionPending = false;
+                    } else {
+                        // CatVod alternates its human-readable labels with addresses.
+                        // Only the address is subject to the native proxy authority.
+                        if (captionPending || !validCaption(value)) return null;
+                        captionPending = true;
                     }
                 }
+                if (captionPending) return null;
+            } else if (data instanceof JSONObject) {
+                JSONArray values = ((JSONObject) data).optJSONArray("values");
+                if (values == null || values.length() == 0 || values.length() > 20) return null;
+                for (int i = 0; i < values.length(); i++) {
+                    JSONObject row = values.optJSONObject(i);
+                    if (row == null || !(row.opt("v") instanceof String)) return null;
+                    String next = mediaUrl(row.optString("v"), siteKey, proxy);
+                    if (next == null) return null;
+                    row.put("v", next);
+                }
+            } else {
+                return null;
             }
             return root.toString();
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static boolean hasMediaScheme(String value) {
+        return value.regionMatches(true, 0, "https://", 0, 8) ||
+            value.regionMatches(true, 0, "http://", 0, 7) ||
+            value.regionMatches(true, 0, "proxy://", 0, 8);
+    }
+
+    private static boolean validCaption(String value) {
+        return !value.isEmpty() && value.length() <= 128 && !value.contains("://") &&
+            !value.startsWith("/") && !value.startsWith("\\") && !value.matches("[A-Za-z][A-Za-z0-9+.-]*:.*") &&
+            value.chars().noneMatch(Character::isISOControl);
+    }
+
+    private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
+        String value = source.trim();
+        return hasMediaScheme(value) ? url(value, siteKey, proxy) : null;
     }
 
     private static boolean isLoopback(URI uri) {

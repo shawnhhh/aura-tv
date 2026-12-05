@@ -24,6 +24,7 @@ internal object PersonalFilename {
     private val containers = Regex("""(?i)BDMV|STREAM|CERTIFICATE|VIDEO_TS|BD[ ._-]*\d+|Extras?|花絮|特典|SPs?|Specials?|OVA|OAD""")
     private val generic = Regex("""(?i)MOV|Movies?|TV(?:[ ._-]*Shows?)?|Series|Anime|Videos?|Media|影视(?:资源)?|影視(?:資源)?|(?:欧美|歐美|国产|國產|华语|華語|高分)?电影|(?:高分)?美剧|影片|电视剧|剧集|英剧|日剧|韩剧|港剧|國劇|国产剧|動漫|动漫|动画|動畫|纪录片|綜藝|综艺""")
     private val genericFile = Regex("""(?i)video|movie|feature|main|正片|影片|视频|影片文件""")
+    private val languageOnly = Regex("""(?i)(?:英[语語]|国[语語]|國[语語]|粤[语語]|粵[语語]|日[语語]|韩[语語]|韓[语語]|中文|中英|english|mandarin|cantonese|japanese|korean)(?:[ ._-]*(?:配音|音[轨軌]|audio))?""")
     private val qualityFolder = Regex("""(?i)(?:[ ._-]*(?:4k|[0-9]{3,4}p|uhd|hdr10(?:p|\+)?|hdr|dv|杜比视界|杜比視界|高清|收藏版|原盘|原盤))+[ ._-]*""")
     private val seasonRelease = Regex("""(?i)^[ ._-]*(?:合集|全集|完整版|高[清畫画]|收藏版|中文字幕|杜比[视視]界|[0-9]{3,4}p|4k|hdr10(?:p|\+)?|hdr|dv|bluray|remux|web[ ._-]?dl|[ ._-])*$""")
     private val releaseNoise = Regex("""(?i)(?<![a-z0-9])(?:blu[ ._-]?ray|remux|uhd|sdr|proper|repack|web[ ._-]?rip|dvd[ ._-]?rip|av1|10bit|8bit|ddp?[ .]?\d(?:\.\d)?|flac|truehd|multi|[2-9]audio|biverse|hdr10p)(?![a-z0-9])""")
@@ -35,6 +36,14 @@ internal object PersonalFilename {
     private val releaseOnly = Regex("""(?i)(?:[ ._\[\]-]*(?:\d{3,4}p|4k|uhd|hdr10(?:p|\+)?|hdr|dv|remux|blu[ ._-]?ray|web[ ._-]?(?:dl|rip)|[2-9]audio|biverse|[hx][ ._-]?26[45]|hevc|av1|10bit|aac|truehd|flac|(?:内嵌|內嵌)(?:中文字幕|双语字幕|雙語字幕|字幕|中字)?|(?:中英|双语|雙語|中文|硬|软|軟)?字幕|中字|[1-9][ ._-][0-9]))+[ ._\[\]-]*""")
 
     data class NumberedVersion(val workFolder: String, val directory: String, val episode: Int)
+
+    fun validLookupName(value: String): Boolean {
+        val name = normalized(value).trim(' ', '-', '[', ']', '(', ')')
+        return name.isNotBlank() && !generic.matches(name) && !genericFile.matches(name) &&
+            !languageOnly.matches(name) && !containers.matches(name) && !releaseOnly.matches(name) &&
+            !qualityFolder.matches(name) && folderSeason(name) == null && !cnEpisode.matches(name) &&
+            !seasonCollection.matches(name)
+    }
 
     /** Pure numbered files in a quality subfolder are only candidates. The index
      * must independently prove that the same work has the corresponding season. */

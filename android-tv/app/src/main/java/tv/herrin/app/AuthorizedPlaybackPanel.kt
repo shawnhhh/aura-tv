@@ -257,9 +257,11 @@ private fun AuthorizedPlaybackSession(
                 }
                 override fun onRenderedFirstFrame() {
                     if (!playback.whole || kernelSelectedEpisode == media.kernelPlayback?.episode) {
+                        val first = !frameSinceSelection
                         frameSinceSelection = true
-                        DetailPlaybackMetrics.timeline.firstFrame(metricToken)
-                        RuntimeDiagnostics.record("PLAYBACK", "FIRST_VIDEO_FRAME", session = media.diagnosticSessionId)
+                        if (first) DetailPlaybackMetrics.timeline.firstFrame(metricToken)
+                        RuntimeDiagnostics.record("PLAYBACK",
+                            if (first) "FIRST_VIDEO_FRAME" else "VIDEO_OUTPUT_RESUMED", session = media.diagnosticSessionId)
                     }
                     uiEpoch++
                 }
@@ -290,6 +292,9 @@ private fun AuthorizedPlaybackSession(
                     RuntimeDiagnostics.record("PLAYBACK", "PLAYBACK_ERROR", "CODE" to error.errorCode.toLong(),
                         "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
                         session = media.diagnosticSessionId, error = error)
+                    PlaybackTermination.record(media.diagnosticSessionId,
+                        PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
+                        PlaybackFailureHints.safeCode(error.errorCodeName))
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
                     latestProgressCallback(currentPosition.coerceAtLeast(0L),
                         duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)

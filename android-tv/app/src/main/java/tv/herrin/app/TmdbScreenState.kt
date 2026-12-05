@@ -41,13 +41,14 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
         tmdbPersonalPlayback.remove(id)
         tmdbPlaybackRoutes.forget(id)
     }
-    data class DiscoveryPlay(val film: String, val hit: String, val epoch: Int, val episode: Int?, val line: String?)
+    data class DiscoveryPlay(val film: String, val hit: String, val epoch: Int, val episode: Int?, val line: String?,
+        val session: String?)
     private var discoveryPlayRequest by mutableStateOf<DiscoveryPlay?>(null)
     var discoveryPlayFailure by mutableStateOf<String?>(null)
     fun discoveryPlayPending(film: String): Boolean = discoveryPlayRequest?.film == film
-    fun requestDiscoveryPlay(film: String, hit: String, episode: Int? = null, line: String? = null) {
+    fun requestDiscoveryPlay(film: String, hit: String, episode: Int? = null, line: String? = null, session: String? = null) {
         discoveryPlayFailure = null
-        discoveryPlayRequest = DiscoveryPlay(film, hit, discoverySelectionEpoch, episode, line)
+        discoveryPlayRequest = DiscoveryPlay(film, hit, discoverySelectionEpoch, episode, line, session)
     }
     fun discoveryPlay(film: String, hit: String, epoch: Int): DiscoveryPlay? =
         discoveryPlayRequest?.takeIf { it.film == film && it.hit == hit && it.epoch == epoch }
@@ -65,8 +66,11 @@ internal class TmdbScreenState(private val discoveryCache: HerrinDiscoveryCache?
     fun discardDiscoveryPlay(film: String, hit: String, epoch: Int) {
         consumeDiscoveryPlay(film, hit, epoch)
     }
-    fun failDiscoveryPlay(film: String, hit: String, epoch: Int) {
-        if (consumeDiscoveryPlay(film, hit, epoch)) discoveryPlayFailure = film
+    fun failDiscoveryPlay(film: String, hit: String, epoch: Int, code: String = "DETAIL_NOT_PUBLISHED") {
+        val request = discoveryPlay(film, hit, epoch) ?: return
+        clearDiscoveryPlay()
+        discoveryPlayFailure = film
+        request.session?.let { PlaybackTermination.record(it, "SOURCE_DETAILS", code) }
     }
     var discoverySelectionEpoch by mutableIntStateOf(0)
     fun discoveryFor(id: String): HerrinSourceDiscovery {

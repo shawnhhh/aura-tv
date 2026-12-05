@@ -73,7 +73,10 @@ internal object HerrinPersonalPlaylistBuilder {
                 val display = if (media.uri.startsWith("personal-index:"))
                     "版本 ${index + 1}" + (offer.resolutionClaim?.let { " · $quality" } ?: "")
                     else "个人媒体 · " + quality + hdr
-                PlaybackLine(id, display, media.uri)
+                PlaybackLine(id, display, media.uri,
+                    personalConnection = offer.sourceId.removePrefix("personal:").takeIf {
+                        offer.sourceId.startsWith("personal:") && media.uri.startsWith("personal-index:")
+                    })
             }
             PlaybackEpisode(ordinal,
                 if (!tv) "正片" else if (coordinate.second > 0 &&

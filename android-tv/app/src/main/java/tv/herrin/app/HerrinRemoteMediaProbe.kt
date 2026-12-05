@@ -46,9 +46,13 @@ internal class HerrinRemoteMediaProbe(
 
     /** Validate redirects and the bytes of the final response in the same request.
      * Only the verified address and its remaining origin-scoped headers reach playback. */
-    suspend fun preparePersonal(media: PlaybackMedia): Pair<Result, PlaybackMedia?> {
+    suspend fun preparePersonal(media: PlaybackMedia): Pair<Result, PlaybackMedia?> = prepare(media, personal = true)
+
+    suspend fun prepareRemote(media: PlaybackMedia): Pair<Result, PlaybackMedia?> = prepare(media, personal = false)
+
+    private suspend fun prepare(media: PlaybackMedia, personal: Boolean): Pair<Result, PlaybackMedia?> {
         var prepared: PlaybackMedia? = null
-        val result = inspect(media, personal = true) { address, headers, mime ->
+        val result = inspect(media, personal = personal) { address, headers, mime ->
             prepared = media.copy(uri = address, headers = headers,
                 declaredMime = media.declaredMime ?: mime.takeIf { PlaybackFormatRetry.needsInitialMimeProbe(address) })
         }

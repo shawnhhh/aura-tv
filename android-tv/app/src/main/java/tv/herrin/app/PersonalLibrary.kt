@@ -60,9 +60,12 @@ internal class PersonalLibrary(context: Context) {
             resolutionClaim = HerrinFilmIdentityMatch.resolutionClaim(row.getString("name")),
             hdrClaim = Regex("(?i)(?:^|[ ._-])(HDR|HDR10|DV)(?:$|[ ._-])").containsMatchIn(row.getString("name")))
     }
-    fun play(id: String, streams: HerrinSmbSessions): PlaybackResult {
-        val row = index.find(id) ?: return PlaybackResult.Unavailable("媒体不存在")
-        val c = connections.get(row.getString("connection")) ?: return PlaybackResult.Unavailable("连接已删除")
+    fun play(id: String, streams: HerrinSmbSessions, expectedConnection: String? = null): PlaybackResult {
+        val row = index.find(id) ?: return PlaybackResult.Unavailable("PERSONAL_FILE_MISSING")
+        val connection = row.getString("connection")
+        if (expectedConnection != null && connection != expectedConnection)
+            return PlaybackResult.Unavailable("PERSONAL_CONNECTION_CHANGED")
+        val c = connections.get(connection) ?: return PlaybackResult.Unavailable("PERSONAL_CONNECTION_MISSING")
         return media(c, row, streams)
     }
     private fun media(c: PersonalConnections.Connection, row: JSONObject, streams: HerrinSmbSessions): PlaybackResult {

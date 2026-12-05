@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -106,7 +108,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             if(expanding) " · 正在读取其他已导入影视仓" else if(warehouseFailures > 0) " · $warehouseFailures 个影视仓读取失败，可继续重试" else ""
     }
     // UI selection owns the next Spider session. CMS/NAS lanes remain independent.
-    @Volatile var spiderPaused: Boolean = false
+    private val spiderPause = MutableStateFlow(false)
+    var spiderPaused: Boolean
+        get() = spiderPause.value
+        set(value) { spiderPause.value = value }
     private val version = java.util.concurrent.atomic.AtomicLong()
     private val runs = Mutex()
     private val mutations = Mutex()
@@ -280,9 +285,15 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val cacheReused = java.util.concurrent.atomic.AtomicInteger()
         suspend fun spiderOperation(block: suspend () -> Unit) {
             while (true) {
-                while (spiderPaused) { coroutineContext.ensureActive(); kotlinx.coroutines.delay(100) }
+                spiderPause.first { !it }
                 val executed = spiderLock.withLock {
-                    if (spiderPaused) false else { block(); true }
+                    if (spiderPaused) false else try {
+                        withContext(SpiderDiscoveryTurn { spiderPaused }) { block() }
+                        true
+                    } catch (_: SpiderDiscoveryTurn.Yield) {
+                        RuntimeDiagnostics.record("DETAIL", "NODE_BACKGROUND_YIELDED")
+                        false
+                    }
                 }
                 if (executed) return
             }
@@ -314,6 +325,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                                 "MS=${(System.nanoTime() - started) / 1_000_000}")
                         }
                     } else mutations.withLock {
+                        RuntimeDiagnostics.record("DETAIL", "NODE_LAYOUT_TIMEOUT",
+                            "MS" to (System.nanoTime() - started) / 1_000_000, identity = node.id)
                         if (snapshot.revision == revision && version.get() == ticket) {
                             snapshot = snapshot.copy(detailed = snapshot.detailed + hit.key,
                                 failedDetails = snapshot.failedDetails + hit.key)
@@ -322,7 +335,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) {
+                catch (failure: Exception) {
+                    RuntimeDiagnostics.record("DETAIL", "NODE_LAYOUT_FAILED",
+                        "MS" to (System.nanoTime() - started) / 1_000_000, identity = node.id, error = failure)
                     // Failure is terminal for this pass, but not a complete
                     // node layout. Keep it hidden until explicit node retry.
                     mutations.withLock {
@@ -384,7 +399,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         // hold the mutation lock and a network slot for a Main
                         // roundtrip before each request has even started.
                         // Results/ready layouts/failures still publish immediately.
-                        saveNode(node)
+                        if (outcome != Outcome.SEARCHING) saveNode(node)
                         if (outcome != Outcome.SEARCHING) deliver()
                     }
                 }
@@ -415,12 +430,13 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         }, (System.nanoTime() - started) / 1_000_000, completed = snapshot.checked, total = snapshot.nodes, nodeComplete = true))
                 }
                 if (node.type == HerrinSourceType.TVBOX_SPIDER) spiderOperation {
-                    execute()
+                    if (snapshot.outcomes[node.id] != Outcome.FOUND) execute()
                     // Reuse this still-authorized session for the first matching
                     // layout before queued searches can replace it. Never resolve media.
                     if (!spiderPaused && snapshot.outcomes[node.id] == Outcome.FOUND) snapshot.hits.firstOrNull { it.node.id == node.id &&
                         it.relevance == SourceRelevance.CONFIRMED && it.key !in snapshot.detailed }?.let { hit ->
-                        if (queued.add(hit.key)) load(node, hit)
+                        if (queued.add(hit.key)) try { load(node, hit) }
+                        finally { if (hit.key !in snapshot.detailed) queued.remove(hit.key) }
                     }
                 } else cmsSlots.withPermit { execute() }
                 if (snapshot.outcomes[node.id] == Outcome.FOUND) prefetch(node)

@@ -9,11 +9,15 @@ internal data class SeasonEpisode(
     val season: Int,
     val number: Int,
     val source: PlaybackEpisode,
-    val lines: List<PlaybackLine>
+    val lines: List<PlaybackLine>,
+    private val versionSources: Map<PlaybackLine, Int> = emptyMap()
 ) {
     val displayTitle: String get() = if (season < 0) source.title else "第" + number + "集"
     fun preferredLine(previousLineId: String?): PlaybackLine =
         lines.firstOrNull { it.id == previousLineId } ?: lines.first()
+    fun sourceNumber(line: PlaybackLine): Int = versionSources[line] ?: source.number
+    fun contains(episodeNumber: Int, lineId: String): Boolean =
+        lines.any { it.id == lineId && sourceNumber(it) == episodeNumber }
 }
 
 internal data class SeasonSection(val number: Int, val episodes: List<SeasonEpisode>)
@@ -35,8 +39,9 @@ internal object SeasonPlayback {
         if (line !in entry.lines) return null
         // Filtering a line copies its display episode. Resolve against the resource
         // with the original number and the complete line (URI, proof and owner).
-        if (film.playbackEpisodes.singleOrNull { it.number == entry.source.number }?.lines?.contains(line) != true) return null
-        return PlaybackRequest(film.id, entry.source.number, line.id)
+        val number = entry.sourceNumber(line)
+        if (film.playbackEpisodes.singleOrNull { it.number == number }?.lines?.contains(line) != true) return null
+        return PlaybackRequest(film.id, number, line.id)
     }
 
     /** Only a unique consecutive episode in the same season; never bridge a gap. */
@@ -45,7 +50,7 @@ internal object SeasonPlayback {
         val layout = SeasonEpisodes.fromFilm(film)
         if (layout != null) {
             val current = layout.sections.flatMap { it.episodes }.singleOrNull {
-                it.source.number == sourceNumber && it.lines.any { line -> line.id == lineId }
+                it.contains(sourceNumber, lineId)
             } ?: return null
             val next = layout.find(current.season, current.number + delta) ?: return null
             return target(film, next, next.preferredLine(lineId))
@@ -64,7 +69,7 @@ internal object SeasonPlayback {
     fun latest(layout: SeasonLayout, load: (Int, String) -> WatchPosition?): SeasonResume? =
         layout.sections.asSequence().flatMap { section -> section.episodes.asSequence() }
             .flatMap { entry -> entry.lines.asSequence().mapNotNull { line ->
-                load(entry.source.number, line.id)?.let { SeasonResume(entry, line, it) }
+                load(entry.sourceNumber(line), line.id)?.let { SeasonResume(entry, line, it) }
             } }.maxByOrNull { it.position.updatedAtMs }
 }
 
@@ -119,19 +124,17 @@ internal object SeasonEpisodes {
         }
         val minimumSeasons = if (allowSingleSeason) 1 else 2
         if (indexed.map { it.season }.distinct().size < minimumSeasons) return null
-        val entries = indexed.groupBy { it.season to it.number }.mapNotNull { (coordinate, rows) ->
-            // A duplicate season/episode pointing to two source indexes is ambiguous.
-            if (rows.map { it.source.number }.distinct().size != 1) return null
+        val entries = indexed.groupBy { it.season to it.number }.map { (coordinate, rows) ->
+            val versions = rows.distinctBy { it.line }
             SeasonEpisode(coordinate.first, coordinate.second, rows.first().source,
-                rows.map { it.line }.distinctBy { it.id })
+                versions.map { it.line }, versions.associate { it.line to it.source.number })
         }
-        if (entries.size != indexed.map { it.season to it.number }.distinct().size) return null
         val sections = entries.groupBy { it.season }.toSortedMap().map { (number, episodes) ->
             SeasonSection(number, episodes.sortedBy { it.number })
         }
         if (sections.size < minimumSeasons) return null
         if (!includeUnmapped) return SeasonLayout(sections)
-        val mapped = entries.flatMap { entry -> entry.lines.map { entry.source.number to it.id } }.toHashSet()
+        val mapped = indexed.mapTo(hashSetOf()) { it.source.number to it.line.id }
         val unresolved = film.playbackEpisodes.mapNotNull { source ->
             val choices = source.lines.filter { (source.number to it.id) !in mapped }
             choices.takeIf { it.isNotEmpty() }?.let { SeasonEpisode(-1, source.number, source, it) }

@@ -142,6 +142,23 @@ class M424SeasonEpisodesTest {
         assertTrue(LicensedPlaybackResolver.resolve(original, request.episode, request.line) is PlaybackResult.Ready)
     }
 
+    @Test fun sameEpisodeVariantsFromDifferentSourcePositionsRetainTheirExactRequests() {
+        val fullHd = line("1080", "高清", "s2e1-original")
+        val uhd = line("2160", "原画", "s2e1-version")
+        val original = film(listOf(
+            PlaybackEpisode(6, "S02E01", listOf(fullHd)),
+            PlaybackEpisode(36, "S02E01", listOf(uhd)),
+            PlaybackEpisode(47, "S03E01", listOf(line("next-season")))))
+        val seasons = requireNotNull(SeasonEpisodes.fromFilm(original))
+        val entry = requireNotNull(seasons.find(2, 1))
+        assertEquals(listOf(1), seasons.sections.first().episodes.map { it.number })
+        assertEquals(listOf(fullHd, uhd), entry.lines)
+        assertEquals(PlaybackRequest(original.id, 6, fullHd.id), SeasonPlayback.target(original, entry, fullHd))
+        assertEquals(PlaybackRequest(original.id, 36, uhd.id), SeasonPlayback.target(original, entry, uhd))
+        assertTrue(entry.contains(36, uhd.id))
+        assertFalse(entry.contains(6, uhd.id))
+    }
+
     @Test fun realTvBoxCmsMergedPlaylistKeepsSeasonSpecificAddresses() {
         val json = """{"list":[{"vod_id":"42","vod_name":"原创剧情",
           "vod_play_from":"第2季${'$'}${'$'}${'$'}第3季",

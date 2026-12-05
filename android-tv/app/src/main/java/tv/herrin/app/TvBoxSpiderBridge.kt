@@ -126,8 +126,7 @@ internal object SpiderVodCodec {
         val candidates = if (!needsWebParser) options else options.filterIndexed { index, choice ->
             val url = choice.uri
             val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
-            path.endsWith(".m3u8") || path.endsWith(".mp4") ||
-                path.endsWith(".mpd") ||
+            listOf(".m3u8", ".mp4", ".mpd", ".mkv", ".webm", ".m2ts", ".ts").any(path::endsWith) ||
                 NativeFongMiRoute.isNativeProxy(url) ||
                 (index == 0 && declaredMime != null)
         }

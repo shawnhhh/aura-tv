@@ -93,6 +93,13 @@ internal object FongMiParsePlayback {
         val useParse = result.jx == 1 || (result.playUrl.isEmpty() && vipFlags.contains(flag))
         if (!result.needParse() && !useParse && result.playUrl.isEmpty())
             return SpiderVodCodec.player(playerContent, allowHttp, siteHeaders)
+        // Some Spiders set parse=1 on an explicit media result. Without a
+        // configured parser directive, keep a typed direct candidate and let
+        // the authorized byte/manifest gate validate its real response.
+        if (!useParse && result.playUrl.isEmpty() && parsers.isEmpty()) {
+            val direct = SpiderVodCodec.player(playerContent, allowHttp, siteHeaders)
+            if (direct is PlaybackResult.Ready) return direct
+        }
         if (TvBoxUrl.normalize(result.url.v(), allowHttp) == null)
             return PlaybackResult.Unavailable("PARSE_INVALID_URL：待解析地址无效")
         return coroutineScope {

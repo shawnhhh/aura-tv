@@ -34,24 +34,28 @@ internal fun PlaybackSelectionDialog(
     onBack: (Long?) -> Unit = { onDismiss() }
 ) {
     val movie = DetailPlaybackSelection.isMovie(film)
-    val layout = remember(film) { SeasonEpisodes.fromFilm(film, allowSingleSeason = true) }
+    val layout = remember(film, movie) { if (movie) null else SeasonEpisodes.fromFilm(film, allowSingleSeason = true, includeUnmapped = true) }
     val current = layout?.sections?.firstOrNull { section -> section.episodes.any {
-        it.source.number == episode && it.lines.any { option -> option.id == line }
+        it.contains(episode, line)
     } }
     var season by remember(film.id) { mutableStateOf(current?.number) }
     var showLines by remember(linesOnly) { mutableStateOf(linesOnly) }
     val listState = rememberLazyListState()
     val section = layout?.sections?.firstOrNull { it.number == season }
-    val episodes = section?.episodes?.map { it.source } ?: film.playbackEpisodes
+    val currentEntry = current?.episodes?.firstOrNull { it.contains(episode, line) }
     val lineChoices = if (movie) film.playbackEpisodes.flatMap { entry ->
         entry.lines.map { PlaybackLineChoice(entry.number, it, listOf(entry.title, it.title).filter(String::isNotBlank).distinct().joinToString(" · ")) }
+    } else if (currentEntry != null) currentEntry.lines.map {
+        PlaybackLineChoice(currentEntry.sourceNumber(it), it, it.title)
     } else film.playbackEpisodes.firstOrNull { it.number == episode }?.lines.orEmpty().map {
         PlaybackLineChoice(episode, it, it.title)
     }
-    val episodeChoices = episodes.mapNotNull { entry ->
-        val mapped = section?.episodes?.firstOrNull { it.source.number == entry.number }
-        val preferred = mapped?.preferredLine(line) ?: entry.lines.firstOrNull { it.id == line } ?: entry.lines.firstOrNull()
-        preferred?.let { PlaybackLineChoice(entry.number, it, mapped?.displayTitle ?: entry.title) }
+    val episodeChoices = section?.episodes?.map { entry ->
+        val preferred = entry.preferredLine(line)
+        PlaybackLineChoice(entry.sourceNumber(preferred), preferred, entry.displayTitle)
+    } ?: film.playbackEpisodes.mapNotNull { entry ->
+        val preferred = entry.lines.firstOrNull { it.id == line } ?: entry.lines.firstOrNull()
+        preferred?.let { PlaybackLineChoice(entry.number, it, entry.title) }
     }
     val choices = if (showLines || movie) lineChoices else episodeChoices
     val selectedIndex = choices.indexOfFirst { it.episode == episode && (!showLines && !movie || it.line.id == line) }

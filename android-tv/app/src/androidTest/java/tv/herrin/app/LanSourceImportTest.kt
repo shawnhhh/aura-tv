@@ -5,6 +5,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LanSourceImportTest {
+    @Test fun runtimeReviewIsExactToSavedImportChildAndChecksum() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("herrin", 0)
+        val before = prefs.all
+        try {
+            val store = LanSourceImport(context)
+            val root = "https://controlled.invalid/root.json"
+            val child = "https://controlled.invalid/child.json"
+            val first = store.save(root)
+            val jar = "https://controlled.invalid/runtime.jar;md5;" + "1".repeat(32)
+            val sites = listOf(TvBoxSite("one", true, key = "one", spiderApi = "csp_Fixture"),
+                TvBoxSite("two", true, key = "two", spiderApi = "csp_Fixture"),
+                TvBoxSite("disabled", true, key = "disabled", spiderApi = "csp_Fixture", searchable = 0,
+                    jar = jar.replace("1".repeat(32), "0".repeat(32))))
+            val config = TvBoxConfig.Single(sites, emptyList(), true, spiderJar = jar)
+            assertNull(store.runtimeConfirmation(first.id, child, config))
+            assertTrue(store.activate(first.id))
+            val review = requireNotNull(store.runtimeConfirmation(first.id, child, config))
+            assertEquals(listOf(jar), review.pinnedJars)
+            assertTrue(store.reviewRuntime(review, true))
+            val grants = Preferences(context).tvBoxRuntimeGrants(root)
+            assertTrue(grants.approves(child, jar))
+            assertFalse(grants.approves(root, jar))
+            assertEquals(2, HerrinDiscoveryNodes.executable(config, child, grants).size)
+            val changed = jar.replace("1".repeat(32), "2".repeat(32))
+            val nextReview = requireNotNull(store.runtimeConfirmation(first.id, child, config.copy(spiderJar = changed)))
+            store.save("https://controlled.invalid/new.json")
+            assertFalse(store.reviewRuntime(nextReview, true))
+            assertFalse(Preferences(context).tvBoxRuntimeGrants(root).approves(child, changed))
+        } finally {
+            val edit = prefs.edit().clear()
+            before.forEach { (key, value) -> when (value) {
+                is String -> edit.putString(key, value)
+                is Boolean -> edit.putBoolean(key, value)
+                is Int -> edit.putInt(key, value)
+                is Long -> edit.putLong(key, value)
+                is Float -> edit.putFloat(key, value)
+                is Set<*> -> { @Suppress("UNCHECKED_CAST") edit.putStringSet(key, value as Set<String>) }
+            } }
+            edit.commit()
+        }
+    }
+
     @Test fun failedCandidatePreservesWorkingRootAndTrustAndSuccessfulActivationSurvivesRestart() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.getSharedPreferences("herrin", 0)

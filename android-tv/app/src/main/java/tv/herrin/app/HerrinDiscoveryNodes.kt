@@ -70,6 +70,7 @@ internal object HerrinDiscoveryNodes {
         if(config != null) spiders.forEach { site ->
             if (site.searchable == 0) return@forEach
             suspend fun activate(): Boolean {
+                SpiderDiscoveryTurn.beforeRequest()
                 if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.ACTIVATE,SourceSearchOutcome.AUTH_REQUIRED)
                 val started = System.nanoTime()
                 val ready = withContext(SpiderRequestBudget(12_000)) {
@@ -97,6 +98,7 @@ internal object HerrinDiscoveryNodes {
                             HerrinTvBoxSpiderSource(site, bridge).searchCandidates(identity)
                                 .firstOrNull { it.film.spiderVodId == offer.film.spiderVodId }
                         if(fresh == null) throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.NO_MATCH)
+                        SpiderDiscoveryTurn.beforeRequest()
                         when(val result=bridge.details(fresh.film)) {
                             is SpiderResult.Ready -> HerrinSourceDiscovery.Detail(result.value)
                             is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,SourceSearchOutcome.ERROR)

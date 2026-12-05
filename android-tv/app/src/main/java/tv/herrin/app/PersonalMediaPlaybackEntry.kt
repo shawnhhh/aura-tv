@@ -2,10 +2,27 @@ package tv.herrin.app
 
 /** Selection metadata only. The existing indexed playback effect reopens the saved connection. */
 internal object PersonalMediaPlaybackEntry {
+    private val fileId = Regex("[a-f0-9]{64}")
+    data class Route(val file: String, val connection: String?)
+
+    /** The current indexed line owns the file. Catalog IDs and displayed
+     * episode numbers cannot stand in for a file, and external lines lack this proof. */
+    fun route(line: PlaybackLine?, boundMedia: PlaybackMedia?): Route? {
+        val indexed = line?.takeIf {
+            it.personalConnection != null || it.id == "personal-file:" + it.uri.removePrefix("personal-index:")
+        }?.uri
+        val bound = boundMedia?.uri?.takeIf { it.startsWith("personal-index:") }
+        if (bound != null && indexed?.startsWith("personal-index:") == true && bound != indexed) return null
+        val uri = bound ?: indexed ?: return null
+        if (!uri.startsWith("personal-index:")) return null
+        val id = uri.removePrefix("personal-index:").takeIf(fileId::matches) ?: return null
+        return Route(id, line?.personalConnection)
+    }
+
     /** Unmatched work still uses the standard detail node selector. Access is
      * checked by PersonalLibrary when the user elects to play a file. */
     fun snapshot(film: Film, names: Map<String, String>): HerrinSourceDiscovery.Snapshot? {
-        if (!film.id.startsWith("personal-") || names.isEmpty()) return null
+        if (names.isEmpty() || !film.id.startsWith("personal-") && film.indexedTmdbKey != film.id) return null
         val hits = names.mapNotNull { (connection, name) ->
             val episodes = film.playbackEpisodes.mapNotNull { episode ->
                 val lines = episode.lines.filter { it.personalConnection == connection && it.uri.startsWith("personal-index:") }
@@ -34,15 +51,14 @@ internal object PersonalMediaPlaybackEntry {
     fun combine(indexed: HerrinSourceDiscovery.Snapshot?, discovered: HerrinSourceDiscovery.Snapshot?,
                 selected: String?): HerrinSourceDiscovery.Snapshot? {
         if (indexed == null || discovered == null) return discovered ?: indexed
-        val selectedConnection = indexed.readyHit(selected)?.node?.id
-        val confirmedConnections = discovered.readyHits.asSequence()
-            .filter { it.node.bundledPersonalLayout }.map { it.node.id.removePrefix("personal:") }.toSet()
-        val retained = indexed.readyHits.filter { it.key == selected || it.node.id !in confirmedConnections }
+        val selectedDiscoveryConnection = discovered.readyHit(selected)?.node?.takeIf { it.bundledPersonalLayout }
+            ?.id?.removePrefix("personal:")
+        val retained = indexed.readyHits.filter { it.node.id != selectedDiscoveryConnection }
         if (retained.isEmpty()) return discovered
         val keys = retained.mapTo(hashSetOf()) { it.key }
+        val connections = retained.mapTo(hashSetOf()) { it.node.id }
         val hidden = discovered.hits.asSequence().filter {
-            selectedConnection != null && it.node.bundledPersonalLayout &&
-                it.node.id.removePrefix("personal:") == selectedConnection
+            it.node.bundledPersonalLayout && it.node.id.removePrefix("personal:") in connections
         }.map { it.key }.toSet()
         return discovered.copy(
             hits = retained + discovered.hits.filterNot { it.key in hidden },

@@ -84,4 +84,4 @@ jobs:
     needs: [verification-scope, startup-api31]
     uses: ./.github/workflows/tmdb-browse-performance.yml
     with:
-      baseline_sha: ${{ contains(github.event.head_commit.message, '[hisense-audit]') && '34728d81bd10a5c5a0b9ce1a02c6185be0c75961' || '599d58d821b46bc364c2f325bd6e7a4220705d8b' }}
+      baseline_sha: ${{ contains(github.event.head_commit.message, '[dec05-audit]') && '70c7ec36344f4d612b75628db6b1e81f398b89ce' || contains(github.event.head_commit.message, '[hisense-audit]') && '34728d81bd10a5c5a0b9ce1a02c6185be0c75961' || '599d58d821b46bc364c2f325bd6e7a4220705d8b' }}

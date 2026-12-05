@@ -15,13 +15,34 @@ internal class PlaybackDecoderEvidence(private val session: String? = null) : An
         HerrinPlaybackDiagnosticJournal.record("MEDIA3", "VIDEO_DECODER_INPUT",
             "WIDTH=${format.width.coerceAtLeast(0)} HEIGHT=${format.height.coerceAtLeast(0)} " +
                 "BITRATE=${format.bitrate.coerceAtLeast(0)}", session)
+        RuntimeDiagnostics.record("PLAYBACK", "VIDEO_TRACK_FORMAT",
+            "FPS_MILLI" to (format.frameRate.takeIf { it.isFinite() && it >= 0 }?.times(1000)?.toLong() ?: -1L),
+            "COLOR_TRANSFER" to (format.colorInfo?.colorTransfer?.toLong() ?: -1L), session = session,
+            evidence = org.json.JSONObject().put("mime", safe(format.sampleMimeType))
+                .put("container", safe(format.containerMimeType)).put("codecProfileLevel", safe(format.codecs)))
+    }
+    override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format,
+        decoderReuseEvaluation: DecoderReuseEvaluation?) {
+        RuntimeDiagnostics.record("PLAYBACK", "AUDIO_TRACK_FORMAT",
+            "CHANNELS" to format.channelCount.toLong(), "SAMPLE_RATE" to format.sampleRate.toLong(), session = session,
+            evidence = org.json.JSONObject().put("mime", safe(format.sampleMimeType)).put("codec", safe(format.codecs)))
     }
     private var videoDecoder: String? = null
     private var audioDecoder: String? = null
     override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
-        initializedTimestampMs: Long, initializationDurationMs: Long) { videoDecoder = decoderName }
+        initializedTimestampMs: Long, initializationDurationMs: Long) {
+        videoDecoder = decoderName
+        codec("VIDEO", decoderName, initializationDurationMs)
+    }
     override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
-        initializedTimestampMs: Long, initializationDurationMs: Long) { audioDecoder = decoderName }
+        initializedTimestampMs: Long, initializationDurationMs: Long) {
+        audioDecoder = decoderName
+        codec("AUDIO", decoderName, initializationDurationMs)
+    }
+    private fun codec(track: String, name: String, elapsedMs: Long) {
+        RuntimeDiagnostics.record("PLAYBACK", "DECODER_INITIALIZED", "MS" to elapsedMs, session = session,
+            evidence = org.json.JSONObject().put("track", track).put("name", safe(name)))
+    }
     private fun safe(value: String?) = value?.takeIf { it.length <= 120 && it.matches(Regex("[a-zA-Z0-9._ /,+-]+")) } ?: "unknown"
     fun report(player: ExoPlayer, error: PlaybackException): String {
         val video = player.videoFormat

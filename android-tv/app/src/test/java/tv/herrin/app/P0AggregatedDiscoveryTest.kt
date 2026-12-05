@@ -2,6 +2,7 @@ package tv.herrin.app
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -102,6 +103,51 @@ class P0AggregatedDiscoveryTest {
         service.search("r1",listOf(node("a")),null,Mutex()){last=it}
         service.search("r2",listOf(node("b")),null,Mutex()){last=it}
         assertEquals(listOf("b"),last.hits.map{it.node.id})
+    }
+    @Test fun playbackTakesTheNextSpiderTurnAndAllThirtySitesStillProduceLayouts() = runBlocking {
+        val discovery = HerrinSourceDiscovery()
+        val lock = Mutex()
+        val started = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        val enteredPlayback = CompletableDeferred<Unit>()
+        val releasePlayback = CompletableDeferred<Unit>()
+        val completed = linkedSetOf<Int>()
+        val nodes = (0 until 30).map { position ->
+            val id = "fixture-$position"
+            HerrinSourceDiscovery.Node(id, id, HerrinSourceType.TVBOX_SPIDER, search = {
+                if (position == 0 && !started.isCompleted) {
+                    started.complete(Unit)
+                    reply.await()
+                }
+                SpiderDiscoveryTurn.beforeRequest()
+                completed += position
+                listOf(offer(id, HerrinSourceType.TVBOX_SPIDER))
+            }, details = { hit ->
+                SpiderDiscoveryTurn.beforeRequest()
+                HerrinSourceDiscovery.Detail(hit.film.copy(playbackEpisodes = listOf(PlaybackEpisode(1, "第1集",
+                    listOf(PlaybackLine("source", "路线", "https://controlled.invalid/movie.mp4"))))))
+            }, timeoutMs = 4_000L)
+        }
+        var last = HerrinSourceDiscovery.Snapshot("", 0)
+        val lookup = launch { discovery.search("revision", nodes, nodes.first().id, lock) { last = it } }
+        withTimeout(3_000L) { started.await() }
+        discovery.spiderPaused = true
+        val play = launch {
+            lock.withLock {
+                enteredPlayback.complete(Unit)
+                releasePlayback.await()
+            }
+        }
+        reply.complete(Unit)
+        withTimeout(3_000L) { enteredPlayback.await() }
+        assertTrue(completed.isEmpty())
+        releasePlayback.complete(Unit)
+        play.join()
+        discovery.spiderPaused = false
+        withTimeout(5_000L) { lookup.join() }
+        assertEquals((0 until 30).toSet(), completed)
+        assertEquals(30, last.readyHits.size)
+        assertEquals(30, last.checked)
     }
     @Test fun realCmsSearchKeepsAnnotatedTitleAndUsesProviderIdForDetails() = runBlocking {
         MockWebServer().use { server ->

@@ -28,6 +28,7 @@ REQUIRED_CLASSES = (
     "LanHttpConfigurationTest",
     "LanTlsIdentityTest",
     "SmbRealPlaybackTest",
+    "HevcMain10PlaybackTest",
     "SmbConfigSecurityTest",
     "P0QrFailureTest",
     "P0ExitAndEntryTest",
@@ -101,7 +102,7 @@ REQUIRED_CLASSES = (
     "MediaDecoderTest",
     "PosterArtworkTest",
 )
-MIN_DEVICE_TESTS = 334
+MIN_DEVICE_TESTS = 338
 
 
 def summarize(folder: Path):

@@ -205,8 +205,8 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
         val clause = names.joinToString(" OR ") { "title LIKE ? ESCAPE '\\'" }
         val stable = if (identity.personalWorkKey != null || identity.tmdbId != null)
             rows("""SELECT * FROM media WHERE connection=? AND status='available' AND
-                ((tmdb=? AND CASE WHEN type='anime' THEN 'tv' ELSE type END=?) OR work_key=?) ORDER BY id""",
-                arrayOf(connection, identity.tmdbId?.toString().orEmpty(), identity.mediaType, identity.personalWorkKey.orEmpty()))
+                (tmdb=? OR (work_key <> '' AND work_key=?)) ORDER BY id""",
+                arrayOf(connection, identity.tmdbId?.toString().orEmpty(), identity.personalWorkKey.orEmpty()))
         else emptyList()
         val named = if (names.isEmpty()) emptyList() else rows("SELECT * FROM media WHERE connection=? AND status='available' AND ($clause) LIMIT 200",
             (listOf(connection) + names).toTypedArray())
