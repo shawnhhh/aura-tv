@@ -18,7 +18,7 @@ import java.io.File
 /** Generated MKV with actual HEVC Main 10, DTS 5.1 and AAC stereo samples. */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class HevcMain10PlaybackTest {
-    @Test fun realMultitrackMkvUsesTheAvailablePlatformDecoder() = runBlocking {
+    @Test fun realMultitrackMkvUsesTheAvailablePlatformDecoder(): Unit = runBlocking {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         val fixture = File.createTempFile("herrin-main10-", ".mkv", context.cacheDir)

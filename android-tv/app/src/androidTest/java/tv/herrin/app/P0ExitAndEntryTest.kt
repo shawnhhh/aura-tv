@@ -219,7 +219,7 @@ class P0ExitAndEntryTest {
                 fixture.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                     override fun dispatch(req: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse =
                         when (req.path?.substringBefore('?')) {
-                            "/box.json" -> okhttp3.mockwebserver.MockResponse().setBody("""{
+                            "/box.json" -> okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "application/json").setBody("""{
                                 "spider":"$jar","sites":[
                                   {"key":"phone-cms","name":"片库","api":"${fixture.url("/catalog")}"},
                                   {"key":"phone-spider-a","name":"受控甲","api":"csp_Fixture"},
@@ -227,7 +227,7 @@ class P0ExitAndEntryTest {
                                   {"key":"phone-spider-disabled","name":"禁搜样本","api":"csp_Fixture","searchable":0}
                                 ]}
                             """)
-                            "/catalog" -> okhttp3.mockwebserver.MockResponse().setBody(catalog)
+                            "/catalog" -> okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "application/json").setBody(catalog)
                             else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
                         }
                 }
@@ -247,13 +247,19 @@ class P0ExitAndEntryTest {
                 compose.onNodeWithTag("phone-runtime-allow").assertIsFocused()
                 inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 compose.waitUntil(8_000) { Preferences(context).tvBoxRuntimeGrants(root).approves(root, jar) }
+                compose.waitUntil(8_000) { Preferences(context).tvBoxLastWorkingSiteId.isNotBlank() }
                 compose.onNodeWithTag("phone-config-close").performClick()
                 back()
+                // The poster rail is below the fold on some displays. The
+                // exact imported movie must be the home hero before opening it.
+                val hero = compose.onNodeWithTag("hero-title-${work.id}")
                 compose.waitUntil(15_000) {
-                    runCatching { compose.onNodeWithTag("card-${work.id}").assertIsDisplayed() }.isSuccess
+                    runCatching { hero.assertIsDisplayed() }.isSuccess
                 }
+                hero.assertTextEquals(work.title)
                 val entered = System.currentTimeMillis()
-                compose.onNodeWithTag("card-${work.id}").performClick()
+                compose.onNodeWithTag("details").performClick()
+                compose.onNodeWithTag("film-detail-list").assertIsDisplayed()
                 compose.waitUntil(30_000) {
                     RuntimeDiagnostics.read(tail = true).filter {
                         it.optLong("wallMs") >= entered && it.optString("event") == "NODE_COMPLETED_FOUND" &&

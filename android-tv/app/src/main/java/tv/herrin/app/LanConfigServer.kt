@@ -1,6 +1,7 @@
 package tv.herrin.app
 
 import android.content.Context
+import android.os.Looper
 import fi.iki.elonen.NanoHTTPD
 import okhttp3.tls.HandshakeCertificates
 import org.json.JSONObject
@@ -356,7 +357,11 @@ internal class LanConfigServer(
         pairing.close()
         exports.close()
         reaper.cancel()
-        stop()
         RuntimeDiagnostics.record("SETTINGS", reason)
+        // Closing a Conscrypt socket can perform TLS network I/O. Revoke the
+        // management grant immediately and release sockets outside the UI thread.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Thread(::stop, "herrin-phone-close").apply { isDaemon = true }.start()
+        } else stop()
     }
 }
