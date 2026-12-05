@@ -702,6 +702,7 @@ private fun Herrin(startup: StartupPresentation) {
     var providerFilms by remember { mutableStateOf<List<Film>?>(null) }
     var providerStatus by remember { mutableStateOf("当前使用离线演示目录") }
     var filmId by rememberSaveable { mutableStateOf(demoFilms.first().id) }
+    var screen by rememberSaveable { mutableStateOf("browse") }
     val phoneSourceImport = remember(context) { LanSourceImport(context) }
     var phoneSourceId by remember { mutableStateOf<String?>(null) }
     var phoneRuntimeReview by remember { mutableStateOf<LanSourceImport.RuntimeConfirmation?>(null) }
@@ -1286,7 +1287,6 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     var category by rememberSaveable { mutableStateOf("首页") }
-    var screen by rememberSaveable { mutableStateOf("browse") }
     var showPlaybackFailure by remember { mutableStateOf(false) }
     LaunchedEffect(showPlaybackFailure) {
         if (showPlaybackFailure) { delay(2400); showPlaybackFailure = false }

@@ -62,8 +62,8 @@ class HevcMain10PlaybackTest {
                     } while (true)
                 }
                 assertTrue(MimeTypes.VIDEO_H265 in formats)
-                assertEquals(6, formats[MimeTypes.AUDIO_DTS])
-                assertEquals(2, formats[MimeTypes.AUDIO_AAC])
+                assertEquals(6, formats[MimeTypes.AUDIO_DTS] ?: -1)
+                assertEquals(2, formats[MimeTypes.AUDIO_AAC] ?: -1)
                 if (decoder != null || videoSupported) {
                     assertNull(error)
                     assertTrue("Advertised HEVC decoder must render real frames", frames >= 4)
