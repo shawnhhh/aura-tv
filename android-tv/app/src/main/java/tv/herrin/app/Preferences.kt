@@ -65,7 +65,7 @@ class Preferences(context: Context) : FavoritesStore {
     var tvBoxTrustedSpiderJarSpec: String
         get() = prefs.getString("tvbox_trusted_spider_jar", "") ?: ""
         set(value) { prefs.edit().putString("tvbox_trusted_spider_jar", value).apply() }
-    fun tvBoxRuntimeGrants(root: String) = TvBoxSpiderPolicy.Grants(root,
+    internal fun tvBoxRuntimeGrants(root: String) = TvBoxSpiderPolicy.Grants(root,
         prefs.getStringSet("tvbox_runtime_grants", emptySet()).orEmpty().toSet(),
         tvBoxTrustedSpiderRootUrl, tvBoxTrustedSpiderJarSpec)
 

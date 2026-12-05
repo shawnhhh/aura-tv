@@ -5,7 +5,6 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.conflate
 
 /** Keep the index projection alive across detail/player/Back; no database work per focus frame. */
 internal data class PersonalBrowseSnapshot(val films: List<Film> = emptyList(), val preparing: Boolean = false)
@@ -16,7 +15,7 @@ internal fun rememberPersonalBrowseFilms(enabled: Boolean, connectionEpoch: Int)
     var films by remember { mutableStateOf(PersonalBrowseSnapshot()) }
     LaunchedEffect(context, connectionEpoch, enabled) {
         if (!enabled) return@LaunchedEffect
-        PersonalLibrary.revisions.conflate().collect {
+        PersonalLibrary.revisions.collect {
         val fresh = withContext(Dispatchers.IO) {
             val library = PersonalLibrary(context)
             val enabled = library.connections.list().filter { it.enabled }.map { it.id }.toSet()

@@ -11,7 +11,7 @@ internal data class SeasonEpisode(
     val source: PlaybackEpisode,
     val lines: List<PlaybackLine>
 ) {
-    val displayTitle: String get() = if (season < 0) source.title else "第$number集"
+    val displayTitle: String get() = if (season < 0) source.title else "第" + number + "集"
     fun preferredLine(previousLineId: String?): PlaybackLine =
         lines.firstOrNull { it.id == previousLineId } ?: lines.first()
 }
