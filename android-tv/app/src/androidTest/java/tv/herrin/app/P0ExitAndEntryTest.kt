@@ -249,16 +249,23 @@ class P0ExitAndEntryTest {
                 compose.waitUntil(8_000) { Preferences(context).tvBoxRuntimeGrants(root).approves(root, jar) }
                 compose.waitUntil(8_000) { Preferences(context).tvBoxLastWorkingSiteId.isNotBlank() }
                 compose.onNodeWithTag("phone-config-close").performClick()
-                back()
-                // The poster rail is below the fold on some displays. The
-                // exact imported movie must be the home hero before opening it.
-                val hero = compose.onNodeWithTag("hero-title-${work.id}")
-                compose.waitUntil(15_000) {
-                    runCatching { hero.assertIsDisplayed() }.isSuccess
+                // The real Back key belongs to settings only after the modal
+                // window has detached and the Activity can receive input again.
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithTag("phone-config-dialog", useUnmergedTree = true)
+                        .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() &&
+                        compose.runOnIdle { compose.activity.hasWindowFocus() }
                 }
-                hero.assertTextEquals(work.title)
+                compose.onNodeWithTag("settings-list").assertExists()
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                compose.onNodeWithTag("browse-scroll").assertExists()
+                compose.onNodeWithTag("nav-电影").performClick()
+                val hero = hasTestTag("hero-title-${work.id}") and hasText(work.title)
+                compose.waitUntil(15_000) {
+                    compose.onAllNodes(hero, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                }
                 val entered = System.currentTimeMillis()
-                compose.onNodeWithTag("details").performClick()
+                compose.onNodeWithTag("details").performScrollTo().assertIsDisplayed().performClick()
                 compose.onNodeWithTag("film-detail-list").assertIsDisplayed()
                 compose.waitUntil(30_000) {
                     RuntimeDiagnostics.read(tail = true).filter {

@@ -63,3 +63,5 @@
 `458c2f23` 的 JVM 882 项、Lint、Debug、API 28 及 API 34 专项通过。API 30 首轮预检在 Compose 1.7.6 的单节点断言生成语义调试树时遇到 `SnapshotStateObserver` 线程检查。保留原有真实按键及音轨焦点、确认断言，通过同步节点集合读取焦点快照。下一轮验证以修复后的源码 SHA 为准。[首轮验证](https://github.com/shawnhhh/aura-tv/actions/runs/47520828431)
 
 `f37f4a1e` 的 API 34 菜单焦点用例通过。扫码用例已完成配对、HTTP 配置解析与电视授权，等待屏幕下方海报卡时超时。改为核对首个 CMS 已加载及首页主海报实际作品标识，从其详情入口验证后续真实节点请求。HEVC 合成样本用例显式返回 `Unit`，修复 JUnit 拒绝执行的问题。同期发现主动结束手机配置在主线程关闭 TLS 套接字触发 `NetworkOnMainThreadException`，会话立即撤销，套接字在后台关闭。[扩展专项](https://github.com/shawnhhh/aura-tv/actions/runs/47523140514)
+
+`62471ad3` 在 API 34 读到三条真实轨道，AAC 被选中。该系统报告缺少 Main 10 视频能力，出帧数为 0。扫码用例已有授权及 CMS 加载证据，需独立校验弹窗卸载、窗口取焦、返回浏览页、电影入口和实体作品。API 30 运行在 Maven Central 返回 HTTP 429 时停于依赖解析。[运行记录](https://github.com/shawnhhh/aura-tv/actions/runs/47524648607)
