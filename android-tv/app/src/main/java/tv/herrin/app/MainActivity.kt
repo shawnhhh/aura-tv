@@ -5591,7 +5591,7 @@ private fun Herrin(startup: StartupPresentation) {
                                     focusId = "detail-play-cta"
                                     // Playback can enter in this same snapshot, before the non-player
                                     // SideEffect has a chance to publish another return context.
-                                    lastNonPlayback = PlaybackReturnContext("detail", category, focusId, film.id)
+                                    lastNonPlayback[0] = PlaybackReturnContext("detail", category, focusId, film.id)
                                     DetailPlaybackMetrics.timeline.click()
                                     if (readyHit != null) {
                                         val chosen = detailEpisodes.firstOrNull { it.number == episode } ?: detailEpisodes.firstOrNull()
