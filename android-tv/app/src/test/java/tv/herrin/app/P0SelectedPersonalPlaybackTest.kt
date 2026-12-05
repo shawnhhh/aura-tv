@@ -48,6 +48,27 @@ class P0SelectedPersonalPlaybackTest {
         }
     }
 
+    @Test fun authorizedLocalRedirectReusesOnlyTheSameOriginAndValidatesTheFinalBytes() = runBlocking {
+        val video = File("src/androidTest/assets/synthetic.mp4").readBytes()
+        MockWebServer().use { origin -> MockWebServer().use { unrelated ->
+            origin.start()
+            unrelated.start()
+            unrelated.enqueue(MockResponse().setResponseCode(404))
+            origin.enqueue(MockResponse().setResponseCode(307).setHeader("Location", "/video.mp4"))
+            origin.enqueue(MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(video)))
+            origin.enqueue(MockResponse().setResponseCode(307).setHeader("Location", unrelated.url("/private.mp4")))
+            val start = PlaybackMedia(origin.url("/start.mp4").toString(), headers = mapOf("Authorization" to "fixture"))
+            val ready = verifySelectedPersonalMedia(start) as PlaybackResult.Ready
+            assertEquals(origin.url("/video.mp4").toString(), ready.media.uri)
+            listOf(origin.takeRequest(), origin.takeRequest()).forEach {
+                assertEquals("fixture", it.getHeader("Authorization"))
+                assertEquals("bytes=0-1023", it.getHeader("Range"))
+            }
+            assertTrue(verifySelectedPersonalMedia(start) is PlaybackResult.Unavailable)
+            assertEquals(0, unrelated.requestCount)
+        } }
+    }
+
     @Test fun successfulHeadersCannotPromoteAnHtmlLoginBodyToPersonalPlayback()=runBlocking {
         MockWebServer().use { server ->
             server.start()

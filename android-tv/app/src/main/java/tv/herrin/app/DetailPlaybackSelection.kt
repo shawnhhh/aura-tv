@@ -6,6 +6,15 @@ internal object DetailPlaybackSelection {
     data class Coordinate(val season: Int?, val number: Int)
     data class Route(val episode: PlaybackEpisode, val line: PlaybackLine, val coordinate: Coordinate?)
 
+    fun isMovie(film: Film): Boolean {
+        val identity = film.indexedTmdbKey ?: film.id
+        return when {
+            identity.startsWith("tmdb-movie-") -> true
+            identity.startsWith("tmdb-tv-") -> false
+            else -> film.category == "电影"
+        }
+    }
+
     fun coordinate(episode: PlaybackEpisode, line: PlaybackLine): Coordinate? {
         val label = line.episodeTitle ?: episode.title
         val explicit = SeasonEpisodes.explicitEpisode(label, allowSpecials = true)

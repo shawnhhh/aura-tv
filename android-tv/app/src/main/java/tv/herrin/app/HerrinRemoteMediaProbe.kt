@@ -88,6 +88,7 @@ internal class HerrinRemoteMediaProbe(
             }
         }).build()
         var receivedBytes = 0
+        var permittedLocalOrigin: URI? = null
         var url = media.uri
         var headers = media.headers
         val hops = if (personal) 5 else 3
@@ -96,7 +97,10 @@ internal class HerrinRemoteMediaProbe(
             if (target.scheme?.lowercase() !in setOf("http", "https") ||
                 target.rawUserInfo != null || target.host.isNullOrBlank() ||
                 target.fragment != null) return Result.INVALID_URL
-            if (isLoopback(target) && !authorizeLocal(url)) return Result.UNAUTHORIZED_LOCAL
+            if (isLoopback(target) && permittedLocalOrigin?.let { sameOrigin(it, target) } != true) {
+                if (!authorizeLocal(url)) return Result.UNAUTHORIZED_LOCAL
+                if (personal) permittedLocalOrigin = target
+            }
             val request = try {
                 Request.Builder().url(url).get().apply {
                     headers.forEach { (name, value) -> header(name, value) }
@@ -128,7 +132,8 @@ internal class HerrinRemoteMediaProbe(
                         ?: return@readSourceResponse Result.INVALID_URL
                     if (redirected.scheme?.lowercase() !in setOf("http", "https") ||
                         redirected.host.isNullOrBlank() || redirected.rawUserInfo != null ||
-                        redirected.fragment != null || isLoopback(redirected) ||
+                        redirected.fragment != null ||
+                        isLoopback(redirected) && permittedLocalOrigin?.let { sameOrigin(it, redirected) } != true ||
                         personal && target.scheme == "https" && redirected.scheme != "https")
                         return@readSourceResponse Result.INVALID_URL
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed

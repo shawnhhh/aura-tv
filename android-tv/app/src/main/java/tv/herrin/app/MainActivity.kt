@@ -998,7 +998,7 @@ private fun Herrin(startup: StartupPresentation) {
             val declared = TvBoxAutoSites.initialSelection(config, savedSite)
             val initialSite = declared?.takeIf {
                 it.apiUrl != null || runSpiderAfterApply || runtimeApproved(it, config)
-            } ?: config.sites.firstOrNull { it.apiUrl != null } ?: declared
+            } ?: config.sites.firstOrNull { it.apiUrl != null || runtimeApproved(it, config) } ?: declared
             if (initialSite != null) prefs.preferSite(prefs.tvBoxWarehouseUrl.ifBlank { address }, initialSite, config.spiderJar)
             val candidates = listOfNotNull(initialSite)
             // Selecting metadata does not grant Spider execution: the existing
@@ -1764,7 +1764,7 @@ private fun Herrin(startup: StartupPresentation) {
             } else {
                 val previous = DetailPlaybackSelection.route(hit.previewEpisodes(), episode, line)
                 DetailPlaybackSelection.select(detailed.playbackEpisodes, previous, sameNode = true,
-                    movie = metadata.category == "电影")?.let { selected ->
+                    movie = DetailPlaybackSelection.isMovie(metadata))?.let { selected ->
                     episode = selected.episode.number
                     line = selected.line.id
                     detailSelectedSeason = selected.coordinate?.season
@@ -3016,8 +3016,8 @@ private fun Herrin(startup: StartupPresentation) {
     val detailEpisodes = remember(projectedEpisodes, detailLine, personalDetail) {
         if (personalDetail) projectedEpisodes else detailLine?.let { projectedEpisodes.episodesOnLine(it) } ?: projectedEpisodes
     }
-    val seasonLayout = remember(film.id, film.category, detailEpisodes, personalDetail) {
-        if (film.category == "电影") null else SeasonEpisodes.fromFilm(film.copy(playbackEpisodes = detailEpisodes),
+    val seasonLayout = remember(film.id, film.indexedTmdbKey, film.category, detailEpisodes, personalDetail) {
+        if (DetailPlaybackSelection.isMovie(film)) null else SeasonEpisodes.fromFilm(film.copy(playbackEpisodes = detailEpisodes),
             allowSingleSeason = personalDetail, includeUnmapped = true)
     }
     val groupLayout = remember(showGroup) { showGroup?.let(GroupSeasonIndex::from) }
@@ -3648,12 +3648,12 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     DisposableEffect(spiderBridge) { onDispose { siteActivationJob[0]?.cancel() } }
-    var lastNonPlayback by remember { mutableStateOf(PlaybackReturnContext("detail", category, focusId, filmId)) }
+    val lastNonPlayback = remember { arrayOf(PlaybackReturnContext("detail", category, focusId, filmId)) }
     val committedReturnContext = PlaybackReturnContext(screen, category, focusId, filmId)
-    val playbackReturn = if (screen in setOf("player", "play-intent")) lastNonPlayback else committedReturnContext
+    val playbackReturn = if (screen in setOf("player", "play-intent")) lastNonPlayback[0] else committedReturnContext
     SideEffect {
         RemoteInteractionDiagnostics.page(screen, category)
-        if (committedReturnContext.screen !in setOf("player", "play-intent")) lastNonPlayback = committedReturnContext
+        if (committedReturnContext.screen !in setOf("player", "play-intent")) lastNonPlayback[0] = committedReturnContext
     }
     LaunchedEffect(screen) { if (screen != "player") recentIndexEpoch++ }
     fun back() {
@@ -5658,7 +5658,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         val sameNode = readyHit?.key == hit.key
                                         val previous = DetailPlaybackSelection.route(projectedEpisodes, episode, line)
                                         val route = DetailPlaybackSelection.select(preview, previous,
-                                            selectedLine, sameNode, movie = film.category == "电影") ?: return
+                                            selectedLine, sameNode, movie = DetailPlaybackSelection.isMovie(film)) ?: return
                                         val chosen = route.episode
                                         val chosenLine = route.line.id
                                         if (sameNode && line == chosenLine && episode == chosen.number) return
@@ -5790,7 +5790,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         if (externalLines.isNotEmpty()) {
                                             val previous = DetailPlaybackSelection.route(projectedEpisodes, episode, line)
                                             DetailPlaybackSelection.select(projectedEpisodes, previous, id,
-                                                sameNode = true, movie = film.category == "电影")?.let { route ->
+                                                sameNode = true, movie = DetailPlaybackSelection.isMovie(film))?.let { route ->
                                                 episode = route.episode.number
                                                 detailSelectedSeason = route.coordinate?.season
                                             }
@@ -5861,7 +5861,7 @@ private fun Herrin(startup: StartupPresentation) {
                             } else if (!film.id.startsWith("tmdb-") || detailEpisodes.isNotEmpty()) {
                                 item { Text(if (providerFilms != null && detailEpisodes.isEmpty())
                                     "原始条目 · 尚无可播放的真实选集"
-                                    else if (film.category == "电影" && detailEpisodes.isNotEmpty()) "版本" else "集数",
+                                    else if (DetailPlaybackSelection.isMovie(film) && detailEpisodes.isNotEmpty()) "版本" else "集数",
                                     fontSize = 20.sp) }
                                 if (providerFilms != null && detailEpisodes.isEmpty()) item {
                                     Text("当前影视点未返回有效的集数或线路；不会将演示集当作真实播放地址。",

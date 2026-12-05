@@ -22,6 +22,8 @@ class M424SeasonEpisodesTest {
         assertEquals(1, forced?.episode?.number)
         assertEquals("first", forced?.line?.id)
         assertEquals(1, DetailPlaybackSelection.select(after, previous, movie = true)?.episode?.number)
+        assertTrue(DetailPlaybackSelection.isMovie(film(emptyList(), "tmdb-movie-22").copy(category = "动漫")))
+        assertFalse(DetailPlaybackSelection.isMovie(film(emptyList(), "tmdb-tv-22").copy(category = "动漫")))
     }
 
     @Test fun unresolvedEpisodeStillHasItsOwnOriginalPlayableRoute() {

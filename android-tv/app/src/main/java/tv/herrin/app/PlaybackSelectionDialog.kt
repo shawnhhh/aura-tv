@@ -33,7 +33,7 @@ internal fun PlaybackSelectionDialog(
     onSelect: (Int, String) -> Unit, onDismiss: () -> Unit, reduced: Boolean = false,
     onBack: (Long?) -> Unit = { onDismiss() }
 ) {
-    val movie = film.category == "电影"
+    val movie = DetailPlaybackSelection.isMovie(film)
     val layout = remember(film) { SeasonEpisodes.fromFilm(film, allowSingleSeason = true) }
     val current = layout?.sections?.firstOrNull { section -> section.episodes.any {
         it.source.number == episode && it.lines.any { option -> option.id == line }
