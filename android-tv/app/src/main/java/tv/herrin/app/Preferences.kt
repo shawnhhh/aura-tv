@@ -73,8 +73,16 @@ class Preferences(context: Context) : FavoritesStore {
         val key = TvBoxSpiderPolicy.grantKey(root, warehouse, runtime) ?: return false
         if (!TvBoxUrl.same(root, tvBoxWarehouseUrl)) return false
         val grants = tvBoxRuntimeGrants(root)
-        if (key in grants.accepted) return false
-        prefs.edit().putStringSet("tvbox_runtime_grants", grants.accepted + key).apply()
+        val directJar = TvBoxSpiderPolicy.pinnedJar(runtime)?.takeIf { TvBoxUrl.same(root, warehouse) }
+        val updateLegacyPair = directJar != null && (
+            !TvBoxUrl.same(root, grants.legacyRoot) || directJar != TvBoxSpiderPolicy.pinnedJar(grants.legacyJar))
+        if (key in grants.accepted && !updateLegacyPair) return false
+        val edit = prefs.edit().putStringSet("tvbox_runtime_grants", grants.accepted + key)
+        // Keep the original direct-warehouse consent readable across versions.
+        // A child warehouse or a script must never overwrite the legacy pair.
+        if (updateLegacyPair) edit.putString("tvbox_trusted_spider_root", root)
+            .putString("tvbox_trusted_spider_jar", runtime)
+        edit.apply()
         return true
     }
     /** Optimization hint only: never grants permission to execute a changed Spider JAR. */

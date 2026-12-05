@@ -100,6 +100,11 @@ class EmptySpiderHomeSelectionTest {
         // Verify persisted execution consent belongs to this exact selected JAR/root.
         assertEquals(jarSpec, prefs.tvBoxTrustedSpiderJarSpec)
         assertEquals(server.url("/original.json").toString(), prefs.tvBoxTrustedSpiderRootUrl)
+        val root = prefs.tvBoxWarehouseUrl
+        val grant = requireNotNull(TvBoxSpiderPolicy.grantKey(root, root, jarSpec))
+        val grants = prefs.tvBoxRuntimeGrants(root)
+        assertTrue(grant in grants.accepted)
+        assertFalse(grants.approves(server.url("/unapproved.json").toString(), jarSpec))
         assertEquals(prefs.tvBoxWarehouseUrl, prefs.tvBoxLastWorkingRootUrl)
         assertTrue(prefs.tvBoxLastWorkingSiteId.isNotBlank())
         assertEquals(prefs.tvBoxLastWorkingSiteId, prefs.tvBoxPreferredSiteId)
