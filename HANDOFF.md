@@ -55,9 +55,9 @@
 | **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | Batch 1 代码已完成（待 Batch 5 CI 验证） |
 | **P0** | 问题 E（H-084）：个人库首次播放失败、HEVC/DTS-HD 解码兼容性及 1.25x 倍速回退 1.0x | Batch 1 代码已完成（待 Batch 5 CI 验证） |
 | **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | Batch 2 代码已完成（待 Batch 5 CI 验证） |
-| **P1** | H-074：遥控器跟手性、Compose 重组性能与冷启动 | 本轮 Batch 3 攻坚中 |
-| **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | 本轮 Batch 3 攻坚中 |
-| **P1** | 字幕黑底/重复与播放器长按快进/Back/无意义提示 | 本轮 Batch 3 攻坚中 |
+| **P1** | H-074：遥控器跟手性、Compose 重组性能与冷启动 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
+| **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
+| **P1** | 字幕黑底/重复与播放器长按快进/Back/无意义提示 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
 | **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | 本轮 Batch 4 攻坚中 |
 | **P1** | H-085～H-087：取消独立运行授权弹窗、手机扫码改 HTTP、设置输入优化 | 本轮 Batch 4 攻坚中 |
 | **P1** | 第 16 节诊断监控体系字段补齐 | 本轮 Batch 4 攻坚中 |
@@ -66,7 +66,7 @@
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **Batch 2** 代码提交（`SpiderWarmPool` max 48 温池、多站点 `NativeFongMiProxy` `siteProxies` 复用、`SpiderJarCache` 内存验证缓存、`warmDescriptors` 与 `SPIDER_RUNTIME_INIT`/`SPIDER_RUNTIME_REUSED` 指标、CMS 并发提至 6/4 及多别名回退、取消详情页播放旁转圈、点击集数立即进入 `"player"` 单一 `OneTapLoading` 生命周期、`PlaybackResolutionCache` 90s/16 条短时解析缓存），立即进入 **Batch 3**（H-074 Compose 性能、H-075～H-077 末路兼职 8 集 16 版本 / 恶搞之家多季 / 最近播放 TMDB 补全、第 13 节字幕透明底与去重及遥控交互）。
+- **当前位置**：已完成 **Batch 3** 代码提交（`TmdbBrowseSingleRail` 重组隔离、`projectedEpisodes` 稳定键控、`PersonalFilename.numberedVersion` + `PersonalMediaIndex` 兄弟目录 1080P/4K 归并持久化、`FilmMetadataEnrichment.mergeOfficialDetails` 全字段合并与最近播放 TMDB 修复、`PlaybackSubtitlePresentation` 去黑底+去重、`PlaybackBackGate` 2s 窗及弹出层单按关闭），立即进入 **Batch 4**（H-078 详情页剧集 UI、H-088 播放器多季双列面板、H-085～H-087 取消独立授权弹窗与手机纯 HTTP 扫码/设置净化、第 16 节诊断字段）。
 
 ---
 

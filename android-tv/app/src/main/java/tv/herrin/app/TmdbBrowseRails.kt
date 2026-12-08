@@ -62,137 +62,152 @@ private fun TmdbBrowsePageRails(
             pendingRow[0] = null
         }
     }
-    val specs = TmdbRailSpec.forPage(page)
-    val lists = buildList<Pair<String, List<Film>>> {
-        if (page == TmdbBrowsePage.HOME) add("recent" to recent)
-        specs.forEach { s -> add(s.key to state.row(s).entries.map { it.film }) }
+    val specs = remember(page) { TmdbRailSpec.forPage(page) }
+    val rowKeys = remember(page, specs) {
+        buildList {
+            if (page == TmdbBrowsePage.HOME) add("recent" to null as TmdbRailSpec?)
+            specs.forEach { add(it.key to it) }
+        }
     }
-    val currentLists by rememberUpdatedState(lists)
+    val hasRecent = page == TmdbBrowsePage.HOME && recent.isNotEmpty()
+    val currentLists by rememberUpdatedState(rowKeys.map { (k, spec) ->
+        k to if (spec == null) recent else state.row(spec).entries.map { it.film }
+    })
     // Restore once on entering this page, never on every normal focus change.
     var restorePending by remember { mutableStateOf(restoreFocus) }
-    val hasRecent = page == TmdbBrowsePage.HOME && recent.isNotEmpty()
     Column(Modifier.fillMaxWidth().testTag("tmdb-page-" + page.name.lowercase()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        lists.forEachIndexed { rowIndex, (key, films) ->
+        rowKeys.forEachIndexed { rowIndex, (key, spec) ->
             androidx.compose.runtime.key(key) {
-                val spec = specs.firstOrNull { it.key == key }
-                val status = spec?.let(state::row)
-                val rail = state.scrolls.getOrPut(key) { LazyListState() }
-                var focusedPoster by remember { mutableStateOf<String?>(null) }
-                var requestedForFocus by remember { mutableStateOf<String?>(null) }
-                Text(spec?.title ?: "最近播放", color = Color.White, fontSize = 18.sp,
-                    modifier = Modifier.testTag("tmdb-heading-$key"))
-                if (films.isEmpty()) {
-                    if (status?.loading == true) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else if (key == "recent" || status?.let { it.page > 0 && !it.error } == true)
-                        Text(if (key == "recent") "暂无最近播放" else "暂无影片",
-                        color = Color(0xFFB8BEC8), fontSize = 14.sp)
+                TmdbBrowseSingleRail(
+                    state = state, page = page, key = key, spec = spec, rowIndex = rowIndex,
+                    recent = recent, hasRecent = hasRecent, reduced = reduced,
+                    restorePending = restorePending,
+                    onConsumeRestore = { restorePending = null },
+                    requester = requester, onFocus = onFocus, onOpen = onOpen,
+                    scope = scope, navigation = navigation, pendingRow = pendingRow,
+                    listsProvider = { currentLists }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TmdbBrowseSingleRail(
+    state: TmdbBrowseState, page: TmdbBrowsePage, key: String, spec: TmdbRailSpec?, rowIndex: Int,
+    recent: List<Film>, hasRecent: Boolean, reduced: Boolean, restorePending: String?,
+    onConsumeRestore: () -> Unit, requester: (String) -> FocusRequester,
+    onFocus: (Film, String) -> Unit, onOpen: (Film, String) -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope, navigation: Array<Job?>, pendingRow: Array<String?>,
+    listsProvider: () -> List<Pair<String, List<Film>>>
+) {
+    val status = spec?.let(state::row)
+    val films by remember(spec, status?.entries, recent) {
+        derivedStateOf { if (spec == null) recent else status?.entries?.map { it.film }.orEmpty() }
+    }
+    val rail = state.scrolls.getOrPut(key) { LazyListState() }
+    var focusedPoster by remember { mutableStateOf<String?>(null) }
+    var requestedForFocus by remember { mutableStateOf<String?>(null) }
+    Text(spec?.title ?: "最近播放", color = Color.White, fontSize = 18.sp,
+        modifier = Modifier.testTag("tmdb-heading-$key"))
+    if (films.isEmpty()) {
+        if (status?.loading == true) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else if (key == "recent" || status?.let { it.page > 0 && !it.error } == true)
+            Text(if (key == "recent") "暂无最近播放" else "暂无影片",
+                color = Color(0xFFB8BEC8), fontSize = 14.sp)
+    }
+    LaunchedEffect(status?.unknown) {
+        val unknown = status?.unknown ?: 0
+        if (unknown > 0) HerrinPlaybackDiagnosticJournal.record("CONFIG", "RAIL_RELEASE_UNKNOWN", "COUNT=$unknown")
+    }
+    LazyRow(state = rail, modifier = Modifier.testTag("tmdb-rail-$key"),
+        contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        items(films, key = { it.id }) { film ->
+            val tag = TmdbBrowseFocus.tag(page, key, film.id, hasRecent)
+            DisposableEffect(tag) {
+                onDispose { state.attachedPosters.remove(tag) }
+            }
+            LaunchedEffect(tag, restorePending) {
+                if (tag == restorePending) {
+                    repeat(RemoteMotionPolicy.FOCUS_RETRY_FRAMES) {
+                        snapshotFlow { state.isPosterAttached(tag) }.first { it }
+                        if (runCatching { requester(tag).requestFocus() }.isSuccess)
+                            return@LaunchedEffect
+                        withFrameNanos { }
+                    }
+                    CrashJournal.browseFocus(page.name, "restore-missed", false, films.size)
                 }
-                LaunchedEffect(status?.unknown) {
-                    val unknown = status?.unknown ?: 0
-                    if (unknown > 0) HerrinPlaybackDiagnosticJournal.record("CONFIG", "RAIL_RELEASE_UNKNOWN", "COUNT=$unknown")
-                }
-                LazyRow(state = rail, modifier = Modifier.testTag("tmdb-rail-$key"),
-                    contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(films, key = { it.id }) { film ->
-                        val tag = TmdbBrowseFocus.tag(page, key, film.id, hasRecent)
-                        DisposableEffect(tag) {
-                            onDispose { state.attachedPosters.remove(tag) }
-                        }
-                        LaunchedEffect(tag, restorePending) {
-                            if (tag == restorePending) {
-                                // Data/cached IDs can outlive a LazyRow item's focus target.
-                                // Never let a detached requester crash the main UI coroutine.
-                                repeat(RemoteMotionPolicy.FOCUS_RETRY_FRAMES) {
-                                    snapshotFlow { state.isPosterAttached(tag) }.first { it }
-                                    if (runCatching { requester(tag).requestFocus() }.isSuccess)
-                                        return@LaunchedEffect
+            }
+            Poster(film, Modifier.testTag(tag).focusRequester(requester(tag))
+                .onGloballyPositioned { state.attachedPosters[tag] = true }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown &&
+                        event.nativeKeyEvent.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
+                        val up = event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP
+                        val live = listsProvider()
+                        val fromKey = if (navigation[0]?.isActive == true) pendingRow[0] ?: key else key
+                        val fromRow = live.indexOfFirst { it.first == fromKey }.takeIf { it >= 0 } ?: rowIndex
+                        val targetIndex = if (up) (fromRow - 1 downTo 0).firstOrNull { live[it].second.isNotEmpty() }
+                            else (fromRow + 1 until live.size).firstOrNull { live[it].second.isNotEmpty() }
+                        val targetKey = targetIndex?.let { live[it].first }
+                        navigation[0]?.cancel()
+                        pendingRow[0] = targetKey ?: fromKey
+                        CrashJournal.browseFocus(page.name, if (up) "up" else "down",
+                            status?.loading == true, films.size)
+                        navigation[0] = scope.launch {
+                            if (targetKey == null) {
+                                if (up && runCatching { requester("details").requestFocus() }.isFailure)
+                                    CrashJournal.browseFocus(page.name, "hero-missed", false, films.size)
+                                return@launch
+                            }
+                            repeat(12) {
+                                currentCoroutineContext().ensureActive()
+                                val targetFilms = listsProvider().firstOrNull { it.first == targetKey }?.second.orEmpty()
+                                if (targetFilms.isEmpty()) return@launch
+                                val n = 0
+                                val id = targetFilms[n].id
+                                val targetTag = TmdbBrowseFocus.tag(page, targetKey, id,
+                                    page == TmdbBrowsePage.HOME &&
+                                        listsProvider().firstOrNull { it.first == "recent" }?.second?.isNotEmpty() == true)
+                                val targetRail = state.scrolls.getOrPut(targetKey) { LazyListState() }
+                                if (targetRail.firstVisibleItemIndex != n || targetRail.firstVisibleItemScrollOffset != 0 ||
+                                    !state.isPosterAttached(targetTag)) {
+                                    targetRail.scrollToItem(n)
                                     withFrameNanos { }
                                 }
-                                CrashJournal.browseFocus(page.name, "restore-missed", false, films.size)
+                                val sameTarget = listsProvider().firstOrNull { it.first == targetKey }
+                                    ?.second?.getOrNull(n)?.id == id
+                                if (sameTarget && state.isPosterAttached(targetTag) &&
+                                    targetRail.layoutInfo.visibleItemsInfo.any { it.key == id } &&
+                                    runCatching { requester(targetTag).requestFocus() }.isSuccess)
+                                    return@launch
                             }
+                            CrashJournal.browseFocus(page.name, "target-missed",
+                                status?.loading == true, listsProvider().firstOrNull {
+                                    it.first == targetKey
+                                }?.second?.size ?: 0)
                         }
-                        Poster(film, Modifier.testTag(tag).focusRequester(requester(tag))
-                            .onGloballyPositioned { state.attachedPosters[tag] = true }
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown &&
-                                    event.nativeKeyEvent.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
-                                    val up = event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP
-                                    // Key repeats can arrive before scroll/requestFocus commits on the
-                                    // next frame. Route from that pending destination, not the old
-                                    // poster still receiving input, or Down/Up escapes to the hero.
-                                    val live = currentLists
-                                    val fromKey = if (navigation[0]?.isActive == true) pendingRow[0] ?: key else key
-                                    val fromRow = live.indexOfFirst { it.first == fromKey }.takeIf { it >= 0 } ?: rowIndex
-                                    val targetIndex = if (up) (fromRow - 1 downTo 0).firstOrNull { live[it].second.isNotEmpty() }
-                                        else (fromRow + 1 until live.size).firstOrNull { live[it].second.isNotEmpty() }
-                                    val targetKey = targetIndex?.let { live[it].first }
-                                    navigation[0]?.cancel()
-                                    pendingRow[0] = targetKey ?: fromKey
-                                    CrashJournal.browseFocus(page.name, if (up) "up" else "down",
-                                        status?.loading == true, films.size)
-                                    navigation[0] = scope.launch {
-                                        if (targetKey == null) {
-                                            // A missing next shelf is normal while TMDB loads or fails.
-                                            // Never send focus to a detached button.
-                                            if (up && runCatching { requester("details").requestFocus() }.isFailure)
-                                                CrashJournal.browseFocus(page.name, "hero-missed", false, films.size)
-                                            return@launch
-                                        }
-                                        // A row can be replaced/emptied after the key event and
-                                        // before scroll/layout completes. Retry boundedly using the
-                                        // CURRENT entry ID, not a captured stale requester.
-                                        repeat(12) {
-                                            currentCoroutineContext().ensureActive()
-                                            val targetFilms = currentLists.firstOrNull { it.first == targetKey }?.second.orEmpty()
-                                            if (targetFilms.isEmpty()) return@launch
-                                            val n = 0
-                                            val id = targetFilms[n].id
-                                            val targetTag = TmdbBrowseFocus.tag(page, targetKey, id,
-                                                page == TmdbBrowsePage.HOME &&
-                                                    currentLists.firstOrNull { it.first == "recent" }?.second?.isNotEmpty() == true)
-                                            val targetRail = state.scrolls.getOrPut(targetKey) { LazyListState() }
-                                            // scrollToItem can suspend or be cancelled on category change.
-                                            if (targetRail.firstVisibleItemIndex != n || targetRail.firstVisibleItemScrollOffset != 0 ||
-                                                !state.isPosterAttached(targetTag)) {
-                                                targetRail.scrollToItem(n)
-                                                withFrameNanos { }
-                                            }
-                                            val sameTarget = currentLists.firstOrNull { it.first == targetKey }
-                                                ?.second?.getOrNull(n)?.id == id
-                                            if (sameTarget && state.isPosterAttached(targetTag) &&
-                                                targetRail.layoutInfo.visibleItemsInfo.any { it.key == id } &&
-                                                runCatching { requester(targetTag).requestFocus() }.isSuccess)
-                                                return@launch
-                                        }
-                                        CrashJournal.browseFocus(page.name, "target-missed",
-                                            status?.loading == true, currentLists.firstOrNull {
-                                                it.first == targetKey
-                                            }?.second?.size ?: 0)
-                                    }
-                                    true
-                                } else false
-                            }, reduced, onFocus = { restorePending = null; requestedForFocus = null; focusedPoster = film.id; state.focus(key); onFocus(film, tag) }, onClick = { onOpen(film, tag) })
-                    }
-                    if (films.isNotEmpty() && status?.loading == true) item(key = "loading") {
-                        CircularProgressIndicator(Modifier.size(20.dp).testTag("tmdb-loading-$key"), strokeWidth = 2.dp)
-                    }
-                }
-                if (spec != null) LaunchedEffect(spec, rail) {
-                    snapshotFlow {
-                        val current = state.row(spec)
-                        val last = rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                        val focused = focusedPoster
-                        Triple(current, last, focused)
-                    }.collect { (current, last, focused) ->
-                        if (current.entries.isNotEmpty() && focused != null && requestedForFocus != focused &&
-                            current.entries.takeLast(3).any { it.film.id == focused } &&
-                            last >= (current.entries.size - 3).coerceAtLeast(0) &&
-                            current.hasMore && !current.loading && !current.error) {
-                            requestedForFocus = focused
-                            state.more(spec)
-                        }
-                    }
-                }
+                        true
+                    } else false
+                }, reduced, onFocus = { onConsumeRestore(); requestedForFocus = null; focusedPoster = film.id; state.focus(key); onFocus(film, tag) }, onClick = { onOpen(film, tag) })
+        }
+        if (films.isNotEmpty() && status?.loading == true) item(key = "loading") {
+            CircularProgressIndicator(Modifier.size(20.dp).testTag("tmdb-loading-$key"), strokeWidth = 2.dp)
+        }
+    }
+    if (spec != null) LaunchedEffect(spec, rail) {
+        snapshotFlow {
+            val current = state.row(spec)
+            val last = rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val focused = focusedPoster
+            Triple(current, last, focused)
+        }.collect { (current, last, focused) ->
+            if (current.entries.isNotEmpty() && focused != null && requestedForFocus != focused &&
+                current.entries.takeLast(3).any { it.film.id == focused } &&
+                last >= (current.entries.size - 3).coerceAtLeast(0) &&
+                current.hasMore && !current.loading && !current.error) {
+                requestedForFocus = focused
+                state.more(spec)
             }
         }
     }

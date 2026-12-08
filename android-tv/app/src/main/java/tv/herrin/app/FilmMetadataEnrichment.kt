@@ -80,7 +80,18 @@ internal object FilmMetadataEnrichment {
      * of the current node, file ID, picker selection or watching position. */
     fun mergeOfficialDetails(current: Film, official: Film): Film {
         if (current.id != official.id || !current.id.startsWith("tmdb-")) return current
+        val replaceSubtitle = official.subtitle.isNotBlank() &&
+            (current.subtitle.isBlank() || current.subtitle.startsWith("第") || current.metadataSource != "TMDB")
         return current.copy(
+            title = if (current.title.isBlank() || current.metadataSource != "TMDB") official.title.ifBlank { current.title } else current.title,
+            subtitle = if (replaceSubtitle) official.subtitle else current.subtitle,
+            category = if (current.category.isBlank() || current.metadataSource != "TMDB") official.category.ifBlank { current.category } else current.category,
+            year = official.year.ifBlank { current.year },
+            genres = official.genres.ifEmpty { current.genres },
+            ratingValue = official.ratingValue ?: current.ratingValue,
+            ratingProvider = official.ratingProvider ?: current.ratingProvider,
+            metadataSource = official.metadataSource ?: current.metadataSource,
+            tmdbTvId = official.tmdbTvId ?: current.tmdbTvId,
             synopsis = official.synopsis.ifBlank { current.synopsis },
             artworkUrl = official.artworkUrl ?: current.artworkUrl,
             backdropUrl = official.backdropUrl ?: current.backdropUrl,

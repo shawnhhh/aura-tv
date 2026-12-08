@@ -9,7 +9,7 @@ internal class PlaybackBackGate {
 
     fun press(downTime: Long?, now: Long, closeTopLayer: () -> Unit, exit: () -> Unit) {
         if (exited || !accept(downTime, now)) return
-        if (firstPressAt?.let { now - it in 0..500 } == true) {
+        if (firstPressAt?.let { now - it in 0..2_000 } == true) {
             firstPressAt = null
             exited = true
             exit()

@@ -2478,7 +2478,10 @@ private fun Herrin(startup: StartupPresentation) {
         if (screen != "detail" || !filmId.startsWith("tmdb-") ||
             metadataToken.isBlank())
             return@LaunchedEffect
-        val filmToEnrich = tmdbState.tmdbResolved[filmId] ?: (tmdbState.tmdbBrowseIndex + tmdbState.tmdbTop250Films).firstOrNull { it.id == filmId }
+        val filmToEnrich = tmdbState.tmdbResolved[filmId]
+            ?: detailOrigin?.takeIf { it.id == filmId }
+            ?: (tmdbState.tmdbBrowseIndex + tmdbState.tmdbTop250Films + recentIndexFilms + personalBrowseFilms)
+                .firstOrNull { it.id == filmId }
             ?: return@LaunchedEffect
         CrashJournal.stage("DETAIL")
         val detailed = try { tmdbDiscovery.detail(filmToEnrich, metadataToken) }
@@ -3053,7 +3056,7 @@ private fun Herrin(startup: StartupPresentation) {
     val directCmsHit = originalCmsLayout?.readyHit(readyHit?.key) != null
     val personalDetail = readyHit?.node?.bundledPersonalLayout == true || film.id.startsWith("personal-")
     val directIndexedHit = localIndexLayout?.readyHit(readyHit?.key) != null
-    val projectedEpisodes = remember(film.playbackEpisodes, readyHit, localIndexLayout, screen) {
+    val projectedEpisodes = remember(film.playbackEpisodes, readyHit?.key, readyHit?.episodes, directIndexedHit, directCmsHit, screen) {
         if (screen == "detail" && readyHit != null) {
             if (directIndexedHit || directCmsHit) readyHit.movie.film.playbackEpisodes else readyHit.previewEpisodes()
         } else film.playbackEpisodes
@@ -3807,6 +3810,10 @@ private fun Herrin(startup: StartupPresentation) {
     fun playerBack(downTime: Long? = null, closeTopLayer: () -> Unit = {}) {
         if (screen != "player") return
         val key = downTime ?: (context as? MainActivity)?.dispatchingBackKey
+        if (playbackPicker != null) {
+            if (playerBackGate.accept(key, SystemClock.uptimeMillis())) playbackPicker = null
+            return
+        }
         playerBackGate.press(key, SystemClock.uptimeMillis(), closeTopLayer) {
             playbackPicker = null
             back()

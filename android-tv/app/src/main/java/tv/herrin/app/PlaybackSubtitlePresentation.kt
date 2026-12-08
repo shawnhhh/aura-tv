@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -19,9 +20,25 @@ internal object PlaybackSubtitlePresentation {
     fun configure(view: PlayerView) {
         view.subtitleView?.apply {
             setStyle(style)
-            setApplyEmbeddedStyles(true)
-            setApplyEmbeddedFontSizes(true)
+            setApplyEmbeddedStyles(false)
+            setApplyEmbeddedFontSizes(false)
         }
+    }
+
+    /** Deduplicate identical simultaneous text cues (common in muxed WebDAV SRT/ASS)
+     * without stripping distinct bilingual lines, bitmap cues, or any subtitle track. */
+    fun deduplicate(cues: List<Cue>): List<Cue> {
+        if (cues.size <= 1) return cues
+        val seenText = hashSetOf<String>()
+        val result = ArrayList<Cue>(cues.size)
+        for (cue in cues) {
+            val text = cue.text?.toString()?.trim()
+            if (cue.bitmap == null && !text.isNullOrEmpty()) {
+                if (!seenText.add(text)) continue
+            }
+            result.add(cue)
+        }
+        return result
     }
 
     fun avoidControls(view: PlayerView, tracks: Tracks, controlsVisible: Boolean) {

@@ -309,9 +309,32 @@ internal class PersonalMediaIndex(context: Context) : SQLiteOpenHelper(context.a
             if (files.map { it.second.episode }.distinct().size < 2) continue
             val (tmdb, root, _) = source
             val prefix = "$root/"
-            val known = rows("""SELECT season,episode,metadata,type FROM media
+            val knownRows = rows("""SELECT path,season,episode,metadata,type FROM media
                 WHERE folder=? AND status='available' AND tmdb=? AND season>=0 AND episode>0
                 AND substr(path,1,length(?))=?""", arrayOf(folder.id, tmdb.toString(), prefix, prefix))
+                .ifEmpty {
+                    val targetWorkTitle = PersonalFilename.versionWorkTitle(root)
+                    val targetGrandparent = root.substringBeforeLast('/', "")
+                    if (targetWorkTitle.length < 2) emptyList()
+                    else rows("""SELECT path,season,episode,metadata,type FROM media
+                        WHERE folder=? AND status='available' AND tmdb=? AND season>=0 AND episode>0""",
+                        arrayOf(folder.id, tmdb.toString())).filter { peer ->
+                        val peerPath = peer.getString("path")
+                        val peerDir = peerPath.substringBeforeLast('/', "")
+                        val peerParent = peerDir.substringBeforeLast('/', "")
+                        val peerWorkRoot = if (PersonalFilename.isSeasonFolderName(peerDir.substringAfterLast('/'))) {
+                            peerParent
+                        } else {
+                            peerDir
+                        }
+                        val peerGrandparent = peerWorkRoot.substringBeforeLast('/', "")
+                        // Allow sibling version folders ("末路兼职 1080P/" vs "末路兼职 4K/")
+                        // sharing the same grandparent and canonical title, never unrelated works.
+                        (peerWorkRoot == root || peerGrandparent == targetGrandparent || peerDir == targetGrandparent) &&
+                            PersonalFilename.versionWorkTitle(peerWorkRoot) == targetWorkTitle
+                    }
+                }
+            val known = knownRows
                 .filter { row ->
                     val metadata = runCatching { JSONObject(row.optString("metadata")) }.getOrDefault(JSONObject())
                     metadata.optString("identityType", row.optString("type")) in setOf("tv", "anime")

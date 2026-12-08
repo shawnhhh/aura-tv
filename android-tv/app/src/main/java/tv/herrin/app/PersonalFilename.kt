@@ -45,19 +45,41 @@ internal object PersonalFilename {
             !seasonCollection.matches(name)
     }
 
-    /** Pure numbered files in a quality subfolder are only candidates. The index
-     * must independently prove that the same work has the corresponding season. */
+    private val versionFolderQuality = Regex("""(?i)(?:^|[ ._\[\]-])(?:4k|[0-9]{3,4}p|uhd|hdr10(?:p|\+)?|hdr|dv|杜比视界|杜比視界|高[清畫画]|收藏版|原盘|原盤|中文字幕|中字|内嵌)(?:[ ._\[\]-]|$)""")
+
+    /** Pure numbered files in a quality subfolder or versioned work directory are only
+     * candidates. The index must independently prove that the same work has the corresponding season. */
     fun numberedVersion(path: String): NumberedVersion? {
         val name = path.substringAfterLast('/')
         val directory = path.substringBeforeLast('/', "")
         val parent = directory.substringBeforeLast('/', "")
-        val number = numeric.matchEntire(normalized(name.substringBeforeLast('.')))
-            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..999 } ?: return null
-        if (parent.isBlank() || !qualityFolder.matches(normalized(directory.substringAfterLast('/')))) return null
+        val stem = normalized(name.substringBeforeLast('.'))
+        val dirTail = normalized(directory.substringAfterLast('/'))
+        val number = numeric.matchEntire(stem)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..999 }
+            ?: run {
+                val stripped = clean(stem)
+                numeric.matchEntire(stripped)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..999 }
+            } ?: return null
+        val isQualityDir = qualityFolder.matches(dirTail) || releaseOnly.matches(dirTail) ||
+            versionFolderQuality.containsMatchIn(dirTail)
+        if (!isQualityDir) return null
+        val workRoot = if (parent.isNotBlank() && (qualityFolder.matches(dirTail) || releaseOnly.matches(dirTail))) {
+            parent
+        } else {
+            directory
+        }
         val parsed = parse(name, directory)
         if (parsed.episode != null || parsed.season != null || parsed.workPath == null) return null
-        return NumberedVersion(parent, directory, number)
+        return NumberedVersion(workRoot, directory, number)
     }
+
+    internal fun isSeasonFolderName(name: String): Boolean {
+        val value = normalized(name)
+        return folderSeason(value) != null || titledSeason(value) != null
+    }
+
+    internal fun versionWorkTitle(workFolder: String): String =
+        ArtworkTitle.normalize(PersonalMediaMatching.canonical(clean(workFolder.substringAfterLast('/'))))
 
     fun parse(name: String, parentPath: String): PersonalStoragePolicy.Name {
         val raw = normalized(name.substringBeforeLast('.'))

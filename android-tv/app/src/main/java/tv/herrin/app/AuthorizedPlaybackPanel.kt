@@ -217,11 +217,22 @@ private fun AuthorizedPlaybackSession(
     var kernelFirstFrame by remember(playback) { mutableStateOf(false) }
     val displayPlayer = remember(playback) { mutableStateOf(playback.player) }
     var currentMediaSession by remember(playback) { mutableStateOf<MediaSession?>(null) }
+    val activePlayerView = remember(playback) { arrayOfNulls<PlayerView>(1) }
     val decoderEvidence = remember(playback) { PlaybackDecoderEvidence(media.diagnosticSessionId) }
     val player = remember(playback, displayPlayer.value) {
         journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime())
         displayPlayer.value.apply {
             val events = object : Player.Listener {
+                override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                    if (cueGroup.cues.size > 1) {
+                        val deduped = PlaybackSubtitlePresentation.deduplicate(cueGroup.cues)
+                        if (deduped.size < cueGroup.cues.size) {
+                            activePlayerView[0]?.let { view ->
+                                view.post { view.subtitleView?.setCues(deduped) }
+                            }
+                        }
+                    }
+                }
                 override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
                     uiEpoch++
                 }
@@ -526,15 +537,20 @@ private fun AuthorizedPlaybackSession(
         if (playback.isClosed) return
         if (onRemoteBack != null) {
             resetHoldSeek()
-            onRemoteBack(physicalKey, closePanel ?: {
-                when {
-                    showVerification -> showVerification = false
-                    controlsVisible -> {
-                        controlsVisible = false
-                        playerRootFocus.requestFocus()
-                    }
-                }
-            })
+            val dismissLayer: (() -> Unit)? = when {
+                closePanel != null -> closePanel
+                showVerification -> ({ showVerification = false })
+                controlsVisible -> ({
+                    controlsVisible = false
+                    playerRootFocus.requestFocus()
+                })
+                else -> null
+            }
+            if (dismissLayer != null) {
+                if (backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) dismissLayer()
+            } else {
+                onRemoteBack(physicalKey) { }
+            }
             return
         }
         if (!backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) return
@@ -691,13 +707,14 @@ private fun AuthorizedPlaybackSession(
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 setPadding(0, 0, 0, 0)
                 PlaybackSubtitlePresentation.configure(this)
+                activePlayerView[0] = this
             } },
             update = {
                 it.resizeMode = viewportMode.resizeMode
                 if (playback.whole) playback.bind(it) else it.player = player
                 PlaybackSubtitlePresentation.avoidControls(it, subtitleTracks, controlsVisible && !isLive)
             },
-            onRelease = { playback.unbind(it); it.subtitleView?.setCues(emptyList()) },
+            onRelease = { if (activePlayerView[0] === it) activePlayerView[0] = null; playback.unbind(it); it.subtitleView?.setCues(emptyList()) },
             modifier = Modifier.fillMaxSize()
         )
         }

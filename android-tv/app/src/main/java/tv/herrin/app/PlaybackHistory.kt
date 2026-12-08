@@ -33,7 +33,15 @@ class PlaybackHistory(private val context: Context) {
             next.put(entries.getJSONObject(i))
         val ordered = (0 until next.length()).map { next.getJSONObject(it) }.sortedByDescending { it.optLong("at") }
         prefs.edit().putString("recent-index", org.json.JSONArray(ordered).toString()).apply()
-        try { snapshots.save("history-index", id, listOf(film)) } catch (_: java.io.IOException) {
+        try {
+            val existing = snapshots.load("history-index", id).firstOrNull()
+            val toSave = if (existing != null && existing.id == film.id &&
+                film.id.startsWith("tmdb-") && existing.metadataSource == "TMDB" &&
+                (film.actors.isEmpty() || film.backdropUrl == null)) {
+                FilmMetadataEnrichment.mergeOfficialDetails(film, existing)
+            } else film
+            snapshots.save("history-index", id, listOf(toSave))
+        } catch (_: java.io.IOException) {
             HerrinPlaybackDiagnosticJournal.record("RECOVERY", "HISTORY_INDEX_WRITE_FAILED")
         }
     }
