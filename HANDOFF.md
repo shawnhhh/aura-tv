@@ -51,10 +51,10 @@
 | --- | --- | --- |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），采用兼容开源 FFmpeg PCM 增强方案并保留严格依赖门禁 |
 | **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | Batch 1 代码已完成（待 Batch 5 CI 验证） |
-| **P0** | 问题 C（H-073、H-079）：Spider 302 次重复初始化/仅 6 次复用、节点搜索慢与检出率低 | 本轮 Batch 2 攻坚中 |
+| **P0** | 问题 C（H-073、H-079）：Spider 302 次重复初始化/仅 6 次复用、节点搜索慢与检出率低 | Batch 2 代码已完成（待 Batch 5 CI 验证） |
 | **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | Batch 1 代码已完成（待 Batch 5 CI 验证） |
 | **P0** | 问题 E（H-084）：个人库首次播放失败、HEVC/DTS-HD 解码兼容性及 1.25x 倍速回退 1.0x | Batch 1 代码已完成（待 Batch 5 CI 验证） |
-| **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | 本轮 Batch 2 攻坚中 |
+| **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | Batch 2 代码已完成（待 Batch 5 CI 验证） |
 | **P1** | H-074：遥控器跟手性、Compose 重组性能与冷启动 | 本轮 Batch 3 攻坚中 |
 | **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | 本轮 Batch 3 攻坚中 |
 | **P1** | 字幕黑底/重复与播放器长按快进/Back/无意义提示 | 本轮 Batch 3 攻坚中 |
@@ -66,7 +66,7 @@
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **Batch 1** 代码提交（FFmpeg `media3-ffmpeg-decoder:1.9.0+1`、`SwitchableAudioSink` + `PlayerManager` H-084 PCM 倍速防回退、3003 代理错误载荷拦截与格式重试、B2 `PlaybackAttemptSnapshot` + `stillOwns` 坐标容错、百度 SVIP 画质排序与跨源 Header 区分、授权弹窗合作关闭与 2.5s watchdog、个人库冷启 NAS 重试），立即进入 **Batch 2**（Spider 温池多站点复用、并发搜索调度、详情点击直达播放器单一加载流 H-080～H-083）。
+- **当前位置**：已完成 **Batch 2** 代码提交（`SpiderWarmPool` max 48 温池、多站点 `NativeFongMiProxy` `siteProxies` 复用、`SpiderJarCache` 内存验证缓存、`warmDescriptors` 与 `SPIDER_RUNTIME_INIT`/`SPIDER_RUNTIME_REUSED` 指标、CMS 并发提至 6/4 及多别名回退、取消详情页播放旁转圈、点击集数立即进入 `"player"` 单一 `OneTapLoading` 生命周期、`PlaybackResolutionCache` 90s/16 条短时解析缓存），立即进入 **Batch 3**（H-074 Compose 性能、H-075～H-077 末路兼职 8 集 16 版本 / 恶搞之家多季 / 最近播放 TMDB 补全、第 13 节字幕透明底与去重及遥控交互）。
 
 ---
 

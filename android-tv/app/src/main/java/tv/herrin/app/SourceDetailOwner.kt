@@ -6,7 +6,7 @@ internal data class SourceDetailOwner(
 ) {
     fun accepts(currentFilm: String, screen: String, foreground: Boolean, currentSelection: Int,
                 currentSourceEpoch: Int, currentConsent: Long, currentRevision: String?): Boolean =
-        currentFilm == film && screen in setOf("detail","play-intent") && foreground &&
+        currentFilm == film && screen in setOf("detail", "play-intent", "player") && foreground &&
             currentSelection == selection && currentSourceEpoch == sourceEpoch &&
             currentConsent == consent && currentRevision == revision
 }

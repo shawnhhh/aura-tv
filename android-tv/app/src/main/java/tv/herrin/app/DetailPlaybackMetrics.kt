@@ -31,5 +31,8 @@ internal class DetailPlaybackTimeline(private val clock: () -> Long, private val
 internal object DetailPlaybackMetrics {
     val timeline = DetailPlaybackTimeline(android.os.SystemClock::elapsedRealtime) { code, ms ->
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", code, "MS=${ms}")
+        if (code == "CLICK_TO_FIRST_FRAME") {
+            RuntimeDiagnostics.record("PLAYBACK", "CLICK_TO_FIRST_FRAME_MS", "MS" to ms)
+        }
     }
 }

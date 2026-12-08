@@ -25,12 +25,20 @@ internal class HerrinTvBoxCmsSource(
 
     private suspend fun searchInternal(identity: HerrinFilmIdentity, strict: Boolean): List<HerrinSourceMovie> {
         val titles = identity.names.map(ArtworkTitle::searchQuery).filter { it.length in 2..120 }
-            .distinctBy(ArtworkTitle::normalize)
+            .distinctBy(ArtworkTitle::normalize).take(3)
         val matches = linkedMapOf<String, HerrinSourceMovie>()
+        var completed = 0
+        var lastError: SourceCandidateFailure? = null
         for (name in titles) {
             val result = repo.search(site, name, allowHttp)
-            if(result is TvBoxVodResult.Error && result.httpCode!=null)throw SourceHttpFailure(result.httpCode,result.retryAfterMs)
-            if (result !is TvBoxVodResult.Ready) throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.ERROR)
+            if (result is TvBoxVodResult.Error && result.httpCode != null) {
+                throw SourceHttpFailure(result.httpCode, result.retryAfterMs)
+            }
+            if (result !is TvBoxVodResult.Ready) {
+                lastError = SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.ERROR)
+                continue
+            }
+            completed++
             DiscoveryProtocolTrace.record(site.key, "CMS_SEARCH", result.films.size, result.films.size, name)
             for (film in result.films) {
                 val categoryType = ArtworkTitle.identify(film).mediaType ?: identity.mediaType
@@ -44,6 +52,7 @@ internal class HerrinTvBoxCmsSource(
             }
             if (matches.values.any { HerrinFilmIdentityMatch.matches(identity, it) }) break
         }
+        if (completed == 0 && lastError != null) throw lastError
         val candidates = matches.values
         // Reserve the bounded candidate set for matches first, but retain provider
         // response order in discovery (strict callers still receive ranked results).

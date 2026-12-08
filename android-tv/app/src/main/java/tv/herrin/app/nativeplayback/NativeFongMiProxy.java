@@ -41,6 +41,8 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     private volatile String token;
     private final SpiderCallback siteProxy;
     private final SpiderCallback staticJarProxy;
+    private final java.util.concurrent.ConcurrentHashMap<String, SpiderCallback> siteProxies =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private volatile java.util.List<StaticOrigin> inheritedStaticOrigins = java.util.List.of();
     // Init may cache a site-free URL before the first play. Its origin is
     // evidence for reminting inside this exact approved JAR, not a valid
@@ -88,9 +90,27 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         this.siteKey = siteKey;
         this.siteProxy = siteProxy;
         this.staticJarProxy = staticJarProxy;
+        this.siteProxies.put(siteKey, siteProxy);
         renewPlaybackCapability();
         start(SOCKET_READ_TIMEOUT, true);
         initialStaticOrigin = staticJarProxy == null ? null : new StaticOrigin(port(), token);
+    }
+
+    public void registerSite(String key, SpiderCallback callback) {
+        if (key == null || key.trim().isEmpty() || key.length() > 128 || callback == null) {
+            throw new IllegalArgumentException("Approved Spider site required");
+        }
+        siteProxies.put(key, callback);
+    }
+
+    public void unregisterSite(String key) {
+        if (key != null && !siteKey.equals(key)) {
+            siteProxies.remove(key);
+        }
+    }
+
+    public boolean hasSite(String key) {
+        return key != null && siteProxies.containsKey(key);
     }
 
     public int port() { return getListeningPort(); }
@@ -106,8 +126,12 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         return "http://127.0.0.1:" + port() + "/proxy?session=" + token;
     }
     public String siteUrl() {
+        return siteUrl(siteKey);
+    }
+    public String siteUrl(String targetSiteKey) {
+        String effective = (targetSiteKey != null && !targetSiteKey.isBlank()) ? targetSiteKey : siteKey;
         return baseUrl() + "&do=jar&siteKey=" +
-            URLEncoder.encode(siteKey, StandardCharsets.UTF_8);
+            URLEncoder.encode(effective, StandardCharsets.UTF_8);
     }
 
     public interface Diagnostic {
@@ -149,14 +173,14 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         String supplied = params.remove("session");
         if (!validToken(supplied)) return error(Response.Status.FORBIDDEN);
         String selectedSite = params.get("siteKey");
-        if (selectedSite != null && !siteKey.equals(selectedSite)) {
+        if (selectedSite != null && !siteProxies.containsKey(selectedSite)) {
             return error(Response.Status.FORBIDDEN);
         }
         if ("/health".equals(path)) {
-            if (!siteKey.equals(selectedSite)) return error(Response.Status.FORBIDDEN);
+            if (selectedSite == null || !siteProxies.containsKey(selectedSite)) return error(Response.Status.FORBIDDEN);
             return NanoHTTPD.newFixedLengthResponse(Response.Status.NO_CONTENT, "text/plain", "");
         }
-        SpiderCallback callback = selectedSite == null ? staticJarProxy : siteProxy;
+        SpiderCallback callback = selectedSite == null ? staticJarProxy : siteProxies.get(selectedSite);
         if (callback == null) return error(Response.Status.FORBIDDEN);
         // FongMi forwards HTTP headers as Spider arguments, but host auth
         // cannot be overridden by a forged header.
@@ -167,7 +191,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
         }
         try {
-            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied, session.getMethod() == Method.HEAD);
+            String requestSite = selectedSite != null ? selectedSite : siteKey;
+            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied,
+                session.getMethod() == Method.HEAD, requestSite);
             if (!validToken(supplied)) {
                 // An in-flight callback must not return a playlist signed for the new player.
                 if (response != null && response.length > 2 && response[2] instanceof InputStream input)
@@ -196,7 +222,8 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
      * leave binary MP4/MKV/TS media untouched, while rejecting disguised error
      * pages (HTML/JSON/XML/empty) before Media3 hits a 3003 parsing error.
      */
-    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability, boolean isHead) throws Exception {
+    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability,
+                                boolean isHead, String activeSiteKey) throws Exception {
         if (isHead || response == null || response.length < 3 ||
             !(response[0] instanceof Integer) || ((Integer) response[0]) != 200 ||
             !(response[1] instanceof String) || !(response[2] instanceof InputStream)) {
@@ -242,7 +269,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
                 }
                 copy[3] = cleaned;
             }
-            return rewriteHls(copy, headers, capability, false);
+            return rewriteHls(copy, headers, capability, false, activeSiteKey);
         }
         // Peek up to 512 bytes so leading whitespace/BOM or error envelopes are
         // classified accurately without consuming binary MP4/MKV/TS streams.
@@ -326,7 +353,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         String rewritten;
         synchronized (this) {
             if (!validToken(capability)) throw new IOException("Playback capability retired");
-            rewritten = NativeFongMiHls.rewrite(playlist, siteKey, this);
+            rewritten = NativeFongMiHls.rewrite(playlist, activeSiteKey, this);
         }
         if (rewritten == null) {
             diagnosticFailure("HLS_MANIFEST_REJECTED");

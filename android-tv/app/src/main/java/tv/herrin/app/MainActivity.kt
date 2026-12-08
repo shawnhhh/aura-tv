@@ -549,6 +549,7 @@ private fun Herrin(startup: StartupPresentation) {
     var pendingLiveSearchFocus by remember { mutableStateOf(false) }
     val prefs = remember(startup.preferences) { requireNotNull(startup.preferences) }
     val uiScope = rememberCoroutineScope()
+    val resolutionCache = remember { PlaybackResolutionCache() }
     var lanConfigOpen by remember { mutableStateOf(false) }
     val phoneLifetime = remember { LanConfigLifetime() }
     val phoneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -1631,8 +1632,9 @@ private fun Herrin(startup: StartupPresentation) {
         }
         tmdbState.tmdbDiscoveryStatus = tmdbState.tmdbTop250Status
     }
-    LaunchedEffect(screen, filmId, tmdbState.discoverySelectionEpoch, personalSourceConfigEpoch, tvBoxSingle, tmdbState.sourceForeground) {
-        val selection = tmdbState.discoverySelection?.takeIf { screen in setOf("detail", "play-intent") && tmdbState.sourceForeground && it.first == filmId }
+    val activeDetailOrPlayer = screen in setOf("detail", "play-intent", "player")
+    LaunchedEffect(activeDetailOrPlayer, filmId, tmdbState.discoverySelectionEpoch, personalSourceConfigEpoch, tvBoxSingle, tmdbState.sourceForeground) {
+        val selection = tmdbState.discoverySelection?.takeIf { activeDetailOrPlayer && tmdbState.sourceForeground && it.first == filmId }
             ?: return@LaunchedEffect
         tmdbState.discoverySelection = null
         val targetFilmId = selection.first
@@ -1649,7 +1651,7 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.discoverySelectionEpoch, personalSourceConfigEpoch,
             spiderBridge.configurationTicket(), tmdbState.discoveredSources[targetFilmId]?.revision)
         fun stopFailedPlayIntent() {
-            if (screen != "play-intent" || filmId != targetFilmId) return
+            if (screen !in setOf("play-intent", "player") || filmId != targetFilmId) return
             tmdbState.discoveryRecovery = null
             tmdbState.resumeSourceFilm = null
             showPlaybackFailure = true
@@ -1755,7 +1757,7 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.tmdbResolved[targetFilmId] = currentMetadata.copy(cmsVodId = detailed.cmsVodId,
                 spiderVodId = detailed.spiderVodId, playbackEpisodes = detailed.playbackEpisodes,
                 episodes = detailed.playbackEpisodes.size)
-            val playbackResume = if (screen == "detail" && tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket)) {
+            val playbackResume = if (screen in setOf("detail", "player") && tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket)) {
                 val bound = tmdbState.tmdbResolved[targetFilmId]
                 withContext(Dispatchers.IO) {
                     bound?.let { watchHistory.resolveIndexed(it, catalogScope,
@@ -1809,7 +1811,7 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused =
                 screen == "play-intent" && hit.node.type == HerrinSourceType.TVBOX_SPIDER
             HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_DETAIL_READY", "EPISODES=${detailed.playbackEpisodes.size}")
-            if (screen == "detail" && tmdbState.consumeDiscoveryPlay(targetFilmId, hit.key, detailTicket)) {
+            if (screen in setOf("detail", "play-intent", "player") && tmdbState.consumeDiscoveryPlay(targetFilmId, hit.key, detailTicket)) {
                 // Preserve the user's exact line and episode. The history
                 // position can follow that same episode across an authorized rebind.
                 if (playbackResume != null && playbackResume.first.episode == episode) {
@@ -1817,7 +1819,7 @@ private fun Herrin(startup: StartupPresentation) {
                         targetFilmId, episode, line, playbackResume.second)
                 }
                 tmdbState.sourceDiscoveries[targetFilmId]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
-                screen = "player"
+                if (screen != "player") screen = "player"
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
         } catch (failure: Exception) {
@@ -2909,8 +2911,26 @@ private fun Herrin(startup: StartupPresentation) {
                     }
                 }
             }
-            val parsed = spiderBridge.play(playableFilm, episode, line, tvBoxAllowHttp,
-                foregroundPlayback = true)
+            val activeSiteKey = playableFilm.spiderOrigin?.site?.takeIf { it.isNotBlank() }
+                ?: spiderBridge.approvedActiveSiteKey()
+            val cacheKey = if (playerRetryEpoch == 0L && !playableFilm.spiderVodId.isNullOrBlank() &&
+                !playableFilm.spiderOrigin?.site.isNullOrBlank()) {
+                PlaybackResolutionCache.Key(
+                    sourceOrigin = playableFilm.spiderOrigin?.runtime.orEmpty(),
+                    siteKey = playableFilm.spiderOrigin?.site.orEmpty(),
+                    vodId = playableFilm.spiderVodId.orEmpty(),
+                    episodeNumber = episode,
+                    lineId = line,
+                    accountEpoch = selectionConsent,
+                    proxySessionToken = ""
+                )
+            } else null
+            val cachedReady = cacheKey?.let { resolutionCache.get(it) }
+            val parsed = if (cachedReady != null) {
+                PlaybackResult.Ready(cachedReady)
+            } else {
+                spiderBridge.play(playableFilm, episode, line, tvBoxAllowHttp, foregroundPlayback = true)
+            }
             spiderResolved = if(parsed is PlaybackResult.Ready && parsed.media.kernelPlayback != null) {
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "KERNEL_MEDIA_VALIDATION_DEFERRED")
                 parsed
@@ -2918,11 +2938,11 @@ private fun Herrin(startup: StartupPresentation) {
                 var verifiedMedia = parsed.media
                 var rejected = "MEDIA_PROBE_REJECTED"
                 val admitted = withContext(Dispatchers.IO) {
-                    SelectedSpiderPlayback.admit(parsed.media, spiderBridge.approvedActiveSiteKey(),
+                    SelectedSpiderPlayback.admit(parsed.media, activeSiteKey,
                         remoteProbe = { media ->
                             val validation = withTimeoutOrNull(4_000) {
                                 HerrinRemoteMediaProbe(authorizeLocal = { candidate ->
-                                    FongMiSessionAuthorization.isApproved(candidate, spiderBridge.approvedActiveSiteKey())
+                                    FongMiSessionAuthorization.isApproved(candidate, activeSiteKey)
                                 }, evidence = { code, detail -> HerrinPlaybackDiagnosticJournal.record("SOURCE", code, detail, diagnosticSession) }).prepareRemote(media)
                             }
                             rejected = "MEDIA_PROBE_${validation?.first?.name ?: "PROBE_TIMEOUT"}"
@@ -2933,10 +2953,18 @@ private fun Herrin(startup: StartupPresentation) {
                             HerrinPlaybackDiagnosticJournal.record("SOURCE", code, "", diagnosticSession)
                         })
                 }
-                if (!admitted) HerrinPlaybackDiagnosticJournal.record("SOURCE", "MEDIA_PROBE_REJECTED", "", diagnosticSession)
+                if (!admitted) {
+                    cacheKey?.let { resolutionCache.invalidate(it) }
+                    HerrinPlaybackDiagnosticJournal.record("SOURCE", "MEDIA_PROBE_REJECTED", "", diagnosticSession)
+                } else if (cachedReady == null && cacheKey != null) {
+                    resolutionCache.put(cacheKey, verifiedMedia)
+                }
                 if(admitted) PlaybackResult.Ready(verifiedMedia) else
                     PlaybackResult.Unavailable(rejected)
-            } else parsed
+            } else {
+                cacheKey?.let { resolutionCache.invalidate(it) }
+                parsed
+            }
             // Record in the UI process: the :spider worker has a separate
             // in-memory journal. Without this, the on-TV journal says NO_EVENTS
             // even though the user sees SOURCE_PROXY_INVALID_ROUTE.
@@ -3541,9 +3569,13 @@ private fun Herrin(startup: StartupPresentation) {
             return true
         }
         tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
+        val clickStartedAt = SystemClock.elapsedRealtime()
         val boundFilm = tmdbState.tmdbResolved[film.id]
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id) &&
             boundFilm != null && hit.stillOwns(number, lineId, boundFilm)) {
+            RuntimeDiagnostics.record("PLAYBACK", "CLICK_TO_PLAYER_UI_MS",
+                "MS" to (SystemClock.elapsedRealtime() - clickStartedAt),
+                session = requestSession, identity = film.id)
             screen = "player"
             return true
         }
@@ -3555,6 +3587,10 @@ private fun Herrin(startup: StartupPresentation) {
         }
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "DISCOVERY_EPISODE_REQUESTED")
         tmdbState.requestDiscoveryPlay(film.id, hitKey, number, lineId, requestSession)
+        RuntimeDiagnostics.record("PLAYBACK", "CLICK_TO_PLAYER_UI_MS",
+            "MS" to (SystemClock.elapsedRealtime() - clickStartedAt),
+            session = requestSession, identity = film.id)
+        screen = "player"
         return true
     }
     fun playSeasonEpisode(entry: SeasonEpisode, preferredLineId: String? = detailSeasonLines[entry.season]) {
@@ -3708,6 +3744,8 @@ private fun Herrin(startup: StartupPresentation) {
     fun back() {
         when (screen) {
             "player" -> {
+                tmdbState.clearDiscoveryPlay()
+                tmdbState.sourceDiscoveries[film.id]?.spiderPaused = false
                 spiderResolved = null
                 spiderResolvedFor = null
                 restoreGroupFocus = showGroup != null
@@ -4928,9 +4966,12 @@ private fun Herrin(startup: StartupPresentation) {
                         }, onDismiss = { playbackPicker = null },
                         onBack = { key -> playerBack(key) { playbackPicker = null } })
                 } else if (screen == "player") {
-                    val playbackUnavailable = wrongWork || playbackNeedsRefresh || cmsFailed ||
+                    val detailLoadingPending = (tmdbState.discoveryPlayPending(film.id) ||
+                        tmdbState.discoveryLoadingFilm == film.id) &&
+                        tmdbState.discoveryPlayFailure != film.id
+                    val playbackUnavailable = !detailLoadingPending && (wrongWork || playbackNeedsRefresh || cmsFailed ||
                         licensed is PlaybackResult.Unavailable ||
-                        (!spiderActive && !cmsWaiting && !cmsParseWaiting && !personalWaiting)
+                        (!spiderActive && !cmsWaiting && !cmsParseWaiting && !personalWaiting))
                     if (playbackUnavailable) {
                         LaunchedEffect(playbackAttempt) {
                             val reason = (licensed as? PlaybackResult.Unavailable)?.reason
@@ -5675,9 +5716,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         playSeasonEpisode(detailSeasonSource ?: detailSeasonEntries.first())
                                     else screen = "player"
                                 }
-                            if (tmdbState.discoveryPlayPending(film.id))
-                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else if (tmdbState.discoveryPlayFailure == film.id)
+                            if (tmdbState.discoveryPlayFailure == film.id)
                                 Text("暂时无法播放", fontSize = 14.sp)
                             if (screen == "detail") {
                             DisposableEffect(Unit) { onDispose {

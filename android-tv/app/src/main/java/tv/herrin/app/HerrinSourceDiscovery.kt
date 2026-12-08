@@ -288,8 +288,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             publish(snapshot)
         }
         deliver()
-        val cmsSlots = Semaphore(4)
-        val detailSlots = Semaphore(3)
+        val cmsSlots = Semaphore(6)
+        val detailSlots = Semaphore(4)
         val attempted = java.util.concurrent.atomic.AtomicInteger()
         val cacheReused = java.util.concurrent.atomic.AtomicInteger()
         suspend fun spiderOperation(block: suspend () -> Unit) {

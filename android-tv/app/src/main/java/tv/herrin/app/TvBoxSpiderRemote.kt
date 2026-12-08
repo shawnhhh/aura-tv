@@ -403,6 +403,7 @@ class TvBoxSpiderService : Service() {
                                 SpiderStartupTrace.mark(applicationContext,SpiderStartupTrace.Stage.SEARCH)
                                 val site = SpiderIpc.readSite(request.getJSONObject("site"))
                                 val keyword = request.optString("query").trim().take(120)
+                                worker.activateWarmSiteForIpc(site.key)
                                 when (val result = worker.search(site, keyword)) {
                                     is SpiderResult.Ready -> JSONObject().put("ok", true)
                                         .put("queryIdentity", SourceHealthIndex.digest(keyword))
@@ -415,7 +416,11 @@ class TvBoxSpiderService : Service() {
                                 }
                             }
                             SpiderIpc.DETAILS -> {
-                                when (val result = worker.details(SpiderIpc.readFilm(request.getJSONObject("film")))) {
+                                val targetFilm = SpiderIpc.readFilm(request.getJSONObject("film"))
+                                targetFilm.spiderOrigin?.site?.takeIf { it.isNotBlank() }?.let {
+                                    worker.activateWarmSiteForIpc(it)
+                                }
+                                when (val result = worker.details(targetFilm)) {
                                     is SpiderResult.Ready -> JSONObject().put("ok", true)
                                         .put("film", SpiderIpc.film(result.value))
                                     is SpiderResult.Failure -> SpiderIpc.error(result.message)
@@ -451,7 +456,11 @@ class TvBoxSpiderService : Service() {
                             }
                             SpiderIpc.PLAY -> {
                                 SpiderPlaybackEvidence.clear()
-                                val result = worker.play(SpiderIpc.readFilm(request.getJSONObject("film")),
+                                val targetFilm = SpiderIpc.readFilm(request.getJSONObject("film"))
+                                targetFilm.spiderOrigin?.site?.takeIf { it.isNotBlank() }?.let {
+                                    worker.activateWarmSiteForIpc(it)
+                                }
+                                val result = worker.play(targetFilm,
                                     request.optInt("episode"), request.optString("line"),
                                     request.optBoolean("allowHttp"),
                                     foregroundPlayback = request.optBoolean("foregroundPlayback"))
@@ -591,6 +600,9 @@ internal class TvBoxSpiderBridge(context: Context) {
     @Volatile private var generation = 0
     @Volatile private var hydratedGeneration = -1
     private val sourceSession = SpiderSourceSession()
+    private val warmDescriptors = object : LinkedHashMap<String, String>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 48
+    }
     private val configurationEpoch=java.util.concurrent.atomic.AtomicLong()
     internal fun configurationTicket()=configurationEpoch.get()
     private val lastBrowse: String? get() = sourceSession.descriptor()
@@ -706,6 +718,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     private fun invalidate(reason: String, fault: TransportFault? = null) {
         lastTransportFault = fault
         if(pending.keys.any{it in searchRequests})sourceSession.revoke()
+        warmDescriptors.clear()
         SpiderAuthorizationUi.clear(this)
         generation++
         hydratedGeneration = -1
@@ -779,12 +792,14 @@ internal class TvBoxSpiderBridge(context: Context) {
                     invalidate("Spider 子进程异常退出；正在恢复站点", TransportFault.PROCESS_EXITED)
             }
             if (operation == SpiderIpc.BROWSE) {
+                val requestSiteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
                 if (payload.optBoolean("searchOnly") && sourceSession.isCurrent(invocation) &&
                     withContext(Dispatchers.Main.immediate) {
+                        val stored = if (requestSiteKey.isNotBlank()) warmDescriptors[requestSiteKey] ?: lastBrowse else lastBrowse
                         remote != null && hydratedGeneration == generation &&
                             sourceSession.isCurrent(invocation) &&
                             (authority == null || authority.configuration == configurationEpoch.get()) &&
-                            lastBrowse?.let { previous ->
+                            stored?.let { previous ->
                                 val applied = JSONObject(previous).apply { remove("searchOnly") }
                                 val requested = JSONObject(payload.toString()).apply { remove("searchOnly") }
                                 applied.toString() == requested.toString()
@@ -809,6 +824,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                         !sourceSession.publish(started.first, payload.toString())) {
                         SpiderResult.Failure("Spider 会话已结束或变化，已取消应用")
                     } else {
+                        if (requestSiteKey.isNotBlank()) warmDescriptors[requestSiteKey] = payload.toString()
                         hydratedGeneration = generation
                         result
                     }
@@ -1059,7 +1075,7 @@ internal class TvBoxSpiderBridge(context: Context) {
             is SpiderResult.Failure -> PlaybackResult.Unavailable(response.message)
             is SpiderResult.Ready -> try {
                 val ready = SpiderIpc.readPlayback(response.value, allowHttp)
-                val authorizedSiteKey = runCatching {
+                val authorizedSiteKey = film.spiderOrigin?.site?.takeIf { it.isNotBlank() } ?: runCatching {
                     lastBrowse?.let { SpiderIpc.readSite(JSONObject(it).getJSONObject("site")).key }
                 }.getOrNull().orEmpty()
                 if (ready is PlaybackResult.Ready) {
@@ -1103,7 +1119,9 @@ internal class TvBoxSpiderBridge(context: Context) {
 
     private fun ownsFilm(film: Film, invocation: Long): Boolean = runCatching {
         val secret = sourceSession.filmSecret(invocation) ?: return false
-        val source = JSONObject(lastBrowse ?: return false)
+        val originSite = film.spiderOrigin?.site
+        val descriptor = (originSite?.let { warmDescriptors[it] } ?: lastBrowse) ?: return false
+        val source = JSONObject(descriptor)
         val site = SpiderIpc.readSite(source.getJSONObject("site"))
         val jar = site.jar ?: source.optString("defaultJar")
         SpiderFilmAuthority(site.key, SpiderRuntimeCompat.sessionKey(jar, site), secret).accepts(film)
@@ -1150,6 +1168,7 @@ internal class TvBoxSpiderBridge(context: Context) {
         kernelPages?.let { configurationEpoch.incrementAndGet(); it.close(); return }
         configurationEpoch.incrementAndGet()
         // Revoke immediately, even when main-thread cleanup is still queued.
+        warmDescriptors.clear()
         sourceSession.revoke()
         val release = Runnable {
             if (closed) return@Runnable

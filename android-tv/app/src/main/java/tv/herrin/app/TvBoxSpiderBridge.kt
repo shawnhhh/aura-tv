@@ -372,6 +372,10 @@ internal object SpiderNativeLibraryPlan {
 internal object SpiderJarCache {
     private const val MAX_JAR_BYTES = 16 * 1024 * 1024
     private val md5Pattern = Regex("[0-9a-fA-F]{32}")
+    private data class VerifiedJar(val file: File, val length: Long, val lastModified: Long, val md5: String)
+    private data class VerifiedNative(val jarLength: Long, val jarLastModified: Long, val target: File?, val targetLength: Long)
+    private val jarMemo = java.util.concurrent.ConcurrentHashMap<String, VerifiedJar>()
+    private val nativeMemo = java.util.concurrent.ConcurrentHashMap<String, VerifiedNative>()
 
     fun obtain(context: Context, spec: String): File {
         val fragments = spec.split(";md5;", limit = 2)
@@ -384,8 +388,19 @@ internal object SpiderJarCache {
         val folder = File(context.codeCacheDir, "herrin-spider")
         check(folder.isDirectory || folder.mkdirs()) { "无法创建 Spider 缓存目录" }
         val destination = File(folder, "$md5.jar")
+        jarMemo[md5]?.let { cached ->
+            if (cached.file.absolutePath == destination.absolutePath &&
+                destination.isFile &&
+                destination.length() == cached.length &&
+                destination.lastModified() == cached.lastModified &&
+                cached.md5 == md5) {
+                return destination
+            }
+            jarMemo.remove(md5)
+        }
         if (destination.isFile && validJar(destination, md5)) {
             check(destination.setReadOnly()) { "无法保护 Spider 缓存文件" }
+            jarMemo[md5] = VerifiedJar(destination, destination.length(), destination.lastModified(), md5)
             return destination
         }
         val temporary = File(folder, "$md5.download")
@@ -420,8 +435,8 @@ internal object SpiderJarCache {
             check(isDexArchive(temporary)) { "Spider 文件不是包含 classes.dex 的 ZIP/APK" }
             if (destination.exists() && !destination.delete()) error("无法替换旧 Spider 缓存")
             check(temporary.renameTo(destination)) { "无法保存 Spider 缓存" }
-            // Android 14+ requires dynamically loaded DEX/APKs be read-only.
             check(destination.setReadOnly()) { "无法保护 Spider 缓存文件" }
+            jarMemo[md5] = VerifiedJar(destination, destination.length(), destination.lastModified(), md5)
             return destination
         } finally {
             connection.disconnect()
@@ -452,8 +467,21 @@ internal object SpiderJarCache {
         val abi = SpiderRuntimeCompat.processAbi().orEmpty()
         val entryName = SpiderNativeLibraryPlan.assetForAbi(abi)
             ?: return null // Never feed ARM machine code to an x86 emulator.
+        val memoKey = "${jar.absolutePath}:$abi"
+        nativeMemo[memoKey]?.let { cached ->
+            if (jar.isFile && jar.length() == cached.jarLength && jar.lastModified() == cached.jarLastModified) {
+                val target = cached.target
+                if (target == null || (target.isFile && target.length() == cached.targetLength && target.canRead())) {
+                    return target
+                }
+            }
+            nativeMemo.remove(memoKey)
+        }
         return ZipFile(jar).use { zip ->
-            val entry = zip.getEntry(entryName) ?: return@use null
+            val entry = zip.getEntry(entryName) ?: run {
+                nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), null, 0L)
+                return@use null
+            }
             require(entry.size in 1..(512 * 1024L)) { "Spider native library size invalid" }
             val folder = File(context.codeCacheDir, "herrin-spider-native/${jar.nameWithoutExtension}")
             check(folder.isDirectory || folder.mkdirs()) { "无法创建 Spider native 缓存" }
@@ -461,7 +489,10 @@ internal object SpiderJarCache {
             // An equal-size stale/corrupted cache must not bypass the verified JAR.
             val expectedHash = zip.getInputStream(entry).use(::sha256)
             if (target.length() == entry.size && target.canRead() &&
-                target.inputStream().use(::sha256).contentEquals(expectedHash)) return@use target
+                target.inputStream().use(::sha256).contentEquals(expectedHash)) {
+                nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), target, target.length())
+                return@use target
+            }
             val tmp = File(folder, "${target.name}.tmp")
             zip.getInputStream(entry).use { input ->
                 FileOutputStream(tmp).use { output ->
@@ -476,6 +507,7 @@ internal object SpiderJarCache {
             check(target.inputStream().use(::sha256).contentEquals(expectedHash)) {
                 "Spider native library integrity mismatch"
             }
+            nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), target, target.length())
             target
         }
     }
@@ -531,8 +563,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     private var activeGrant: String? = null
     private var localOriginSecret = java.util.UUID.randomUUID().toString()
     private data class JarRuntime(val jar: String, val secret: String, val loader: DexClassLoader,
-        val staticOrigins: List<NativeFongMiProxy.StaticOrigin>)
+        val staticOrigins: List<NativeFongMiProxy.StaticOrigin>, val sharedProxy: NativeFongMiProxy)
     private var jarRuntime: JarRuntime? = null
+    private val warmPool = SpiderWarmPool()
     private var active: Spider? = null
     private var activeKey: String? = null
     private var activeSiteKey: String? = null
@@ -547,12 +580,33 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     private var activeNativeProxy: NativeFongMiProxy? = null
     private var activeNetworkTrace: AutoCloseable? = null
 
-    private data class RetiredResources(val spider: Spider?, val http: SpiderHttpSessionHost?,
-            val runtime: FongMiScriptRuntimes?, val proxies: List<NativeFongMiProxy>, val networkTrace: AutoCloseable?) {
-        fun release() = SpiderRuntimeCompat.cleanup(
-            proxies.map { proxy -> { proxy.close() } } + listOf(
-                { SpiderRuntimeCompat.dispose(spider) }, { runtime?.close(); Unit },
-                { http?.clear(); Unit }, { networkTrace?.close(); Unit }))
+    private data class RetiredResources(
+        val slots: List<SpiderWarmPool.SiteSlot>,
+        val fallbackSpider: Spider?,
+        val fallbackHttp: SpiderHttpSessionHost?,
+        val fallbackRuntime: FongMiScriptRuntimes?,
+        val proxies: List<NativeFongMiProxy>,
+        val fallbackTrace: AutoCloseable?
+    ) {
+        fun release() {
+            val tasks = mutableListOf<() -> Unit>()
+            proxies.forEach { proxy -> tasks += { proxy.close() } }
+            val slotSpiders = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Spider, Boolean>())
+            slots.forEach { slot ->
+                slotSpiders.add(slot.spider)
+                tasks += { SpiderRuntimeCompat.dispose(slot.spider) }
+                tasks += { slot.scriptRuntime?.close(); Unit }
+                tasks += { slot.httpHost.clear(); Unit }
+                tasks += { slot.networkTrace?.close(); Unit }
+            }
+            if (fallbackSpider != null && fallbackSpider !in slotSpiders) {
+                tasks += { SpiderRuntimeCompat.dispose(fallbackSpider) }
+            }
+            if (slots.none { it.scriptRuntime === fallbackRuntime }) tasks += { fallbackRuntime?.close(); Unit }
+            if (slots.none { it.httpHost === fallbackHttp }) tasks += { fallbackHttp?.clear(); Unit }
+            if (slots.none { it.networkTrace === fallbackTrace }) tasks += { fallbackTrace?.close(); Unit }
+            SpiderRuntimeCompat.cleanup(tasks)
+        }
     }
 
     private fun checkOpen(ticket: Long) = synchronized(lifecycle) {
@@ -560,7 +614,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         if (Thread.currentThread().isInterrupted) throw CancellationException("Spider 操作已取消")
     }
 
-    private fun installProxy(ticket: Long, proxy: NativeFongMiProxy) = synchronized(lifecycle) {
+    private fun installProxy(ticket: Long, proxy: NativeFongMiProxy, initializing: Boolean = true) = synchronized(lifecycle) {
         checkOpen(ticket)
         proxy.setDiagnostic(object : NativeFongMiProxy.Diagnostic {
             override fun httpResponse(status: Int, range: Boolean) {
@@ -571,33 +625,52 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             override fun failure(code: String) { SpiderProxyDiagnostics.failure(context, code) }
         })
         proxy.setManifestResolver(SpiderManifestReference(diagnostic = { code -> SpiderProxyDiagnostics.failure(context, code) }))
-        initializingProxy = proxy
+        if (initializing) initializingProxy = proxy
         CatVodProxy.set(proxy.port(), proxy.sessionToken())
     }
 
-    private fun publish(ticket: Long, spider: Spider, key: String, site: TvBoxSite,
-            http: SpiderHttpSessionHost, proxy: NativeFongMiProxy,
-            loader: DexClassLoader? = null, runtime: FongMiScriptRuntimes? = null) = synchronized(lifecycle) {
-        checkOpen(ticket)
-        active = spider
-        activeKey = key
-        activeSiteKey = site.key
-        activeHttpHost = http
-        activeNativeProxy = proxy
-        activeDexLoader = loader
-        activeScriptRuntime = runtime
+    private fun publishSlotLocked(slot: SpiderWarmPool.SiteSlot) {
+        active = slot.spider
+        activeKey = slot.key.sessionKey
+        activeSiteKey = slot.site.key
+        activeHttpHost = slot.httpHost
+        activeNativeProxy = slot.proxy
+        activeDexLoader = slot.loader
+        activeScriptRuntime = slot.scriptRuntime
+        activeNetworkTrace = slot.networkTrace
+        activeVipFlags = slot.vipFlags
+        activeJsonParsers = slot.jsonParsers
+        activePlaybackParsers = slot.playbackParsers
+        activeSiteHeaders = slot.siteHeaders
+        activeSiteClick = slot.siteClick
+        activeAuthority = slot.authority
+        activeGrant = slot.key.originSecret
         initializingProxy = null
+        CatVodProxy.set(slot.proxy.port(), slot.proxy.sessionToken())
+    }
+
+    private fun sameSiteConfig(a: TvBoxSite, b: TvBoxSite): Boolean =
+        a.key == b.key && a.spiderApi == b.spiderApi && a.scriptApi == b.scriptApi &&
+            a.jar == b.jar && a.extension == b.extension && a.headers == b.headers && a.click == b.click
+
+    fun activateWarmSiteForIpc(siteKey: String): Boolean = synchronized(lifecycle) {
+        val grant = activeGrant ?: localOriginSecret
+        val slot = warmPool.findBySite(siteKey, grant) ?: return@synchronized false
+        publishSlotLocked(slot)
+        RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = siteKey,
+            evidence = JSONObject().put("poolSize", warmPool.size()))
+        true
     }
 
     /** A late factory owns its locals, never a newer session's global bridge. */
-    private fun discardProxy(proxy: NativeFongMiProxy) {
+    private fun discardProxy(proxy: NativeFongMiProxy, closeProxy: Boolean = true) {
         synchronized(lifecycle) {
             if (initializingProxy === proxy) {
                 initializingProxy = null
-                CatVodProxy.set(-1, "")
+                if (closeProxy) CatVodProxy.set(-1, "")
             }
         }
-        proxy.close()
+        if (closeProxy) proxy.close()
     }
 
     private suspend fun <T> attempt(block: () -> T): SpiderResult<T> = try {
@@ -636,20 +709,47 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         val jar = site.jar ?: config.spiderJar
         if (spiderApi != null && jar == null) error("配置没有 Spider JAR")
         val key = SpiderRuntimeCompat.sessionKey(jar.orEmpty(), site)
+        val slotKey = SpiderWarmPool.SlotKey(key, originSecret)
         val (ticket, reused, retired) = synchronized(lifecycle) {
             checkOpen(invocation)
-            if (scriptApi != null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret)
-                jarRuntime = null
-            if (key == activeKey && activeGrant == originSecret && active != null) Triple(epoch, active, null)
-            else {
+            val grantChanged = activeGrant != null && activeGrant != originSecret
+            if (grantChanged) {
                 val previous = detachLocked()
-                Triple(epoch, null, previous)
+                return@synchronized Triple(epoch, null, previous)
+            }
+            if (scriptApi != null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret) {
+                jarRuntime = null
+            }
+            if (key == activeKey && activeGrant == originSecret && active != null) {
+                activeVipFlags = config.vipFlags.take(32)
+                activeJsonParsers = config.jsonParsers.take(16)
+                activePlaybackParsers = config.playbackParsers.take(24)
+                RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = site.key,
+                    evidence = JSONObject().put("poolSize", warmPool.size()))
+                HerrinPlaybackDiagnosticJournal.record("SPIDER", "INITIALIZE_REUSED")
+                Triple(epoch, active, null)
+            } else {
+                val cachedSlot = warmPool.get(slotKey)?.takeIf { sameSiteConfig(it.site, site) }
+                if (cachedSlot != null) {
+                    cachedSlot.vipFlags = config.vipFlags.take(32)
+                    cachedSlot.jsonParsers = config.jsonParsers.take(16)
+                    cachedSlot.playbackParsers = config.playbackParsers.take(24)
+                    cachedSlot.siteHeaders = site.headers
+                    cachedSlot.siteClick = site.click
+                    publishSlotLocked(cachedSlot)
+                    RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = site.key,
+                        evidence = JSONObject().put("poolSize", warmPool.size()))
+                    HerrinPlaybackDiagnosticJournal.record("SPIDER", "INITIALIZE_REUSED")
+                    Triple(epoch, cachedSlot.spider, null)
+                } else {
+                    Triple(epoch, null, null)
+                }
             }
         }
         retired?.release()
         checkOpen(ticket)
         val spider = reused ?: run {
-            synchronized(lifecycle) { checkOpen(ticket); activeNetworkTrace=SpiderNetworkTrace.start(context) }
+            val networkTrace = synchronized(lifecycle) { checkOpen(ticket); SpiderNetworkTrace.start(context) }
             if (scriptApi != null) {
                 Runtime.set(context.applicationContext)
                 Runtime.setActivity(SpiderRuntimeActivityHost::activity)
@@ -660,36 +760,59 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     val localProxy = NativeFongMiProxy(site.key, { params ->
                         synchronized(created) { created.proxy(params) }
                     }, null)
+                    var evicted: SpiderWarmPool.SiteSlot? = null
                     try {
-                        installProxy(ticket, localProxy)
+                        installProxy(ticket, localProxy, initializing = true)
                         checkOpen(ticket)
                         initialize { created.init(context, site.extension) }
-                        publish(ticket, created, key, site, host, localProxy, runtime = runtime)
+                        val slot = SpiderWarmPool.SiteSlot(
+                            key = slotKey,
+                            site = site,
+                            jar = null,
+                            spider = created,
+                            authority = SpiderFilmAuthority(site.key, key, originSecret),
+                            httpHost = host,
+                            proxy = localProxy,
+                            ownsProxy = true,
+                            scriptRuntime = runtime,
+                            networkTrace = networkTrace,
+                            vipFlags = config.vipFlags.take(32),
+                            jsonParsers = config.jsonParsers.take(16),
+                            playbackParsers = config.playbackParsers.take(24),
+                            siteHeaders = site.headers,
+                            siteClick = site.click
+                        )
+                        synchronized(lifecycle) {
+                            checkOpen(ticket)
+                            evicted = warmPool.put(slot)
+                            publishSlotLocked(slot)
+                        }
+                        evicted?.release(closeProxy = true)
+                        RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_INIT", identity = site.key,
+                            evidence = JSONObject().put("poolSize", warmPool.size()))
                         created
                     } catch (error: Throwable) {
                         SpiderRuntimeCompat.cleanup(listOf(
-                            { discardProxy(localProxy) }, { SpiderRuntimeCompat.dispose(created) }))
+                            { discardProxy(localProxy, closeProxy = true) }, { SpiderRuntimeCompat.dispose(created) }))
                         throw error
                     }
                 } catch (error: Throwable) {
                     runtime.close()
                     host.clear()
+                    networkTrace?.close()
                     throw error
                 }
             } else {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.DOWNLOAD)
             val file = SpiderJarCache.obtain(context, jar!!)
             checkOpen(ticket)
-            // One ephemeral cookie jar per active site; never shared across source changes.
+            // One ephemeral cookie jar per site slot; never shared across sites.
             val httpHost = SpiderHttpSessionHost()
             Runtime.set(context.applicationContext)
             // Obtain an operation-owned real window in this same :spider process.
             // The foreground main Activity approves its launch; no Activity crosses Binder.
             Runtime.setActivity(SpiderRuntimeActivityHost::activity)
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.NATIVE)
-            // Extract ABI-matched JNI only to the DEX search directory. FongMi's
-            // JarLoader does NOT eagerly System.load() an arbitrary JAR asset;
-            // its own Init or Spider may decide when to load native code.
             val native = SpiderJarCache.nativeLibrary(context, file)
             val nativeFolder = SpiderRuntimeCompat.nativeDirectory(context, file)
                 ?: native?.parentFile
@@ -698,24 +821,28 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             val loader = cached?.loader ?: DexClassLoader(file.absolutePath, file.parentFile!!.absolutePath,
                 nativeFolder?.absolutePath ?: file.parentFile!!.absolutePath,
                 RuntimeModule.getSpiderClassLoader())
-            // FongMi's server exists before JAR Init.init(Context). Bootstrap
-            // hooks may obtain a static proxy URL during initialization.
             val created = java.util.concurrent.atomic.AtomicReference<Spider>()
-            val staticProxyMethod = runCatching {
-                loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java)
-            }.getOrNull()?.takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) }
-            val staticCallback = staticProxyMethod?.let { method ->
-                NativeFongMiProxy.SpiderCallback { params ->
-                    SpiderProxyDiagnostics.observe(context) { method.invoke(null, params) as? Array<Any?> }
-                }
-            }
-            val localProxy = NativeFongMiProxy(site.key, { params ->
+            val callback = NativeFongMiProxy.SpiderCallback { params ->
                 SpiderProxyDiagnostics.observe(context) { created.get()?.proxy(params) }
-            }, staticCallback)
+            }
+            val sharedFromCache = cached?.sharedProxy
+            val ownsProxy = sharedFromCache == null
+            val localProxy = sharedFromCache ?: run {
+                val staticProxyMethod = runCatching {
+                    loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java)
+                }.getOrNull()?.takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+                val staticCallback = staticProxyMethod?.let { method ->
+                    NativeFongMiProxy.SpiderCallback { params ->
+                        SpiderProxyDiagnostics.observe(context) { method.invoke(null, params) as? Array<Any?> }
+                    }
+                }
+                NativeFongMiProxy(site.key, callback, staticCallback)
+            }
             try {
-                if (cached != null && localProxy.hasStaticHandler())
-                    localProxy.inheritStaticOrigins(cached.staticOrigins)
-                installProxy(ticket, localProxy)
+                if (sharedFromCache != null) {
+                    sharedFromCache.registerSite(site.key, callback)
+                }
+                installProxy(ticket, localProxy, initializing = ownsProxy)
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.INITIALIZER)
                 val initFailure = if (cached != null) null else runCatching {
                     val initializer = loader.loadClass("com.github.catvod.spider.Init")
@@ -727,7 +854,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 checkOpen(ticket)
                 synchronized(lifecycle) {
                     checkOpen(ticket)
-                    jarRuntime = JarRuntime(jar, originSecret, loader, localProxy.staticOrigins())
+                    if (jarRuntime == null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret) {
+                        jarRuntime = JarRuntime(jar, originSecret, loader, localProxy.staticOrigins(), localProxy)
+                    }
                 }
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.CONSTRUCT)
                 val spiderClass = loader.loadClass("com.github.catvod.spider.${spiderApi!!.removePrefix("csp_")}")
@@ -741,11 +870,40 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
                 checkOpen(ticket)
                 initialize { spiderInstance.init(context, site.extension) }
-                publish(ticket, spiderInstance, key, site, httpHost, localProxy, loader = loader)
+                val slot = SpiderWarmPool.SiteSlot(
+                    key = slotKey,
+                    site = site,
+                    jar = jar,
+                    spider = spiderInstance,
+                    authority = SpiderFilmAuthority(site.key, key, originSecret),
+                    httpHost = httpHost,
+                    proxy = localProxy,
+                    ownsProxy = ownsProxy,
+                    loader = loader,
+                    networkTrace = networkTrace,
+                    vipFlags = config.vipFlags.take(32),
+                    jsonParsers = config.jsonParsers.take(16),
+                    playbackParsers = config.playbackParsers.take(24),
+                    siteHeaders = site.headers,
+                    siteClick = site.click
+                )
+                var evicted: SpiderWarmPool.SiteSlot? = null
+                synchronized(lifecycle) {
+                    checkOpen(ticket)
+                    evicted = warmPool.put(slot)
+                    publishSlotLocked(slot)
+                }
+                evicted?.let { oldSlot ->
+                    val closeEvictedProxy = oldSlot.ownsProxy && oldSlot.proxy !== localProxy
+                    oldSlot.release(closeProxy = closeEvictedProxy)
+                }
+                RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_INIT", identity = site.key,
+                    evidence = JSONObject().put("poolSize", warmPool.size()))
                 spiderInstance
             } catch (error: Throwable) {
-                SpiderRuntimeCompat.cleanup(listOf({ discardProxy(localProxy) },
-                    { SpiderRuntimeCompat.dispose(created.get()) }, { httpHost.clear() }))
+                if (sharedFromCache != null) sharedFromCache.unregisterSite(site.key)
+                SpiderRuntimeCompat.cleanup(listOf({ discardProxy(localProxy, closeProxy = ownsProxy) },
+                    { SpiderRuntimeCompat.dispose(created.get()) }, { httpHost.clear() }, { networkTrace?.close(); Unit }))
                 throw error
             }
             }
@@ -924,8 +1082,12 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     /** Detach atomically; never hold the lifecycle monitor across plugin code. */
     private fun detachLocked(): RetiredResources {
         epoch++
-        val retired = RetiredResources(active, activeHttpHost, activeScriptRuntime,
-            listOfNotNull(activeNativeProxy, initializingProxy).distinct(), activeNetworkTrace)
+        val slots = warmPool.drainAll()
+        val allProxies = (listOfNotNull(activeNativeProxy, initializingProxy, jarRuntime?.sharedProxy) +
+            slots.map { it.proxy }).distinct()
+        val retired = RetiredResources(slots, active, activeHttpHost, activeScriptRuntime,
+            allProxies, activeNetworkTrace)
+        jarRuntime = null
         initializingProxy = null
         activeNetworkTrace = null
         activeNativeProxy = null
