@@ -537,19 +537,20 @@ private fun AuthorizedPlaybackSession(
         if (playback.isClosed) return
         if (onRemoteBack != null) {
             resetHoldSeek()
-            val dismissLayer: (() -> Unit)? = when {
+            val modalClose: (() -> Unit)? = when {
                 closePanel != null -> closePanel
                 showVerification -> ({ showVerification = false })
-                controlsVisible -> ({
-                    controlsVisible = false
-                    playerRootFocus.requestFocus()
-                })
                 else -> null
             }
-            if (dismissLayer != null) {
-                if (backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) dismissLayer()
+            if (modalClose != null) {
+                if (backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) modalClose()
             } else {
-                onRemoteBack(physicalKey) { }
+                onRemoteBack(physicalKey) {
+                    if (controlsVisible) {
+                        controlsVisible = false
+                        playerRootFocus.requestFocus()
+                    }
+                }
             }
             return
         }
