@@ -81,18 +81,17 @@ async function openManagement(){
 }
 async function resumeManagement(){
  const saved=savedManagement();
- if(!saved||pairing||session)return;
+ if(!saved||session)return;
  session=saved;
  try{await call('/session/resume');await openManagement()}
  catch(error){
   if(error.message==='SESSION_EXPIRED'||error.message==='HTTP_403'){
-   rememberManagement('');status.textContent='管理会话已结束，请在电视重新配对';
+   rememberManagement('');status.textContent=pairing?'请在电视确认配对':'管理会话已结束，请在电视重新配对';
   }else status.textContent='暂时无法连接电视，可刷新重连';
   session='';
  }
 }
 $('#pair').onclick=async()=>{
- if(!$('#verified').checked){status.textContent='请核对电视证书指纹';return}
  if($('#pair').disabled)return;
  const b=$('#pair');busy(b,true);
  try {
@@ -102,7 +101,13 @@ $('#pair').onclick=async()=>{
   }
   rememberManagement(session);
   await openManagement();
- }catch(error){if(!error.stale)status.textContent=session?'连接失败，请重试':'配对失败，请在电视重新扫码'}finally{busy(b,false)}
+ }catch(error){
+  if(!error.stale){
+   if(session)status.textContent='连接失败，请重试';
+   else if(error.message==='PAIRING_EXPIRED')status.textContent='二维码已失效，请在电视重新生成后再扫码';
+   else status.textContent='配对失败，请在电视重新扫码';
+  }
+ }finally{busy(b,false)}
 };
 async function watchSource(id,ownerModule,ownerForm){
  const ticket=++sourcePoll,started=Date.now();
@@ -134,9 +139,8 @@ $('#sources').onsubmit=async e=>{
 };
 $('#tmdb').onsubmit=async e=>{
  e.preventDefault();const b=e.target.querySelector('button[type=submit]');if(b.disabled)return;const finish=beginBusy(b);
- const token=e.target.elements.token,submitted=token.value;
- try{await call('/tmdb',{token:submitted});if(token.value===submitted)token.value='';toast(true,'tmdb')}
- catch(error){if(!error.stale)toast(false,'tmdb')}finally{finish()}
+ try{const res=await call('/tmdb/test',{});notice(res.result||'已完成检查','tmdb')}
+ catch(error){if(!error.stale)notice(error.message==='CREDENTIAL_REQUIRES_TV_LOCAL_INPUT'?'请在电视端本地输入 Token':'检测失败','tmdb')}finally{finish()}
 };
 $('#live').onsubmit=async e=>{
  e.preventDefault();const b=e.target.querySelector('button[type=submit]');if(b.disabled)return;const finish=beginBusy(b);
@@ -191,7 +195,7 @@ function personalDraft(f, selectedProtocol){
  const data=Object.fromEntries(new FormData(f));
  if(selectedProtocol==='SMB'){data.protocol='smb';data.host=data.address;delete data.address;data.port=Number(data.port)||445}
  else {data.protocol='https';delete data.host;data.port=Number(data.port)||''}
- if(data.id&&!data.password)delete data.password;
+ delete data.password;
  return data;
 }
 $('#personal-edit').onsubmit=async e=>{
@@ -199,9 +203,6 @@ $('#personal-edit').onsubmit=async e=>{
  try{
   const data=personalDraft(f,requestedProtocol);
   const result=await personal('/save',data);
-  // Only the original form may clear its submitted secret, even when a new form reuses the same text.
-  if(requestedForm===formRevision&&requestedProtocol===protocol&&f.elements.password.value===data.password)f.elements.password.value='';
-  // Commit is complete, but a late response must not overwrite a newly selected form.
   if(!session||requestedModule!==moduleEpoch||requestedForm!==formRevision||requestedProtocol!==protocol||tab!=='nas')return;
   f.reset();f.elements.id.value='';f.elements.protocol.value=protocol==='SMB'?'smb':'https';
   f.elements.port.value=protocol==='SMB'?'445':'';
@@ -209,7 +210,12 @@ $('#personal-edit').onsubmit=async e=>{
   await refreshPersonal();
   if(!session||requestedModule!==moduleEpoch||requestedForm!==formRevision||requestedProtocol!==protocol||tab!=='nas')return;
   toast(true,'nas');
- }catch(error){if(!error.stale&&requestedModule===moduleEpoch)toast(false,'nas')}finally{finish()}
+ }catch(error){
+  if(!error.stale&&requestedModule===moduleEpoch){
+   if(error.message==='CREDENTIAL_REQUIRES_TV_LOCAL_INPUT')notice('密码请在电视端本地输入','nas');
+   else toast(false,'nas');
+  }
+ }finally{finish()}
 };
 function closePersonalDirectory(){
  directoryBrowseToken++;browsedConnection=null;browsedPath='';directoryPage=0;browseParent=null;

@@ -68,14 +68,14 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
     var connected by remember { mutableStateOf(false) }
     var epoch by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("正在开启临时 HTTPS 服务…") }
+    var message by remember { mutableStateOf("正在开启局域网 HTTP 服务…") }
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(epoch) {
         var created: LanConfigServer? = null
         bitmap = null; failed = false; pending = false; connected = false
-        message = "正在开启临时 HTTPS 服务…"
-        // Publish the modal's skeleton before certificate/KeyStore or interface work starts.
+        message = "正在开启局域网 HTTP 服务…"
+        // Publish the modal's skeleton before interface discovery starts.
         withFrameNanos { }
         val diagnosticStart = android.os.SystemClock.elapsedRealtime()
         HerrinPlaybackDiagnosticJournal.record("CONFIG", "DIALOG_VISIBLE")
@@ -86,7 +86,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                     .also { created = it }.apply { start(5000, true) }
             }
             check(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
-            HerrinPlaybackDiagnosticJournal.record("CONFIG", "HTTPS_LISTENING",
+            HerrinPlaybackDiagnosticJournal.record("CONFIG", "HTTP_LISTENING",
                 "MS=${(android.os.SystemClock.elapsedRealtime()-diagnosticStart).coerceAtMost(99999)}")
             server = started
             if (existing == null) {
@@ -146,12 +146,11 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                         else Text(if (connected) "手机已连接" else if (failed) "二维码不可用" else "正在准备二维码…", color = Color.Black)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("共用配对会话：TMDB、影视源、直播、NAS / 云盘。", fontSize = 16.sp, color = Color.White)
+                        Text("共用配对会话：影视源、直播、NAS / 云盘、诊断导出。", fontSize = 16.sp, color = Color.White)
                         server?.let { current ->
                             Text(current.origin, fontSize = 17.sp, color = Color.White, modifier = Modifier.testTag("phone-config-address"))
-                            Text("证书 SHA-256：\n${current.fingerprint}", fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFFD4D4D6))
                         }
-                        Text("核对证书指纹后继续连接。无法核对时，请用遥控器配置。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
+                        Text("仅限同一局域网设备访问；密码与 TMDB Token 请在电视端本地输入。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
                         Text(message, fontSize = 14.sp, lineHeight = 20.sp, color = Color.White, modifier = Modifier.testTag("phone-config-status"))
                     }
                 }

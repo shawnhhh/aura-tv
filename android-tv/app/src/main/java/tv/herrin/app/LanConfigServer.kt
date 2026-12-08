@@ -3,12 +3,12 @@ package tv.herrin.app
 import android.content.Context
 import android.os.Looper
 import fi.iki.elonen.NanoHTTPD
-import okhttp3.tls.HandshakeCertificates
 import org.json.JSONObject
+import java.net.InetAddress
 import java.net.URI
-import java.security.MessageDigest
 
-/** Short-lived, locally bound HTTPS configuration; transport never grants Spider execution. */
+/** Short-lived, LAN-only plain HTTP configuration (H-086); never transmits plaintext
+ * passwords or TMDB tokens over HTTP and never grants Spider execution implicitly. */
 internal class LanConfigServer(
     private val context: Context, val host: String,
     private val applied: (String) -> Unit
@@ -33,18 +33,38 @@ internal class LanConfigServer(
     }
     private val endingResponse = java.util.concurrent.atomic.AtomicBoolean(false)
     private val reaper by lazy { java.util.Timer("lan-config-expiry", true) }
-    internal val certificate = LanTlsIdentity(context).load(host)
-    val fingerprint: String = MessageDigest.getInstance("SHA-256").digest(certificate.certificate.encoded)
-        .joinToString(":") { "%02X".format(it) }
-    val origin: String get() = "https://$host:$listeningPort"
+    private val rateWindows = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Long>>()
+    val fingerprint: String = ""
+    val origin: String get() = "http://$host:$listeningPort"
     val qr: String get() = "$origin/#${pairing.pairing}"
     init {
-        val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-        makeSecure(tls.sslContext().serverSocketFactory, null)
         reaper.scheduleAtFixedRate(object : java.util.TimerTask() {
             override fun run() { val activeExport = exports.keepsSession()
                 if (pairing.expired() && !activeExport && !endingResponse.get()) end("PHONE_SESSION_EXPIRED") }
         }, 250L, 250L)
+    }
+
+    private fun isPrivateOrLoopback(rawIp: String?): Boolean {
+        val cleaned = rawIp?.trim()?.substringBefore('%').orEmpty()
+        if (cleaned.isEmpty()) return false
+        return runCatching {
+            val address = InetAddress.getByName(cleaned)
+            val bytes = address.address
+            val uniqueLocalIpv6 = bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
+            address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocalIpv6
+        }.getOrDefault(false)
+    }
+
+    private fun allowRateLimit(clientIp: String, bucket: String, maxPerMinute: Int): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val key = "$bucket|$clientIp"
+        val deque = rateWindows.computeIfAbsent(key) { ArrayDeque() }
+        synchronized(deque) {
+            while (deque.isNotEmpty() && now - deque.first() > 60_000L) deque.removeFirst()
+            if (deque.size >= maxPerMinute) return false
+            deque.addLast(now)
+            return true
+        }
     }
     private fun Response.secureHeaders() = apply {
         addHeader("Cache-Control", "no-store")
@@ -128,6 +148,9 @@ internal class LanConfigServer(
         }
         if (closed.get() || session.headers["host"] != "$host:$listeningPort")
             return response(Response.Status.FORBIDDEN, "{}")
+        if (!isPrivateOrLoopback(session.remoteIpAddress))
+            return response(Response.Status.FORBIDDEN, """{"code":"LAN_ONLY"}""")
+        val clientIp = session.remoteIpAddress.orEmpty()
         val route = session.uri
         if (session.method == Method.GET && route == "/diagnostics/download") {
             if (endingResponse.get()) return response(Response.Status.FORBIDDEN, "{}")
@@ -155,6 +178,13 @@ internal class LanConfigServer(
             // NanoHTTPD defaults JSON without a charset to US-ASCII. Read the
             // bounded entity explicitly as UTF-8, including Chinese names/IDN.
             val input = JSONObject(LanJsonBody.read(session.inputStream, length.toInt()))
+            val rateLimit = if (route == "/pair") 30 else 120
+            if (!allowRateLimit(clientIp, if (route == "/pair") "pair" else "api", rateLimit)) {
+                return response(object : Response.IStatus {
+                    override fun getDescription() = "429 Too Many Requests"
+                    override fun getRequestStatus() = 429
+                }, """{"code":"RATE_LIMITED"}""")
+            }
             if (session.uri == "/pair") {
                 val key = input.optString("pairing")
                 if (!pairing.request(key)) return response(Response.Status.FORBIDDEN, """{"code":"PAIRING_EXPIRED"}""")
@@ -220,12 +250,20 @@ internal class LanConfigServer(
             if (session.uri in setOf("/entries", "/entries/save", "/entries/delete")) {
                 val module = input.getString("module")
                 require(module in setOf("sources", "live", "nas"))
-                if (session.uri == "/entries/save") extra.save(module, input)
+                if (session.uri == "/entries/save") {
+                    if (module == "nas" && input.optString("password").isNotBlank()) {
+                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
+                    }
+                    extra.save(module, input)
+                }
                 if (session.uri == "/entries/delete") extra.remove(module, input.getString("id"))
                 if (session.uri != "/entries") applied(module)
                 return response(Response.Status.OK, JSONObject().put("entries", extra.publicList(module)).toString())
             }
             if (session.uri == "/personal" || session.uri.startsWith("/personal/")) {
+                if (session.uri == "/personal/save" && input.optString("password").isNotBlank()) {
+                    return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
+                }
                 val result = PersonalLibraryApi(context).handle(session.uri, input)
                 if (result.optBoolean("ok", true) && session.uri in setOf("/personal/save", "/personal/delete", "/personal/toggle", "/personal/folder",
                         "/personal/folder/delete", "/personal/match")) applied("nas")
@@ -265,6 +303,9 @@ internal class LanConfigServer(
                     JSONObject().put("result", if (connected) "WebDAV 已连接" else "连接失败")
                 }
                 "/smb" -> {
+                    if (input.optString("password").isNotBlank()) {
+                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
+                    }
                     HerrinSmbConfigStore(context).save(input)
                     applied("nas");JSONObject().put("ok",true)
                 }
@@ -293,8 +334,9 @@ internal class LanConfigServer(
                 "/tmdb/test" -> JSONObject().put("result", TmdbConnectivityProbe.checkDetailed(prefs.tmdbReadToken).text)
                 "/tmdb" -> {
                     val raw = input.getString("token").trim()
-                    val token = if (raw.isEmpty()) "" else requireNotNull(TmdbTokenEntry.assemble(raw, emptyList(), false))
-                    if (token.isNotBlank()) prefs.tmdbReadToken = token
+                    if (raw.isNotEmpty()) {
+                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
+                    }
                     require(prefs.tmdbReadToken.isNotBlank())
                     applied("tmdb"); JSONObject().put("ok", true)
                 }
@@ -322,9 +364,12 @@ internal class LanConfigServer(
                     applied("live"); JSONObject().put("ok", true)
                 }
                 "/nas" -> {
+                    if (input.optString("password").isNotBlank()) {
+                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
+                    }
                     val url = input.getString("url").trim()
                     if (url.isNotBlank()) HerrinWebDavSource(HerrinWebDavAccount("NAS", url))
-                    require(HerrinPersonalCredentialStore(context, "nas").save(input.getString("username"), input.getString("password")))
+                    require(HerrinPersonalCredentialStore(context, "nas").save(input.getString("username"), ""))
                     prefs.nasWebDavUrl = url
                     applied("nas"); JSONObject().put("ok", true)
                 }

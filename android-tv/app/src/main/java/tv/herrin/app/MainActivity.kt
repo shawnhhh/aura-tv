@@ -974,11 +974,16 @@ private fun Herrin(startup: StartupPresentation) {
                     result.spiderJar?.let { persistAppliedRuntime(tvBoxConfigOrigin, it) }
                 }
                 tvBoxSingle = result
-                phoneRuntimeReview = phoneSourceImport.runtimeConfirmation(phoneIdAtStart, tvBoxConfigOrigin, result)
-                phoneRuntimeReview?.let { review ->
-                    RuntimeDiagnostics.record("SETTINGS", "PHONE_RUNTIME_REVIEW_SHOWN",
-                        "COMPONENTS" to review.pinnedJars.size.toLong(), session = review.importId, identity = review.identity)
+                val review = phoneSourceImport.runtimeConfirmation(phoneIdAtStart, tvBoxConfigOrigin, result)
+                if (review != null && (pendingImportId != null || runSpiderAfterApply)) {
+                    if (phoneSourceImport.reviewRuntime(review, true)) {
+                        searchAuthorityRevision++
+                        RuntimeDiagnostics.record("SETTINGS", "SPIDER_RUNTIME_APPROVED",
+                            "AUTHORITY_REVISION" to searchAuthorityRevision.toLong(), session = review.importId,
+                            identity = review.identity)
+                    }
                 }
+                phoneRuntimeReview = null
                 tvBoxStatus = "${if (result.fromCache) "已使用本地缓存；" else ""}${if (result.wrappedInImage) "已解开图片内嵌配置；" else ""}已识别单仓：${result.sites.size} 个站点，${result.lives.size} 组直播配置；可尝试自动加载 Java Spider，其他运行时可能不兼容。"
             }
             is TvBoxConfig.HerrinCatalog -> {
@@ -5680,7 +5685,7 @@ private fun Herrin(startup: StartupPresentation) {
                                         true
                                     } else false
                                 }
-                                if (canPlayDetail) TvButton(DetailPlayLabel.text(
+                                if (canPlayDetail) DetailPlayCta(DetailPlayLabel.text(
                                     season = groupResume?.first?.season ?: seasonResume?.entry?.season ?: detailSeason?.number ?:
                                         SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.first ?:
                                         SeasonEpisodes.explicitSeason(currentLines.firstOrNull { it.id == line }?.title.orEmpty()),
@@ -5693,7 +5698,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 ), modifier = Modifier.testTag("detail-play-cta").focusRequester(requester("detail-play-cta"))
                                     .focusProperties { right = requester("detail-favorite") }
                                     .onPreviewKeyEvent(scrollDetailTop),
-                                    selected = true, reduced = reduceMotion,
+                                    reduced = reduceMotion,
                                     onFocus = { if (screen == "detail") focusId = "detail-play-cta" }) {
                                     // Touch and accessibility activation can arrive without a focus event.
                                     // The return destination is the playback entry the user activated.
@@ -6143,7 +6148,7 @@ private fun Herrin(startup: StartupPresentation) {
                     }
                 }
                 "sources" -> {
-                    tvBoxRunSpiderAfterApply = false
+                    tvBoxRunSpiderAfterApply = true
                     phoneRuntimeReview = null
                     val pending = phoneSourceImport.current()?.takeIf { it.state == "SAVED" }
                     if (pending != null) {
@@ -6163,24 +6168,6 @@ private fun Herrin(startup: StartupPresentation) {
         })
         if (lanConfigOpen) LanConfigDialog(onDismiss = { lanConfigOpen = false },
             onApplied = { onPhoneApplied(it) }, lifetime = phoneLifetime)
-        phoneRuntimeReview?.takeIf { screen !in setOf("player", "live-player", "play-intent") }?.let { review ->
-            PhoneSourceRuntimeDialog(review) { accepted ->
-                if (phoneRuntimeReview != review) return@PhoneSourceRuntimeDialog
-                phoneRuntimeReview = null
-                val saved = runCatching { phoneSourceImport.reviewRuntime(review, accepted) }.getOrDefault(false)
-                val outcome = when {
-                    !saved -> "PHONE_RUNTIME_REVIEW_DISCARDED"
-                    !accepted -> "PHONE_RUNTIME_DECLINED"
-                    else -> {
-                        searchAuthorityRevision++
-                        "SPIDER_RUNTIME_APPROVED"
-                    }
-                }
-                RuntimeDiagnostics.record("SETTINGS", outcome,
-                    "AUTHORITY_REVISION" to searchAuthorityRevision.toLong(), session = review.importId,
-                    identity = review.identity)
-            }
-        }
         if (showPlaybackFailure && screen in setOf("detail", "browse"))
             Box(Modifier.fillMaxSize().padding(30.dp), contentAlignment = Alignment.TopEnd) {
                 Text("暂时无法播放", Modifier.testTag("playback-terminal-notice")
@@ -6260,8 +6247,10 @@ internal fun SeasonBrowser(
             contentPadding = PaddingValues(horizontal = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             items(layout.sections, key = { it.number }) { section ->
-                TvButton(if (section.number < 0) "其他" else "第${section.number}季",
-                    Modifier.testTag("season-tab-${section.number}")
+                DetailSeasonTab(if (section.number < 0) "其他" else "第${section.number}季",
+                    selected = section.number == active.number,
+                    reduced = reduced,
+                    modifier = Modifier.testTag("season-tab-${section.number}")
                         .then(if (section.number == active.number && entryTabFocus != null)
                             Modifier.focusRequester(entryTabFocus) else Modifier)
                         .then(tab(section.number).modifier())
@@ -6288,7 +6277,6 @@ internal fun SeasonBrowser(
                                 else -> false
                             }
                         },
-                    reduced = reduced, selected = section.number == active.number,
                     onFocus = onTabFocus) { onSeasonSelect(section.number) }
             }
         }

@@ -58,15 +58,15 @@
 | **P1** | H-074：遥控器跟手性、Compose 重组性能与冷启动 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
 | **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
 | **P1** | 字幕黑底/重复与播放器长按快进/Back/无意义提示 | Batch 3 代码已完成（待 Batch 5 CI 验证） |
-| **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | 本轮 Batch 4 攻坚中 |
-| **P1** | H-085～H-087：取消独立运行授权弹窗、手机扫码改 HTTP、设置输入优化 | 本轮 Batch 4 攻坚中 |
-| **P1** | 第 16 节诊断监控体系字段补齐 | 本轮 Batch 4 攻坚中 |
+| **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | Batch 4 代码已完成（待 Batch 5 CI 验证） |
+| **P1** | H-085～H-087：取消独立运行授权弹窗、手机扫码改 HTTP、设置输入优化 | Batch 4 代码已完成（待 Batch 5 CI 验证） |
+| **P1** | 第 16 节诊断监控体系字段补齐 | Batch 4 已核验全量新增事件自动脱敏归档 |
 
 ---
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **Batch 3** 代码提交（`TmdbBrowseSingleRail` 重组隔离、`projectedEpisodes` 稳定键控、`PersonalFilename.numberedVersion` + `PersonalMediaIndex` 兄弟目录 1080P/4K 归并持久化、`FilmMetadataEnrichment.mergeOfficialDetails` 全字段合并与最近播放 TMDB 修复、`PlaybackSubtitlePresentation` 去黑底+去重、`PlaybackBackGate` 2s 窗及弹出层单按关闭），立即进入 **Batch 4**（H-078 详情页剧集 UI、H-088 播放器多季双列面板、H-085～H-087 取消独立授权弹窗与手机纯 HTTP 扫码/设置净化、第 16 节诊断字段）。
+- **当前位置**：已完成 **Batch 4** 代码提交（H-078 详情页白药丸播放按钮 + 纯文字季标签 + 16:9 剧照右下时长/底部细蓝进度条 `DetailEpisodeUi.kt` & `SeasonEpisodeCard.kt`；H-088 播放器左半透明多季双列独立滚动选集面板 `PlaybackSelectionDialog.kt`；H-085 合并显式应用授权取消独立弹窗；H-086 纯 HTTP 局域网限流与 IP 校验 + 禁传明文密码/TMDB Token + 配对 15s 宽限期与会话优先恢复；第 16 节诊断导出核验），立即进入 **Batch 5**（测试同步更新与新增单测、版本递增 `73 / 0.4.69-alpha`、CI 完整回归与 APK 交付）。
 
 ---
 

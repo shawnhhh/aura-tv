@@ -14,16 +14,28 @@ internal class ConfigPairingSession(private val clock: () -> Long = { System.nan
     private val deadline = startedAt + 180_000
     private var pending = false
     private var approved = false
+    private var approvedAt = 0L
     private var consumed = false
     private var management: String? = null
     private var lastUsed = 0L
     @Synchronized fun request(value: String): Boolean {
-        if (consumed || clock() >= deadline || !equal(value, pairing)) return false
+        if (consumed || !equal(value, pairing)) return false
+        val now = clock()
+        if (approved && now < maxOf(deadline, approvedAt + 15_000L)) {
+            pending = true
+            return true
+        }
+        if (now >= deadline) return false
         pending = true
         return true
     }
     @Synchronized fun pending(): Boolean = pending && !consumed && clock() < deadline
-    @Synchronized fun confirm() { if (pending()) approved = true }
+    @Synchronized fun confirm() {
+        if (pending()) {
+            approved = true
+            approvedAt = clock()
+        }
+    }
     @Synchronized fun claim(value: String): String? {
         if (!approved || !request(value)) return null
         consumed = true

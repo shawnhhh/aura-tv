@@ -84,7 +84,9 @@ internal fun GroupSeasonBrowser(
             horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             layout.sections.forEach { section ->
                 val tabId = "group-season-tab-${section.number}"
-                TvButton("第${section.number}季",
+                DetailSeasonTab("第${section.number}季",
+                    selected = section.number == active.number,
+                    reduced = reduced,
                     modifier = Modifier.testTag(tabId)
                         .focusRequester(requester(tabId))
                         .onPreviewKeyEvent { event ->
@@ -97,8 +99,7 @@ internal fun GroupSeasonBrowser(
                                 if (target != null) enterEpisode(target)
                                 true
                             } else false
-                        },
-                    reduced = reduced, selected = section.number == active.number) { onSeasonSelect(section.number) }
+                        }) { onSeasonSelect(section.number) }
             }
         }
         Text("第${active.number}季 · ${active.episodes.size} 集可选",
