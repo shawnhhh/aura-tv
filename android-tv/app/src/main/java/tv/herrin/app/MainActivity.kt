@@ -6166,7 +6166,8 @@ private fun Herrin(startup: StartupPresentation) {
         })
         if (lanConfigOpen) LanConfigDialog(onDismiss = { lanConfigOpen = false },
             onApplied = { onPhoneApplied(it) }, lifetime = phoneLifetime)
-        if (showPlaybackFailure && screen in setOf("detail", "browse"))
+        if (showPlaybackFailure && screen in setOf("detail", "browse") &&
+            !(screen == "detail" && tmdbState.discoveryPlayFailure == film.id))
             Box(Modifier.fillMaxSize().padding(30.dp), contentAlignment = Alignment.TopEnd) {
                 Text("暂时无法播放", Modifier.testTag("playback-terminal-notice")
                     .background(Color(0xE0161820), RoundedCornerShape(12.dp)).padding(16.dp), color = Color.White)
