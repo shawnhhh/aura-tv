@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicReference
  * without resetting PlaybackParameters.speed back to 1.0f.
  */
 @OptIn(markerClass = [UnstableApi::class])
-internal class AudioSpeedController {
+class AudioSpeedController {
     private val passthroughAllowed = AtomicBoolean(true)
     private val currentOutputMode = AtomicReference("UNKNOWN")
 

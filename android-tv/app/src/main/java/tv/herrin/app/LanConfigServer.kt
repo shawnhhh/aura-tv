@@ -135,7 +135,7 @@ internal class LanConfigServer(
     internal fun expired(): Boolean = pairing.expired() && !exports.keepsSession()
 
     override fun serve(session: IHTTPSession): Response {
-        fun response(code: Response.Status, body: String, type: String = "application/json; charset=utf-8",
+        fun response(code: Response.IStatus, body: String, type: String = "application/json; charset=utf-8",
                      closeAfterSend: Boolean = false): Response {
             val bytes = body.toByteArray(Charsets.UTF_8)
             val result = if (closeAfterSend) object : Response(code, type,

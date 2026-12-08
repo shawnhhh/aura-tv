@@ -2920,7 +2920,7 @@ private fun Herrin(startup: StartupPresentation) {
             }
             val activeSiteKey = playableFilm.spiderOrigin?.site?.takeIf { it.isNotBlank() }
                 ?: spiderBridge.approvedActiveSiteKey()
-            val cacheKey = if (playerRetryEpoch == 0L && !playableFilm.spiderVodId.isNullOrBlank() &&
+            val cacheKey = if (playerRetryEpoch == 0 && !playableFilm.spiderVodId.isNullOrBlank() &&
                 !playableFilm.spiderOrigin?.site.isNullOrBlank()) {
                 PlaybackResolutionCache.Key(
                     sourceOrigin = playableFilm.spiderOrigin?.runtime.orEmpty(),
