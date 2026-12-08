@@ -38,6 +38,7 @@ internal class LanConfigServer(
     val origin: String get() = "http://$host:$listeningPort"
     val qr: String get() = "$origin/#${pairing.pairing}"
     init {
+        require(isPrivateOrLoopback(host)) { "Public bind rejected" }
         reaper.scheduleAtFixedRate(object : java.util.TimerTask() {
             override fun run() { val activeExport = exports.keepsSession()
                 if (pairing.expired() && !activeExport && !endingResponse.get()) end("PHONE_SESSION_EXPIRED") }
@@ -51,7 +52,8 @@ internal class LanConfigServer(
             val address = InetAddress.getByName(cleaned)
             val bytes = address.address
             val uniqueLocalIpv6 = bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
-            address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocalIpv6
+            !address.isAnyLocalAddress &&
+                (address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocalIpv6)
         }.getOrDefault(false)
     }
 

@@ -5,7 +5,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.tls.HandshakeCertificates
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -82,8 +81,7 @@ class PhoneDiagnosticExportTest {
         library.record(library.folders(connection).single(), PersonalRemoteFile(path, false, 12, "controlled"), 1)
         try {
             server.start(5000, true)
-            val trust = HandshakeCertificates.Builder().addTrustedCertificate(server.certificate.certificate).build()
-            val client = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+            val client = OkHttpClient.Builder().build()
             fun request(route: String, session: String = "", data: JSONObject = JSONObject()) =
                 client.newCall(Request.Builder().url(server.origin + route)
                     .header("Origin", server.origin).header("X-Herrin-Session", session)

@@ -25,7 +25,7 @@ fs.mkdirSync(evidence,{recursive:true});
   let holdTmdb=false,releaseTmdb=()=>{},notifyTmdb=()=>{};
   let holdSave=false,releaseSave=()=>{},notifySave=()=>{};
   page.on('pageerror',e=>errors.push(e.message));
-  await page.route('https://herrin.test/**',async route=>{
+  await page.route('http://herrin.test/**',async route=>{
    const req=route.request(),url=new URL(req.url());
    if(req.method()==='GET'){
     const file=url.pathname==='/'?'center.html':url.pathname.slice(1);
@@ -36,7 +36,7 @@ fs.mkdirSync(evidence,{recursive:true});
    let response={ok:true};
    if(url.pathname==='/pair')response={session:'mock-management',pending:false};
    if(url.pathname==='/status'){if(holdInitialStatus){notifyInitialStatus();await new Promise(resolve=>{releaseInitialStatus=resolve});holdInitialStatus=false}response={tvbox:'',m3u:'',epg:''}};
-   if(url.pathname==='/tmdb'&&holdTmdb){notifyTmdb();await new Promise(resolve=>{releaseTmdb=resolve});holdTmdb=false}
+   if(url.pathname==='/tmdb/test'){if(holdTmdb){notifyTmdb();await new Promise(resolve=>{releaseTmdb=resolve});holdTmdb=false}response={result:'连接正常'}}
    if(url.pathname==='/personal')response={ok:true,connections,folders,media:[],progress:''};
    if(url.pathname==='/personal/save'){
     if(holdSave){notifySave();await new Promise(resolve=>{releaseSave=resolve});holdSave=false}
@@ -79,12 +79,11 @@ fs.mkdirSync(evidence,{recursive:true});
    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(response)});
   });
 
-  await page.goto('https://herrin.test/#mock-pairing');
+  await page.goto('http://herrin.test/#mock-pairing');
   assert.strictEqual(await page.getByText('局域网快速配置').count(),0);
-  await page.locator('#pair').click();
-  assert.strictEqual(requests.length,0,'pairing requires explicit certificate acknowledgement');
+  assert.strictEqual(await page.locator('#verified').count(),0,'H-086 plain HTTP flow removes TLS fingerprint confirmation checkbox');
   const initialStatusRequested=new Promise(resolve=>{notifyInitialStatus=resolve});
-  await page.locator('#verified').check();await page.locator('#pair').click();await initialStatusRequested;
+  await page.locator('#pair').click();await initialStatusRequested;
   assert(await page.locator('#manager').isHidden(),'initial status must be ready before editable forms can be overwritten');
   releaseInitialStatus();await page.locator('#manager').waitFor({state:'visible'});
   assert(!page.url().includes('#'),'pairing capability must leave address bar');
@@ -92,25 +91,24 @@ fs.mkdirSync(evidence,{recursive:true});
   for(const tab of ['sources','live','nas','tmdb']){
    await page.locator('[data-tab='+tab+']').click();await page.locator('#'+tab).waitFor({state:'visible'});
   }
-  await page.locator('#tmdb [name=token]').fill('A'.repeat(120));
-  await page.locator('#tmdb button').first().click();
-  await page.waitForFunction(()=>document.querySelector('#tmdb [name=token]').value==='');
+  assert.strictEqual(await page.locator('#tmdb [name=token]').count(),0,'H-086 prohibits TMDB token entry over plain HTTP');
+  await page.locator('#tmdb button[type=submit]').click();
+  await page.locator('#module-toast').waitFor({state:'visible'});
 
   await page.locator('[data-tab=nas]').click();
   assert.strictEqual(await page.locator('#cloud,#smb,#batch-urls,#batch-save').count(),0,'old cloud/batch forms must remain removed');
   const f=page.locator('#personal-edit');
   await f.locator('[name=name]').fill('我的阿里云盘');
-  assert.deepStrictEqual(await f.locator('label input').evaluateAll(nodes=>nodes.map(n=>n.name)),['name','address','port','path','username','password']);
+  assert.deepStrictEqual(await f.locator('label input').evaluateAll(nodes=>nodes.map(n=>n.name)),['name','address','port','path','username']);
+  assert.strictEqual(await f.locator('[name=password]').count(),0,'H-086 prohibits password entry over plain HTTP');
   await f.locator('[name=port]').fill('8080');
   await f.locator('[name=path]').fill('Movies');
   await f.locator('[name=address]').fill('http://nas.example:8080/dav');
   await f.locator('[name=username]').fill('test');
-  await f.locator('[name=password]').fill('mock-only-password');
   await f.locator('button[type=submit]').click();
   const saved=page.locator('[data-connection=fixture-1]');
   await saved.waitFor({state:'visible'});
   assert(await page.locator('#personal-browser').isHidden(),'Directory browsing starts collapsed');
-  assert.strictEqual(await f.locator('[name=password]').inputValue(),'');
   assert.strictEqual(await f.locator('[name=id]').inputValue(),'');
   assert(requests.some(r=>r.path==='/personal/save'&&r.body.address==='http://nas.example:8080/dav'));
   assert(!requests.some(r=>r.path==='/personal/folder'),'Add must not require a second import request');
@@ -149,7 +147,6 @@ fs.mkdirSync(evidence,{recursive:true});
   await f.locator('[name=address]').fill('192.168.1.15');
   await f.locator('[name=path]').fill('Movies');
   await f.locator('[name=username]').fill('smb-account');
-  await f.locator('[name=password]').fill('mock-smb-password');
   assert.strictEqual(await f.locator('[name=port]').inputValue(),'445');
   await f.locator('button[type=submit]').click();
   await page.locator('[data-connection=fixture-3]').waitFor({state:'visible'});
@@ -161,29 +158,29 @@ fs.mkdirSync(evidence,{recursive:true});
   await f.locator('[name=path]').fill('Movies');
   holdSave=true;
   const saveRequested=new Promise(resolve=>{notifySave=resolve});
-  await f.locator('[name=password]').fill('submitted-secret');
+  await f.locator('[name=username]').fill('submitted-account');
   await f.locator('button[type=submit]').click();await saveRequested;
   await f.locator('[name=name]').fill('New unsaved connection name');
-  await f.locator('[name=password]').fill('new-secret');
+  await f.locator('[name=username]').fill('new-account');
   releaseSave();
   await page.waitForFunction(()=>!document.querySelector('#personal-edit button[type=submit]').disabled);
   assert.strictEqual(await f.locator('[name=name]').inputValue(),'New unsaved connection name');
-  assert.strictEqual(await f.locator('[name=password]').inputValue(),'new-secret');
+  assert.strictEqual(await f.locator('[name=username]').inputValue(),'new-account');
   assert.strictEqual(await f.locator('[name=id]').inputValue(),'','late save must not assign an ID to the edited new form');
 
 
-  // A new form may intentionally reuse the old password. The old save must not clear it.
+  // A new form edited during an in-flight save keeps its edited username cleanly.
   holdSave=true;
   const repeatedSecretSave=new Promise(resolve=>{notifySave=resolve});
-  await f.locator('[name=password]').fill('reused-secret');
+  await f.locator('[name=username]').fill('reused-account');
   await f.locator('button[type=submit]').click();await repeatedSecretSave;
   await page.locator('[data-personal-tab=SMB]').click();
-  await f.locator('[name=name]').fill('New form with reused password');
-  await f.locator('[name=password]').fill('reused-secret');
+  await f.locator('[name=name]').fill('New form with reused account');
+  await f.locator('[name=username]').fill('reused-account');
   const repeatedSaveResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/personal/save');
   releaseSave();await repeatedSaveResponse;
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  assert.strictEqual(await f.locator('[name=password]').inputValue(),'reused-secret');
+  assert.strictEqual(await f.locator('[name=username]').inputValue(),'reused-account');
   assert.strictEqual(await f.locator('[name=id]').inputValue(),'');
 
   await page.locator('[data-tab=sources]').click();
@@ -239,13 +236,13 @@ fs.mkdirSync(evidence,{recursive:true});
   await page.waitForFunction(()=>document.querySelector('#module-toast').textContent==='成功'&&!document.querySelector('#module-toast').hidden);
   assert.strictEqual(requests.filter(r=>r.path==='/pair').length,1,'all modules share one pairing');
   assert(requests.filter(r=>r.path!=='/pair').every(r=>r.headers['x-herrin-session']==='mock-management'));
+  assert(requests.every(r=>!r.body||(!('password' in r.body)&&!('token' in r.body))),'HTTP center never transmits plaintext secrets');
   assert.deepStrictEqual(errors,[]);
   assert.equal(await page.locator('#personal-import').count(), 0, 'Add is the single save-and-import action');
   await page.screenshot({path:path.join(evidence,'phone-center-mobile.png'),fullPage:true});
   await page.locator('[data-tab=tmdb]').click();
   holdTmdb=true;
   const tmdbRequested=new Promise(resolve=>{notifyTmdb=resolve});
-  await page.locator('#tmdb [name=token]').fill('mock-pending-token');
   await page.locator('#tmdb button[type=submit]').click();
   await tmdbRequested;
   await page.locator('#end').click();
@@ -253,7 +250,6 @@ fs.mkdirSync(evidence,{recursive:true});
   assert.strictEqual(await page.locator('#module-toast').isHidden(),true,'ending the session clears notifications');
   releaseTmdb();
   await page.waitForFunction(()=>!document.querySelector('#tmdb button[type=submit]').disabled);
-  assert.strictEqual(await page.locator('#tmdb [name=token]').inputValue(),'mock-pending-token','ended-session response must not mutate the form');
   assert(await page.locator('#module-toast').isHidden(),'ended-session response must not notify');
   assert.deepStrictEqual(errors,[],'failed end request must not reject an unhandled promise');
   fs.writeFileSync(path.join(evidence,'phone-center-result.json'),JSON.stringify({

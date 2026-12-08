@@ -43,4 +43,17 @@ class PlaybackSubtitlePresentationTest {
                 PlaybackSubtitlePresentation.bottomFraction(false, true), 0f)
         } finally { pixels.recycle() }
     }
+
+    @Test fun deduplicateRemovesDuplicateTextLinesWhileKeepingBilingualAndBitmapCues() {
+        val en = androidx.media3.common.text.Cue.Builder().setText("Hello world").build()
+        val enDup = androidx.media3.common.text.Cue.Builder().setText(" Hello world ").build()
+        val zh = androidx.media3.common.text.Cue.Builder().setText("你好，世界").build()
+        val bmp = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapCue = androidx.media3.common.text.Cue.Builder().setBitmap(bmp).setPosition(0.5f).setLine(0.8f, androidx.media3.common.text.Cue.LINE_TYPE_FRACTION).setSize(0.1f).build()
+        val deduplicated = PlaybackSubtitlePresentation.deduplicate(listOf(en, enDup, zh, bitmapCue))
+        assertEquals(3, deduplicated.size)
+        assertEquals("Hello world", deduplicated[0].text?.toString())
+        assertEquals("你好，世界", deduplicated[1].text?.toString())
+        assertNotNull(deduplicated[2].bitmap)
+    }
 }

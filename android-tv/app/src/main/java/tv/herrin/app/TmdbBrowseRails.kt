@@ -70,9 +70,14 @@ private fun TmdbBrowsePageRails(
         }
     }
     val hasRecent = page == TmdbBrowsePage.HOME && recent.isNotEmpty()
-    val currentLists by rememberUpdatedState(rowKeys.map { (k, spec) ->
-        k to if (spec == null) recent else state.row(spec).entries.map { it.film }
-    })
+    val latestRecent by rememberUpdatedState(recent)
+    val listsProvider = remember(rowKeys, state) {
+        {
+            rowKeys.map { (k, spec) ->
+                k to if (spec == null) latestRecent else state.row(spec).entries.map { it.film }
+            }
+        }
+    }
     // Restore once on entering this page, never on every normal focus change.
     var restorePending by remember { mutableStateOf(restoreFocus) }
     Column(Modifier.fillMaxWidth().testTag("tmdb-page-" + page.name.lowercase()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -85,7 +90,7 @@ private fun TmdbBrowsePageRails(
                     onConsumeRestore = { restorePending = null },
                     requester = requester, onFocus = onFocus, onOpen = onOpen,
                     scope = scope, navigation = navigation, pendingRow = pendingRow,
-                    listsProvider = { currentLists }
+                    listsProvider = listsProvider
                 )
             }
         }

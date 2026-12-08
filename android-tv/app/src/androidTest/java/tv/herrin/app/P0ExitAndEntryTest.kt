@@ -113,19 +113,17 @@ class P0ExitAndEntryTest {
         var decoded: String? = null
         compose.waitUntil(5000) {
             decoded = runCatching {
-                compose.onNodeWithTag("phone-config-address").assertTextContains("https://", substring=true)
+                compose.onNodeWithTag("phone-config-address").assertTextContains("http://", substring=true)
                 val pixels = compose.onNodeWithTag("phone-config-qr").assertIsDisplayed().captureToImage().toPixelMap()
                 val colors = IntArray(pixels.width * pixels.height) { i -> pixels[i % pixels.width, i / pixels.width].toArgb() }
                 com.google.zxing.MultiFormatReader().decode(com.google.zxing.BinaryBitmap(
                     com.google.zxing.common.HybridBinarizer(com.google.zxing.RGBLuminanceSource(pixels.width, pixels.height, colors)))).text
-            }.getOrNull()?.takeIf { it.startsWith("https://") }
+            }.getOrNull()?.takeIf { it.startsWith("http://") }
             decoded != null
     }
     val qr = requireNotNull(decoded)
     val origin = qr.substringBefore("/#")
-    val identity=LanTlsIdentity(InstrumentationRegistry.getInstrumentation().targetContext).load(java.net.URI(origin).host)
-    val trust=okhttp3.tls.HandshakeCertificates.Builder().addTrustedCertificate(identity.certificate).build()
-    val client=okhttp3.OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(),trust.trustManager).build()
+    val client = okhttp3.OkHttpClient.Builder().build()
     val pair = org.json.JSONObject().put("pairing", qr.substringAfter('#'))
     val phone = TestPhone(origin, client)
     assertTrue(phone.post("/pair", pair).getBoolean("pending"))
@@ -236,17 +234,9 @@ class P0ExitAndEntryTest {
                 val phone = pairPhone()
                 val saved = phone.post("/sources", org.json.JSONObject().put("url", root))
                 assertEquals("SAVED", saved.getString("state"))
-                compose.waitUntil(15_000) {
-                    runCatching { compose.onNodeWithTag("phone-runtime-review").assertIsDisplayed() }.isSuccess
-                }
-                assertFalse(Preferences(context).tvBoxRuntimeGrants(root).approves(root, jar))
-                compose.waitUntil(5_000) {
-                    runCatching { compose.onNodeWithTag("phone-runtime-later").assertIsFocused() }.isSuccess
-                }
-                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-                compose.onNodeWithTag("phone-runtime-allow").assertIsFocused()
-                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-                compose.waitUntil(8_000) { Preferences(context).tvBoxRuntimeGrants(root).approves(root, jar) }
+                // H-085: Explicit phone apply merges runtime approval for pinned components without an extra blocking modal.
+                compose.waitUntil(15_000) { Preferences(context).tvBoxRuntimeGrants(root).approves(root, jar) }
+                compose.onNodeWithTag("phone-runtime-review").assertDoesNotExist()
                 compose.waitUntil(8_000) { Preferences(context).tvBoxLastWorkingSiteId.isNotBlank() }
                 compose.onNodeWithTag("phone-config-close").performClick()
                 // The real Back key belongs to settings only after the modal

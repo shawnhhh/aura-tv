@@ -47,20 +47,20 @@ class P0QrFailureTest {
             })
         } }
         compose.waitUntil(5000){servers.firstOrNull()?.isAlive==true && runCatching {
-            compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+            compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         }.isSuccess}
         compose.onNodeWithTag("phone-config-http").assertDoesNotExist()
-        compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+        compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         val first=servers.first()
         compose.onNodeWithTag("phone-config-close").performClick()
         compose.waitForIdle();assertClosed(first)
         compose.runOnIdle { open=true }
         compose.waitUntil(5000){servers.size==2 && servers.last().isAlive && runCatching {
-            compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+            compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         }.isSuccess}
-        assertEquals(first.fingerprint,servers.last().fingerprint)
+        assertEquals("",servers.last().fingerprint)
         assertNotEquals(first.pairing.pairing,servers.last().pairing.pairing)
-        compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+        compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         compose.onNodeWithTag("phone-config-close").performClick()
         compose.waitForIdle();assertClosed(servers.last())
     }

@@ -10,7 +10,7 @@
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
 - **当前已验证基线 Commit**：`e34c64655eb2a51e3b9b48f8438ace264a8bf621`
-- **当前构建版本**：`versionCode = 72`，`versionName = "0.4.68-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
+- **当前构建版本**：`versionCode = 73`，`versionName = "0.4.69-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
 
 ---
 
@@ -66,7 +66,7 @@
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **Batch 4** 代码提交（H-078 详情页白药丸播放按钮 + 纯文字季标签 + 16:9 剧照右下时长/底部细蓝进度条 `DetailEpisodeUi.kt` & `SeasonEpisodeCard.kt`；H-088 播放器左半透明多季双列独立滚动选集面板 `PlaybackSelectionDialog.kt`；H-085 合并显式应用授权取消独立弹窗；H-086 纯 HTTP 局域网限流与 IP 校验 + 禁传明文密码/TMDB Token + 配对 15s 宽限期与会话优先恢复；第 16 节诊断导出核验），立即进入 **Batch 5**（测试同步更新与新增单测、版本递增 `73 / 0.4.69-alpha`、CI 完整回归与 APK 交付）。
+- **当前位置**：已完成 **Batch 0～5** 全量代码、测试同步（HTTP 局域网安全边界 + 取消独立运行授权弹窗）、新增 P0 单元测试（`HerrinBatchP0FixesTest.kt` + `NativeFongMiProxyTest.java`）与版本递增（`versionCode = 73` / `0.4.69-alpha`），正在推送包含 `[device-audit] [dec05-audit]` 的交付 Commit 并运行 `HERRIN P0 Serial Verification` 全量 CI 回归与 APK 构建。
 
 ---
 
@@ -154,7 +154,7 @@
 2. **Batch 2**：实现 `SpiderWarmPool` 多站点复用与会话隔离、搜索调度优先级与并发优化、点击集数立即进入播放器与 `PlaybackResolutionCache`。
 3. **Batch 3**：优化 `TmdbBrowseRails` 与详情焦点/重组性能；修复 `PersonalFilename`/`PersonalMediaIndex` 末路兼职 8 集 16 版本与恶搞之家多季；修复最近播放 TMDB 详情完整性；修复 WebDAV 字幕黑底与重复字幕。
 4. **Batch 4**：落地 H-078 详情页剧集 UI、H-088 多季双列面板、H-085～H-087 手机 HTTP 扫码及设置优化、第 16 节诊断字段。
-5. **Batch 5**：同步更新并扩充单元测试/设备测试、离线全检、推送最终交付 Commit 触发完整 CI 并交付 APK。
+5. **Batch 5（当前执行中）**：已同步 H-085/H-086 测试与 `HerrinBatchP0FixesTest`、`NativeFongMiProxyTest` 回归用例并递增至 `73 / 0.4.69-alpha`，推送触发 `HERRIN P0 Serial Verification` 全量回归与 APK 交付。
 
 ---
 

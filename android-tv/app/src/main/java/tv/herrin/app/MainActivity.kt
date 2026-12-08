@@ -706,7 +706,6 @@ private fun Herrin(startup: StartupPresentation) {
     var screen by rememberSaveable { mutableStateOf("browse") }
     val phoneSourceImport = remember(context) { LanSourceImport(context) }
     var phoneSourceId by remember { mutableStateOf<String?>(null) }
-    var phoneRuntimeReview by remember { mutableStateOf<LanSourceImport.RuntimeConfirmation?>(null) }
     fun finishPhoneSource(expectedId: String?): Boolean {
         if (expectedId == null) return phoneSourceId == null
         if (expectedId != phoneSourceId)
@@ -885,7 +884,6 @@ private fun Herrin(startup: StartupPresentation) {
     LaunchedEffect(tvBoxLoadEpoch, startup.networkReady) {
         if(!startup.networkReady)return@LaunchedEffect
         val (address, isRoot) = tvBoxRequest ?: return@LaunchedEffect
-        phoneRuntimeReview = null
         tvBoxFailedRequest = null
         val nodeSelectionTicket = siteChoiceEpoch.incrementAndGet()
         siteActivationJob[0]?.cancel()
@@ -983,7 +981,6 @@ private fun Herrin(startup: StartupPresentation) {
                             identity = review.identity)
                     }
                 }
-                phoneRuntimeReview = null
                 tvBoxStatus = "${if (result.fromCache) "已使用本地缓存；" else ""}${if (result.wrappedInImage) "已解开图片内嵌配置；" else ""}已识别单仓：${result.sites.size} 个站点，${result.lives.size} 组直播配置；可尝试自动加载 Java Spider，其他运行时可能不兼容。"
             }
             is TvBoxConfig.HerrinCatalog -> {
@@ -1654,7 +1651,8 @@ private fun Herrin(startup: StartupPresentation) {
         val owner = SourceDetailOwner(targetFilmId, detailTicket, personalSourceConfigEpoch, consent, snapshot.revision)
         fun publicationAllowed() = owner.accepts(filmId, screen, tmdbState.sourceForeground,
             tmdbState.discoverySelectionEpoch, personalSourceConfigEpoch,
-            spiderBridge.configurationTicket(), tmdbState.discoveredSources[targetFilmId]?.revision)
+            spiderBridge.configurationTicket(), tmdbState.discoveredSources[targetFilmId]?.revision,
+            allowPlayerLoading = tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket))
         fun stopFailedPlayIntent() {
             if (screen !in setOf("play-intent", "player") || filmId != targetFilmId) return
             tmdbState.discoveryRecovery = null
@@ -1791,6 +1789,7 @@ private fun Herrin(startup: StartupPresentation) {
                     (snapshotCheck == null && !hit.stillOwns(requestedNumber, requestedLine, detailed)))) {
                 tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket, "STALE_EPISODE_SELECTION")
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_EPISODE_CHANGED")
+                if (screen == "player") stopFailedPlayIntent()
             }
             val stillRequested = requestedEpisode != null && requestedLine != null &&
                 (snapshotCheck != null || hit.stillOwns(requestedEpisode.number, requestedLine, detailed))
@@ -6149,7 +6148,6 @@ private fun Herrin(startup: StartupPresentation) {
                 }
                 "sources" -> {
                     tvBoxRunSpiderAfterApply = true
-                    phoneRuntimeReview = null
                     val pending = phoneSourceImport.current()?.takeIf { it.state == "SAVED" }
                     if (pending != null) {
                         // Never invalidate an active player's personal routes

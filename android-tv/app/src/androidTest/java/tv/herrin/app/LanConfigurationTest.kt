@@ -9,16 +9,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import java.util.concurrent.TimeUnit
 
-/** HTTPS startup/transport check; no trust-all client and no live credentials. */
+/** HTTP LAN startup/transport & credential boundary check; no live credentials. */
 class LanConfigurationTest {
     @Test fun confirmedTrustedSessionCanSwitchModulesAndEnd() {
         val applied = java.util.concurrent.CopyOnWriteArrayList<String>()
         val server = LanConfigServer(InstrumentationRegistry.getInstrumentation().targetContext, "127.0.0.1") { applied.add(it) }
         try {
             server.start(5000, true)
-            val trust = okhttp3.tls.HandshakeCertificates.Builder()
-                .addTrustedCertificate(server.certificate.certificate).build()
-            val client = OkHttpClient.Builder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
+            val client = OkHttpClient.Builder().build()
             fun post(path: String, json: String, session: String = ""): Pair<Int, String> {
                 val request = Request.Builder().url(server.origin + path)
                     .header("Origin", server.origin).header("X-Herrin-Session", session)
@@ -73,17 +71,34 @@ class LanConfigurationTest {
             catch (_: java.io.IOException) { assertTrue(server.pairing.expired()) }
         } finally { server.end() }
     }
-    @Test fun untrustedEphemeralCertificateIsRejectedByDefaultClient() {
+    @Test fun plainHttpRejectsPlaintextCredentialsAndUsesEmptyFingerprint() {
         val server = LanConfigServer(InstrumentationRegistry.getInstrumentation().targetContext, "127.0.0.1") { }
         try {
             server.start(5000, true)
-            assertTrue(server.qr.startsWith("https://127.0.0.1:"))
-            assertEquals(95, server.fingerprint.length)
+            assertTrue(server.qr.startsWith("http://127.0.0.1:"))
+            assertEquals("", server.fingerprint)
             val client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build()
-            try {
-                client.newCall(Request.Builder().url(server.origin).build()).execute().close()
-                fail("A self-signed certificate must not be silently trusted")
-            } catch (_: javax.net.ssl.SSLException) { }
+            val pairBody = org.json.JSONObject().put("pairing", server.pairing.pairing).toString()
+            fun post(path: String, json: String, session: String = ""): Pair<Int, String> {
+                val request = Request.Builder().url(server.origin + path)
+                    .header("Origin", server.origin).header("X-Herrin-Session", session)
+                    .post(json.toRequestBody("application/json".toMediaType())).build()
+                return client.newCall(request).execute().use { it.code to it.body!!.string() }
+            }
+            assertTrue(org.json.JSONObject(post("/pair", pairBody).second).getBoolean("pending"))
+            server.pairing.confirm()
+            val session = org.json.JSONObject(post("/pair", pairBody).second).getString("session")
+            val rejected = listOf(
+                "/tmdb" to org.json.JSONObject().put("token", "secret-token").toString(),
+                "/personal/save" to org.json.JSONObject().put("name", "NAS").put("address", "https://nas.example/dav").put("password", "secret").toString(),
+                "/entries/save" to org.json.JSONObject().put("module", "nas").put("name", "NAS").put("url", "https://nas.example/dav").put("password", "secret").toString(),
+                "/nas" to org.json.JSONObject().put("url", "https://nas.example/dav").put("username", "user").put("password", "secret").toString()
+            )
+            for ((path, payload) in rejected) {
+                val (code, body) = post(path, payload, session)
+                assertEquals("Plaintext credential on $path must be rejected", 403, code)
+                assertEquals("CREDENTIAL_REQUIRES_TV_LOCAL_INPUT", org.json.JSONObject(body).getString("code"))
+            }
         } finally { server.end() }
     }
 }

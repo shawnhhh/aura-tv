@@ -2,10 +2,15 @@ package tv.herrin.app.nativeplayback;
 
 import fi.iki.elonen.NanoHTTPD;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -110,6 +115,59 @@ public final class NativeFongMiProxyTest {
             assertEquals(502, responseCode(proxy.siteUrl()));
             assertTrue(events.contains("HLS_MANIFEST_REJECTED"));
             assertTrue(events.contains("PROXY_CALLBACK_OR_REWRITE_FAILED"));
+        }
+    }
+
+    @Test public void rejectsHtmlJsonXmlAndEmpty200PayloadsWithSpecificDiagnostics() throws Exception {
+        String[][] cases = new String[][]{
+            {"text/html", "<!doctype html><html><body>blocked</body></html>", "PROXY_BODY_HTML"},
+            {"application/json", "{\"code\":403,\"msg\":\"denied\"}", "PROXY_BODY_JSON"},
+            {"text/xml", "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>", "PROXY_BODY_XML_ERROR"},
+            {"application/octet-stream", "", "PROXY_BODY_EMPTY"}
+        };
+        for (String[] entry : cases) {
+            List<String> events = new CopyOnWriteArrayList<>();
+            try (NativeFongMiProxy proxy = new NativeFongMiProxy("approved", params ->
+                    new Object[]{200, entry[0], new ByteArrayInputStream(entry[1].getBytes(StandardCharsets.UTF_8))}, null)) {
+                proxy.setDiagnostic(new NativeFongMiProxy.Diagnostic() {
+                    @Override public void httpResponse(int status, boolean range) {}
+                    @Override public void failure(String code) { events.add(code); }
+                });
+                assertEquals(502, responseCode(proxy.siteUrl()));
+                assertTrue("Expected " + entry[2] + " in " + events, events.contains(entry[2]));
+            }
+        }
+    }
+
+    @Test public void rewritesGzippedHlsManifestAndSupportsDynamicSiteRegistration() throws Exception {
+        String manifest = "\uFEFF#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n"
+            + "http://127.0.0.1:9978/proxy?do=jar&siteKey=siteB&seg=1\n#EXT-X-ENDLIST\n";
+        ByteArrayOutputStream gzipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(gzipped)) {
+            out.write(manifest.getBytes(StandardCharsets.UTF_8));
+        }
+        try (NativeFongMiProxy proxy = new NativeFongMiProxy("siteA", params ->
+                new Object[]{200, "video/mp4", new ByteArrayInputStream(new byte[]{1, 2})}, null)) {
+            proxy.registerSite("siteB", params -> {
+                if ("1".equals(params.get("seg"))) {
+                    return new Object[]{200, "video/mp2t", new ByteArrayInputStream(new byte[]{0x47, 9})};
+                }
+                return new Object[]{200, "application/vnd.apple.mpegurl",
+                    new ByteArrayInputStream(gzipped.toByteArray()),
+                    Map.of("Content-Encoding", "gzip")};
+            });
+            assertTrue(proxy.hasSite("siteB"));
+            HttpURLConnection req = connection(proxy.siteUrl("siteB"));
+            assertEquals(200, req.getResponseCode());
+            String rewritten = new String(req.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            req.disconnect();
+            assertTrue(rewritten.startsWith("#EXTM3U"));
+            assertFalse(rewritten.contains(":9978/"));
+            assertTrue(rewritten.contains(proxy.baseUrl()));
+            assertEquals(403, responseCode(proxy.siteUrl("unregistered")));
+            proxy.unregisterSite("siteB");
+            assertFalse(proxy.hasSite("siteB"));
+            assertEquals(403, responseCode(proxy.siteUrl("siteB")));
         }
     }
 
