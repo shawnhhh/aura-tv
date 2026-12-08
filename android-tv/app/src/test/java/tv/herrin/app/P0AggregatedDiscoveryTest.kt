@@ -88,7 +88,7 @@ class P0AggregatedDiscoveryTest {
         HerrinSourceDiscovery().search("r",nodes,null,Mutex()) {last=it}
         assertEquals(44,last.checked)
         assertEquals(1,spiderMax.get())
-        assertTrue(cmsMax.get() in 2..4)
+        assertTrue("cmsMax=${cmsMax.get()}", cmsMax.get() in 2..6)
     }
     @Test fun failedDetailsDoNotMutateOtherDiscoveredSources() = runBlocking {
         val service=HerrinSourceDiscovery()

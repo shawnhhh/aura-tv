@@ -47,3 +47,12 @@
 - Present the instructions needed for the actual provider and authorization method. Do not forward arbitrary plugin toasts. Keep detailed failures in safe logs. Never log or disclose tokens, cookies, QR authorization payloads or sensitive request parameters.
 - Keep existing navigation and visual conventions. Avoid redundant controls, confirmations and technical explanations.
 - On TV, D-pad navigation focuses a text field without opening the keyboard. OK enters editing. Done or Back closes the editor while retaining its value and focus. Back outside editing follows the current screen's navigation. Keep standard touch editing on the phone.
+
+## Long-term development and cloud sync (permanent multi-AI rotation rules)
+- Continue development on `codex/herrin-p0-live-playback-20261110` and Draft PR `#85`; keep `#85` Draft, never merge default main, force-push, or open unrelated PRs.
+- Update `HANDOFF.md` and relevant issue ledgers after every major batch, commit actual changes, and push batches to GitHub so quota/session/local interruptions never lose progress.
+- Keep `[skip ci]` on intermediate commits per CI policy; push unified completed changes (without `[skip ci]`, with `[device-audit] [dec05-audit]`) to run full GitHub Actions verification.
+- Inspect failing CI logs and fix root causes cleanly rather than blindly retrying builds.
+- Deliver verified APK download link, Fantaiying config address (`http://www.饭太硬.net/tv`), delivery Commit SHA, and CI run link.
+- Keep local workspace clean and synced with `origin/codex/herrin-p0-live-playback-20261110`; never commit/upload passwords, tokens, cookies, private media addresses, or local caches (`__pycache__`, build caches).
+- Before stopping on quota limits or interruptions, commit and push all safe finished changes with the exact resume location; check and safely integrate any remote commits from another AI before overwriting or pushing.
