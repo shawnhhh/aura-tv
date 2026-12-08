@@ -9,21 +9,32 @@ package com.fongmi.android.tv.player
 import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import com.fongmi.android.tv.player.media.MediaItemFactory
 import com.fongmi.android.tv.player.media.PlaySpec
 import com.fongmi.android.tv.bean.Track
 import com.fongmi.android.tv.player.track.TrackUtil
+import tv.herrin.app.AudioSpeedController
 import tv.herrin.app.PlaybackTransport
+import tv.herrin.app.RuntimeDiagnostics
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** Owns the sole decoder. UI renders this player's events/surface, never a second engine. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
-class PlayerManager(val player: ExoPlayer) : AutoCloseable {
+class PlayerManager(
+    val player: ExoPlayer,
+    private val audioController: AudioSpeedController? = null
+) : AutoCloseable {
     private val handler = Handler(player.applicationLooper)
     private var released = false
     private var timeoutMs = 15_000L
@@ -40,6 +51,10 @@ class PlayerManager(val player: ExoPlayer) : AutoCloseable {
     private val selectedTracks = mutableMapOf<Int, Track>()
     private var restoringTracks = false
     private var speedBeforePress: Float? = null
+    var requestedSpeed: Float = 1.0f; private set
+    private var pcmFallbackUsedForAttempt = false
+    private var internalSpeedSwitchInProgress = false
+    fun audioOutputMode(): String = audioController?.outputMode() ?: "UNKNOWN"
 
     private val timeout = Runnable {
         if (!released && player.playbackState == Player.STATE_BUFFERING) {
@@ -50,12 +65,70 @@ class PlayerManager(val player: ExoPlayer) : AutoCloseable {
             onTimeout?.invoke(error)
         }
     }
+    private val analytics = object : AnalyticsListener {
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig
+        ) {
+            audioController?.recordOutputConfig(audioTrackConfig)
+            RuntimeDiagnostics.record(
+                "PLAYBACK", "AUDIO_OUTPUT_MODE",
+                "REQUESTED_MILLI" to (requestedSpeed * 1000).roundToLong(),
+                "ACTUAL_MILLI" to (player.playbackParameters.speed * 1000).roundToLong(),
+                "ENCODING" to audioTrackConfig.encoding.toLong(),
+                "OFFLOAD" to if (audioTrackConfig.offload) 1L else 0L,
+                session = spec?.media?.diagnosticSessionId,
+                evidence = org.json.JSONObject().put("audioMode", audioOutputMode())
+            )
+            if (!released && !internalSpeedSwitchInProgress && !pcmFallbackUsedForAttempt &&
+                abs(requestedSpeed - 1.0f) > 0.01f && audioOutputMode() in setOf("PASSTHROUGH", "OFFLOAD")) {
+                handler.post {
+                    if (!released && abs(requestedSpeed - 1.0f) > 0.01f) {
+                        reprepareForPcmSpeed(requestedSpeed)
+                    }
+                }
+            }
+        }
+    }
     private val listener = object : Player.Listener {
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            val actual = playbackParameters.speed
+            val session = spec?.media?.diagnosticSessionId
+            RuntimeDiagnostics.record(
+                "PLAYBACK", "PLAYBACK_SPEED_EFFECTIVE",
+                "REQUESTED_MILLI" to (requestedSpeed * 1000).roundToLong(),
+                "ACTUAL_MILLI" to (actual * 1000).roundToLong(),
+                "POSITION_MS" to player.currentPosition.coerceAtLeast(0L),
+                session = session,
+                evidence = org.json.JSONObject().put("audioMode", audioOutputMode())
+            )
+            if (!internalSpeedSwitchInProgress && abs(requestedSpeed - 1.0f) > 0.01f && abs(actual - 1.0f) < 0.01f) {
+                RuntimeDiagnostics.record(
+                    "PLAYBACK", "PLAYBACK_SPEED_RESET_DETECTED",
+                    "REQUESTED_MILLI" to (requestedSpeed * 1000).roundToLong(),
+                    "ACTUAL_MILLI" to (actual * 1000).roundToLong(),
+                    "POSITION_MS" to player.currentPosition.coerceAtLeast(0L),
+                    level = "WARN",
+                    session = session,
+                    evidence = org.json.JSONObject()
+                        .put("audioMode", audioOutputMode())
+                        .put("resetSource", "AUDIO_PASSTHROUGH_CLAMP")
+                )
+                if (!pcmFallbackUsedForAttempt) {
+                    reprepareForPcmSpeed(requestedSpeed)
+                }
+            }
+        }
         override fun onPlaybackStateChanged(state: Int) {
             onDiagnostic?.invoke("PLAYBACK_STATE", "STATE=$state")
             handler.removeCallbacks(timeout)
             if (state == Player.STATE_BUFFERING && player.playWhenReady)
                 handler.postDelayed(timeout, timeoutMs)
+            if (state == Player.STATE_READY && abs(requestedSpeed - 1.0f) > 0.01f &&
+                abs(player.playbackParameters.speed - requestedSpeed) > 0.01f &&
+                player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
+                player.playbackParameters = player.playbackParameters.withSpeed(requestedSpeed)
+            }
         }
         override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
             if (!ready) handler.removeCallbacks(timeout)
@@ -74,13 +147,20 @@ class PlayerManager(val player: ExoPlayer) : AutoCloseable {
             lastError = error; handler.removeCallbacks(timeout)
         }
     }
-    init { player.addListener(listener) }
+    init {
+        player.addListener(listener)
+        player.addAnalyticsListener(analytics)
+    }
 
     fun start(next: PlaySpec, startPositionMs: Long = C.TIME_UNSET, timeout: Long = 15_000L) {
         check(!released) { "PlayerManager released" }
         require(timeout > 0)
         if (spec?.key != next.key) {
             playbackId = UUID.randomUUID().toString(); playbackAttempt = 0
+            requestedSpeed = 1.0f
+            pcmFallbackUsedForAttempt = false
+            audioController?.setAllowPassthrough(true)
+            audioController?.resetOutputMode()
             if (spec != null) resetTrack()
         }
         endSpeedPress()
@@ -107,13 +187,70 @@ class PlayerManager(val player: ExoPlayer) : AutoCloseable {
     fun seekToDefaultPosition() { check(!released); player.seekToDefaultPosition() }
     fun stop() { check(!released); handler.removeCallbacks(timeout); endSpeedPress(); player.stop() }
 
+    private fun disableAudioOffload() {
+        if (!player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) return
+        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+            .build()
+        val updated = player.trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(offloadPrefs)
+            .build()
+        if (updated != player.trackSelectionParameters) {
+            player.trackSelectionParameters = updated
+        }
+    }
+
+    private fun reprepareForPcmSpeed(targetSpeed: Float): Boolean {
+        if (released || pcmFallbackUsedForAttempt) return false
+        val currentItem = player.currentMediaItem ?: return false
+        pcmFallbackUsedForAttempt = true
+        internalSpeedSwitchInProgress = true
+        return try {
+            audioController?.setAllowPassthrough(false)
+            disableAudioOffload()
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = player.playWhenReady
+            player.setMediaItem(currentItem, pos)
+            player.prepare()
+            if (player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
+                player.playbackParameters = player.playbackParameters.withSpeed(targetSpeed)
+            }
+            player.playWhenReady = wasPlaying
+            RuntimeDiagnostics.record(
+                "PLAYBACK", "AUDIO_PCM_SPEED_SWITCH",
+                "REQUESTED_MILLI" to (targetSpeed * 1000).roundToLong(),
+                "POSITION_MS" to pos,
+                session = spec?.media?.diagnosticSessionId
+            )
+            true
+        } finally {
+            internalSpeedSwitchInProgress = false
+        }
+    }
+
     // Published Media3 supports these controls directly. The fork's audio/text
     // offsets, secondary subtitles and disc APIs are deliberately not emulated.
     fun setSpeed(speed: Float): Float {
         check(!released)
         require(speed.isFinite())
+        val target = speed.coerceIn(0.1f, 5.0f)
+        requestedSpeed = target
+        RuntimeDiagnostics.record(
+            "PLAYBACK", "PLAYBACK_SPEED_REQUESTED",
+            "REQUESTED_MILLI" to (target * 1000).roundToLong(),
+            "ACTUAL_MILLI" to (player.playbackParameters.speed * 1000).roundToLong(),
+            session = spec?.media?.diagnosticSessionId,
+            evidence = org.json.JSONObject().put("audioMode", audioOutputMode())
+        )
+        if (abs(target - 1.0f) > 0.01f) {
+            audioController?.setAllowPassthrough(false)
+            disableAudioOffload()
+            if (audioOutputMode() in setOf("PASSTHROUGH", "OFFLOAD") && !pcmFallbackUsedForAttempt) {
+                reprepareForPcmSpeed(target)
+            }
+        }
         if (player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH))
-            player.playbackParameters = player.playbackParameters.withSpeed(speed.coerceIn(0.1f, 5.0f))
+            player.playbackParameters = player.playbackParameters.withSpeed(target)
         return player.playbackParameters.speed
     }
     fun startSpeedPress(speed: Float): Boolean {
@@ -188,6 +325,7 @@ class PlayerManager(val player: ExoPlayer) : AutoCloseable {
         selectedTracks.clear()
         onTrackPreference = null
         player.removeListener(listener)
+        player.removeAnalyticsListener(analytics)
         player.stop()
         player.release()
         spec = null

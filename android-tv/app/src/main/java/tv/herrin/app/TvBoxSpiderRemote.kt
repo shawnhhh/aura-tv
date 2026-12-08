@@ -366,7 +366,7 @@ class TvBoxSpiderService : Service() {
                                 // A cooperative provider keeps its original signed-in Spider.
                                 // Only the exact operation still stuck in plugin code is killed.
                                 if (activeOperation == id) android.os.Process.killProcess(android.os.Process.myPid())
-                            }, 500, TimeUnit.MILLISECONDS)
+                            }, 2_500, TimeUnit.MILLISECONDS)
                         }
                     }, { waiting -> if (foregroundAuthorization) armWatchdog(waiting) })
                     try {
@@ -618,7 +618,7 @@ internal class TvBoxSpiderBridge(context: Context) {
             val current = pending.containsKey(operation) && operation !in searchRequests &&
                 server?.binder == remote?.binder &&
                 ticket?.matches(Regex("[a-f0-9-]{36}")) == true && activity != null &&
-                !activity.isFinishing && !activity.isDestroyed && activity.window.decorView.isShown &&
+                !activity.isFinishing && !activity.isDestroyed &&
                 (activity !is androidx.lifecycle.LifecycleOwner || activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) &&
                 (activity !is MainActivity || activity.canPresentSourceWindow())
             var launched = false

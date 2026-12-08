@@ -1766,16 +1766,27 @@ private fun Herrin(startup: StartupPresentation) {
             val playRequest = tmdbState.discoveryPlay(targetFilmId, hit.key, detailTicket)
             val requestedLine = playRequest?.line
             val requestedNumber = playRequest?.episode
-            val requestedEpisode = detailed.playbackEpisodes.firstOrNull { ep ->
+            val snapshotCheck = if (requestedNumber != null && requestedLine != null) {
+                PlaybackAttemptSnapshot(
+                    attemptId = playRequest.session ?: PlaybackDiagnosticSession.newId(),
+                    filmId = targetFilmId,
+                    nodeId = hit.node.id,
+                    hitKey = hit.key,
+                    lineId = requestedLine,
+                    episodeNumber = requestedNumber,
+                    providerRef = hit.reference
+                ).resolveEpisode(hit, detailed)
+            } else null
+            val requestedEpisode = snapshotCheck ?: detailed.playbackEpisodes.firstOrNull { ep ->
                 (requestedNumber == null || ep.number == requestedNumber) && ep.lines.any { it.id == requestedLine }
             }
             if (requestedNumber != null && (requestedEpisode == null || requestedLine == null ||
-                    !hit.stillOwns(requestedNumber, requestedLine, detailed))) {
+                    (snapshotCheck == null && !hit.stillOwns(requestedNumber, requestedLine, detailed)))) {
                 tmdbState.failDiscoveryPlay(targetFilmId, hit.key, detailTicket, "STALE_EPISODE_SELECTION")
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "DISCOVERY_EPISODE_CHANGED")
             }
             val stillRequested = requestedEpisode != null && requestedLine != null &&
-                hit.stillOwns(requestedEpisode.number, requestedLine, detailed)
+                (snapshotCheck != null || hit.stillOwns(requestedEpisode.number, requestedLine, detailed))
             if (stillRequested && requestedEpisode != null && requestedLine != null) {
                 episode = requestedEpisode.number
                 line = requestedLine

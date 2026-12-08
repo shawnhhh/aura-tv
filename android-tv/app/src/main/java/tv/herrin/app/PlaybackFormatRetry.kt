@@ -11,12 +11,20 @@ internal object PlaybackFormatRetry {
     const val HLS = "application/x-mpegURL"
     const val DASH = "application/dash+xml"
     const val MP4 = "video/mp4"
+    const val MKV = "video/x-matroska"
+    const val TS = "video/mp2t"
+    const val WEBM = "video/webm"
+    const val FLV = "video/x-flv"
 
     /** Only supported formats from a trusted source result can override URL sniffing. */
     fun declaredMime(value: String?): String? = when (value?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)) {
         "application/x-mpegurl", "application/vnd.apple.mpegurl", "hls", "m3u8" -> HLS
         "application/dash+xml", "dash", "mpd" -> DASH
         "video/mp4", "mp4" -> MP4
+        "video/x-matroska", "video/matroska", "mkv" -> MKV
+        "video/mp2t", "ts", "m2ts" -> TS
+        "video/webm", "webm" -> WEBM
+        "video/x-flv", "flv" -> FLV
         else -> null
     }
 
@@ -66,7 +74,11 @@ internal object PlaybackFormatRetry {
                     request.setRequestProperty(name, value)
                 }
             }
-            if (request.responseCode in 200..299) declaredMime(request.contentType) else null
+            val code = request.responseCode
+            if (code in 200..299) declaredMime(request.contentType)
+            else if (code in setOf(301, 302, 303, 307, 308)) {
+                request.getHeaderField("Location")?.let(::initialMime)
+            } else null
         } catch (_: java.io.IOException) {
             null
         } catch (_: IllegalArgumentException) {

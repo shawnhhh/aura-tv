@@ -113,6 +113,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Authentic open-source FFmpeg audio decoder (jellyfin/jellyfin-androidx-media v1.9.0+1)
+    // enabling PCM decoding for DTS/DTS-HD/AC3/EAC3/TrueHD/FLAC and reliable variable-speed playback.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

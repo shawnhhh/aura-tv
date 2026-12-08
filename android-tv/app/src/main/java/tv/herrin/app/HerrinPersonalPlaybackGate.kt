@@ -7,9 +7,9 @@ private val personalMediaClient by lazy {
     okhttp3.OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
-        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-        .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 }
 
@@ -21,8 +21,16 @@ internal suspend fun verifySelectedPersonalMedia(media: PlaybackMedia): Playback
         val probe = HerrinRemoteMediaProbe(personalMediaClient, authorizeLocal = { it == media.uri },
             strictHttpFailure = true,
             evidence = { code, detail -> HerrinPlaybackDiagnosticJournal.record("PERSONAL", code, detail) })
-        val (result, selected) = withTimeoutOrNull(12_000) { probe.preparePersonal(media) }
-            ?: (null to null)
+        var attempt = withTimeoutOrNull(10_000) { probe.preparePersonal(media) }
+        // A sleeping NAS or cold TLS/SMB handshake can fail once on first connect.
+        // Retry strictly once on transient network timeout/IO, never on 401/403/404/login.
+        if (attempt == null || attempt.first == HerrinRemoteMediaProbe.Result.NETWORK_ERROR) {
+            RuntimeDiagnostics.record("PERSONAL", "MEDIA_PREPARE_COLD_RETRY", level = "INFO",
+                evidence = org.json.JSONObject().put("firstResult", attempt?.first?.name ?: "TIMEOUT"))
+            delay(300)
+            attempt = withTimeoutOrNull(10_000) { probe.preparePersonal(media) }
+        }
+        val (result, selected) = attempt ?: (null to null)
         RuntimeDiagnostics.record("PERSONAL", if (selected != null) "MEDIA_PREPARED" else "MEDIA_PREPARE_REJECTED",
             "MS" to ((System.nanoTime() - began) / 1_000_000L),
             evidence = org.json.JSONObject().put("result", result?.name ?: "TIMEOUT"))

@@ -117,7 +117,7 @@ internal object SpiderVodCodec {
         val data = JSONObject(json)
         val options = playerUrls(data.opt("url")).mapNotNull { choice ->
             TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
-        }.distinctBy(PlayerUrl::uri).take(8)
+        }.distinctBy(PlayerUrl::uri).take(16)
         val needsWebParser = data.optInt("parse", 0) != 0 || data.optInt("jx", 0) != 0
         val declaredMime = PlaybackFormatRetry.declaredMime(data.optString("format"))
         // Spider may mark parse=1 for a signed extensionless *media* endpoint.
@@ -165,6 +165,20 @@ internal object SpiderVodCodec {
                 }))
         }
         SpiderPlaybackEvidence.quality(candidates.size, best.height)
+        val mediaKind = when {
+            NativeFongMiRoute.isNativeProxy(uri) -> "PROXY"
+            uri.substringBefore('?').lowercase(java.util.Locale.ROOT).endsWith(".m3u8") ||
+                declaredMime == PlaybackFormatRetry.HLS -> "HLS"
+            uri.substringBefore('?').lowercase(java.util.Locale.ROOT).endsWith(".mpd") ||
+                declaredMime == PlaybackFormatRetry.DASH -> "DASH"
+            else -> "DIRECT"
+        }
+        RuntimeDiagnostics.record("PLAYBACK", "SPIDER_MEDIA_SELECTED",
+            "CANDIDATE_COUNT" to candidates.size.toLong(),
+            "CLAIMED_HEIGHT" to (best.height ?: -1).toLong(),
+            "HAS_COOKIE" to if (headers.keys.any { it.equals("Cookie", true) }) 1L else 0L,
+            "HAS_REFERER" to if (headers.keys.any { it.equals("Referer", true) }) 1L else 0L,
+            evidence = JSONObject().put("mediaKind", mediaKind))
         val subtitles = subtitles(data, allowHttp)
         // These URLs are explicitly supplied by this approved player's result.
         // If no origin-specific headers are required, a dead 404/410 primary
@@ -205,15 +219,20 @@ internal object SpiderVodCodec {
         return if ((best.height ?: 0) > (preferred.height ?: 0)) best else preferred
     }
 
-    // Explicit variants may use different CDN origins. Only a neutral user
-    // agent is portable. Never forward cookies, Referer or custom auth headers.
+    // Explicit variants may use different CDN origins. Neutral User-Agent and Referer
+    // are portable across CDN edges; Cookie, Authorization, and custom auth headers stay origin-bound.
     fun hasOriginBoundHeaders(headers: Map<String, String>): Boolean =
-        headers.keys.any { !it.equals("User-Agent", ignoreCase = true) }
+        headers.keys.any {
+            !it.equals("User-Agent", ignoreCase = true) &&
+                !it.equals("Referer", ignoreCase = true) &&
+                !it.equals("Accept", ignoreCase = true) &&
+                !it.equals("Accept-Language", ignoreCase = true)
+        }
 
     fun parsedUrls(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): List<String> {
         val options = playerUrls(container).mapNotNull { choice ->
             TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
-        }.distinctBy(PlayerUrl::uri).take(8)
+        }.distinctBy(PlayerUrl::uri).take(16)
         val preferred = options.firstOrNull() ?: return listOfNotNull(TvBoxUrl.normalize(fallback, allowHttp))
         val best = bestQuality(options, preferred, hasHeaders)
         SpiderPlaybackEvidence.quality(options.size, best.height)
@@ -221,15 +240,27 @@ internal object SpiderVodCodec {
             .map(PlayerUrl::uri)
     }
     private val explicitHeight = Regex("""(?i)(?<!\d)(\d{3,4})p(?!\d)""")
-    private fun quality(label: String): Int? =
-        explicitHeight.find(label)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 100..4320 }
-            ?: HerrinFilmIdentityMatch.resolutionClaim(label)
-            ?: when (label.trim().lowercase(java.util.Locale.ROOT)) {
-                "preview", "预览", "低画质", "流畅", "标清" -> 360
-                "高清", "hd" -> 720
-                "original", "source", "原画", "原始画质" -> 4320
-                else -> null
-            }
+    private fun quality(label: String): Int? {
+        explicitHeight.find(label)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 100..4320 }?.let { return it }
+        HerrinFilmIdentityMatch.resolutionClaim(label)?.let { return it }
+        val normalized = label.trim().lowercase(java.util.Locale.ROOT)
+        if (normalized.isEmpty()) return null
+        return when {
+            "原画" in normalized || "原始" in normalized || "original" in normalized ||
+                "source" in normalized || "remux" in normalized -> 4320
+            "8k" in normalized || "4320" in normalized -> 4320
+            "4k" in normalized || "2160" in normalized || "uhd" in normalized || "极清" in normalized -> 2160
+            "2k" in normalized || "1440" in normalized || "qhd" in normalized -> 1440
+            "蓝光" in normalized || "bluray" in normalized || "超清" in normalized ||
+                "fhd" in normalized || "1080" in normalized -> 1080
+            "高清" in normalized || "hd" in normalized || "720" in normalized -> 720
+            "标清" in normalized || "sd" in normalized || "480" in normalized || "普清" in normalized -> 480
+            "流畅" in normalized || "极速" in normalized || "省流" in normalized ||
+                "preview" in normalized || "预览" in normalized || "低画质" in normalized ||
+                "低清" in normalized || "260" in normalized || "200" in normalized -> 260
+            else -> null
+        }
+    }
 
     private fun sameMediaOrigin(first: String, second: String): Boolean = runCatching {
         val primary = java.net.URI(first)

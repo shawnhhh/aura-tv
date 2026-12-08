@@ -81,7 +81,7 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
                 for ((id, description) in episode.lines) {
                     if (!validLine(id)) return@guarded
                     lines.put(JSONArray().put(id).put(lineLabel(description))
-                        .put(label(episode.lineEpisodeTitles[id].orEmpty(), "")))
+                        .put(label(episode.lineEpisodeTitles[id].orEmpty(), episodeLabel(episode.title, episode.number))))
                 }
                 layout.put(JSONArray().put(episode.number).put(episodeLabel(episode.title, episode.number)).put(lines))
             }
@@ -167,7 +167,7 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
         private val hash = Regex("[a-f0-9]{64}")
         private val stableLine = Regex("(?:spider|cms)-[0-9]{1,2}|personal-file-[a-f0-9]{32}")
         private val sensitive = Regex("(?i)://|[?&=@]|cookie|token|authorization|ticket|session|password|[A-Za-z0-9_-]{25,}")
-        private val readable = Regex("[^\\p{L}\\p{N} .,·：:！!，。()（）/《》—_+-]")
+        private val readable = Regex("[^\\p{L}\\p{N} .,·：:！!，。()（）\\[\\]【】|~$&'’“”/《》—_+-]")
         internal fun validLine(id: String) = stableLine.matches(id)
         fun lineLabel(raw: String) = label(raw, "线路")
         fun episodeLabel(raw: String, number: Int) = label(raw, "第 $number 集")

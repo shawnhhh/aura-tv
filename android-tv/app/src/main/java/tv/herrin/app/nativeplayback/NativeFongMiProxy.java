@@ -167,7 +167,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
         }
         try {
-            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied);
+            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied, session.getMethod() == Method.HEAD);
             if (!validToken(supplied)) {
                 // An in-flight callback must not return a playlist signed for the new player.
                 if (response != null && response.length > 2 && response[2] instanceof InputStream input)
@@ -192,29 +192,63 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     /**
      * FongMi's fixed-port aliases inside an HLS manifest must use the current
-     * private Spider session. Inspect only status-200 playlist bytes and leave
-     * binary MP4/TS, partial responses and compressed streams untouched.
+     * private Spider session. Inspect only status-200 playlist/error bytes and
+     * leave binary MP4/MKV/TS media untouched, while rejecting disguised error
+     * pages (HTML/JSON/XML/empty) before Media3 hits a 3003 parsing error.
      */
-    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability) throws Exception {
-        if (response == null || response.length < 3 ||
+    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability, boolean isHead) throws Exception {
+        if (isHead || response == null || response.length < 3 ||
             !(response[0] instanceof Integer) || ((Integer) response[0]) != 200 ||
             !(response[1] instanceof String) || !(response[2] instanceof InputStream)) {
             return response;
         }
-        if (response.length > 3 && response[3] instanceof Map) {
-            for (Object header : ((Map<?, ?>) response[3]).keySet()) {
-                if ("content-encoding".equalsIgnoreCase(String.valueOf(header))) {
-                    return response;
+        String mime = ((String) response[1]).toLowerCase(java.util.Locale.ROOT);
+        boolean declared = mime.contains("mpegurl") || mime.contains("m3u8");
+        boolean gzipped = false;
+        Map<?, ?> rawHeaders = response.length > 3 && response[3] instanceof Map ? (Map<?, ?>) response[3] : null;
+        if (rawHeaders != null) {
+            for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+                if ("content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey())) &&
+                    String.valueOf(entry.getValue()).toLowerCase(java.util.Locale.ROOT).contains("gzip")) {
+                    gzipped = true;
                 }
             }
         }
-        String mime = ((String) response[1]).toLowerCase(java.util.Locale.ROOT);
-        boolean declared = mime.contains("mpegurl") || mime.contains("m3u8");
-        // A UTF-8 BOM precedes #EXTM3U in some generic-MIME Spider streams.
-        // Peek at most 10 bytes, then unread all bytes for binary responses.
-        PushbackInputStream probe = new PushbackInputStream((InputStream) response[2], 10);
-        byte[] signature = "#EXTM3U".getBytes(StandardCharsets.US_ASCII);
-        byte[] first = new byte[10];
+        if (gzipped) {
+            if (!declared && !mime.startsWith("text/") && !mime.contains("json") && !mime.contains("xml")) {
+                return response;
+            }
+            InputStream sourceStream = (InputStream) response[2];
+            ByteArrayOutputStream rawOut = new ByteArrayOutputStream();
+            try (java.util.zip.GZIPInputStream gunzip = new java.util.zip.GZIPInputStream(sourceStream)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = gunzip.read(buf)) != -1) {
+                    if (rawOut.size() + n > NativeFongMiHls.MAX_MANIFEST_BYTES) {
+                        diagnosticFailure("HLS_MANIFEST_SIZE_LIMIT");
+                        throw new IOException("Gzipped manifest exceeded safe size");
+                    }
+                    rawOut.write(buf, 0, n);
+                }
+            }
+            Object[] copy = response.clone();
+            copy[2] = new ByteArrayInputStream(rawOut.toByteArray());
+            if (rawHeaders != null) {
+                Map<Object, Object> cleaned = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+                    if (!"content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey()))) {
+                        cleaned.put(entry.getKey(), entry.getValue());
+                    }
+                }
+                copy[3] = cleaned;
+            }
+            return rewriteHls(copy, headers, capability, false);
+        }
+        // Peek up to 512 bytes so leading whitespace/BOM or error envelopes are
+        // classified accurately without consuming binary MP4/MKV/TS streams.
+        final int peekLimit = 512;
+        PushbackInputStream probe = new PushbackInputStream((InputStream) response[2], peekLimit);
+        byte[] first = new byte[peekLimit];
         int count = 0;
         while (count < first.length) {
             int bytes;
@@ -227,17 +261,47 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             if (bytes <= 0) break;
             count += bytes;
         }
-        if (count > 0) probe.unread(first, 0, count);
-        int offset = count >= 3 && first[0] == (byte) 0xEF &&
-            first[1] == (byte) 0xBB && first[2] == (byte) 0xBF ? 3 : 0;
-        boolean identified = count - offset >= signature.length;
-        for (int i = 0; i < signature.length && identified; i++) {
-            if (first[offset + i] != signature[i]) identified = false;
+        if (count == 0) {
+            probe.close();
+            diagnosticFailure("PROXY_BODY_EMPTY");
+            throw new IOException("Proxy upstream returned empty 200 body");
         }
-        if (!declared && !identified) {
+        probe.unread(first, 0, count);
+        if (looksLikeBinaryContainer(first, count)) {
             Object[] copy = response.clone();
             copy[2] = probe;
             return copy;
+        }
+        int offset = count >= 3 && first[0] == (byte) 0xEF &&
+            first[1] == (byte) 0xBB && first[2] == (byte) 0xBF ? 3 : 0;
+        while (offset < count && (first[offset] == ' ' || first[offset] == '\t' ||
+            first[offset] == '\r' || first[offset] == '\n')) {
+            offset++;
+        }
+        String preview = offset < count
+            ? new String(first, offset, count - offset, StandardCharsets.UTF_8) : "";
+        boolean identifiedHls = preview.startsWith("#EXTM3U");
+        String previewLower = preview.toLowerCase(java.util.Locale.ROOT);
+        if (!declared && !identifiedHls) {
+            boolean html = previewLower.startsWith("<!doctype") || previewLower.startsWith("<html");
+            boolean json = preview.startsWith("{") || preview.startsWith("[");
+            boolean xmlError = (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
+                !preview.contains("<MPD");
+            boolean textError = previewLower.startsWith("forbidden") ||
+                previewLower.startsWith("access denied") ||
+                (previewLower.startsWith("error") && preview.length() < 256);
+            if (html || json || xmlError || textError) {
+                probe.close();
+                diagnosticFailure(html ? "PROXY_BODY_HTML" : json ? "PROXY_BODY_JSON"
+                    : xmlError ? "PROXY_BODY_XML_ERROR" : "PROXY_BODY_TEXT_ERROR");
+                throw new IOException("Proxy upstream returned non-media error payload");
+            }
+            String singleRef = NativeFongMiHls.singleReference(preview);
+            if (singleRef == null || manifestResolver == null) {
+                Object[] copy = response.clone();
+                copy[2] = probe;
+                return copy;
+            }
         }
         ByteArrayOutputStream content = new ByteArrayOutputStream();
         byte[] chunk = new byte[4096];
@@ -273,6 +337,17 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         copy[1] = "application/vnd.apple.mpegurl";
         copy[2] = new ByteArrayInputStream(rewritten.getBytes(StandardCharsets.UTF_8));
         return copy;
+    }
+
+    private static boolean looksLikeBinaryContainer(byte[] bytes, int size) {
+        if (size >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') return true;
+        if (size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == (byte) 0xDF && bytes[3] == (byte) 0xA3) return true;
+        if (size >= 189 && bytes[0] == 0x47 && bytes[188] == 0x47) return true;
+        if (size >= 4 && bytes[0] == 'F' && bytes[1] == 'L' && bytes[2] == 'V') return true;
+        if (size >= 4 && bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S') return true;
+        if (size >= 4 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F') return true;
+        if (size >= 3 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') return true;
+        return false;
     }
 
     /** FongMi Proxy.createResponse(Object[]) with a private-host error body. */

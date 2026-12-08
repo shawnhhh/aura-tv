@@ -18,7 +18,8 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     val media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
     private val trackPreferences = PlaybackTrackPreferences(context)
     private val createdAt = android.os.SystemClock.elapsedRealtime()
-    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media))
+    private val audioController = AudioSpeedController()
+    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController), audioController)
         .apply {
             if (persistTrackPreferences) {
                 restorePreferredTracks(trackPreferences.load())

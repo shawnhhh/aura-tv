@@ -205,6 +205,7 @@ private fun AuthorizedPlaybackSession(
     val latestMediaSpecCallback by rememberUpdatedState(onMediaSpecDetected)
     val declaredInitialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
     var initialMime by remember(media) { mutableStateOf(declaredInitialMime) }
+    var formatRetryAttempted by remember(media) { mutableStateOf(false) }
     val needsInitialMimeProbe = remember(media) {
         declaredInitialMime == null && PlaybackFormatRetry.needsInitialMimeProbe(media.uri)
     }
@@ -281,6 +282,24 @@ private fun AuthorizedPlaybackSession(
                         PlaybackFailureHints.causes(error)
                             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                             .firstOrNull()?.responseCode)
+                    val ambiguousContainer = PlaybackFormatRetry.needsInitialMimeProbe(media.uri) ||
+                        tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri)
+                    val nextFormatMime = if (!playback.whole && httpStatus == null &&
+                        !formatRetryAttempted && ambiguousContainer) {
+                        PlaybackFormatRetry.nextMime(media.uri, initialMime, error.errorCode)
+                    } else null
+                    if (nextFormatMime != null) {
+                        formatRetryAttempted = true
+                        initialMime = nextFormatMime
+                        RuntimeDiagnostics.record("PLAYBACK", "FORMAT_RETRY_ATTEMPT",
+                            "CODE" to error.errorCode.toLong(), session = media.diagnosticSessionId,
+                            evidence = org.json.JSONObject().put("nextMime", nextFormatMime))
+                        HerrinPlaybackDiagnosticJournal.record("MEDIA3", "FORMAT_RETRY",
+                            "CODE=${error.errorCode}", media.diagnosticSessionId)
+                        playback.start(media.uri, nextFormatMime,
+                            currentPosition.takeIf { !isLive && it > 0L } ?: C.TIME_UNSET)
+                        return
+                    }
                     journey.onFailure(PlaybackFailureHints.category(error.errorCodeName, httpStatus))
                     val decoderDiagnostic = (this@apply as? ExoPlayer)?.let { decoderEvidence.report(it, error) }
                     if (decoderDiagnostic != null) android.util.Log.i("HerrinDecoderEvidence", decoderDiagnostic)

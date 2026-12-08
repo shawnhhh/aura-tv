@@ -52,10 +52,19 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             val currentLine = fresh.lines.firstOrNull { it.id == lineId && it.uri.isNotBlank() } ?: return false
             if (!restored && !previousLayout) return true
             val freshLineTitle = if (restored) HerrinDiscoveryCache.lineLabel(currentLine.title) else currentLine.title
-            if (lineTitle != freshLineTitle) return false
+            if (lineTitle != freshLineTitle && lineTitle != "线路" &&
+                ArtworkTitle.normalize(lineTitle) != ArtworkTitle.normalize(freshLineTitle)) return false
             val savedTitle = saved.lineEpisodeTitles[lineId] ?: saved.title
             val freshTitle = currentLine.episodeTitle ?: fresh.title
-            return savedTitle == if (restored) HerrinDiscoveryCache.episodeLabel(freshTitle, episodeNumber) else freshTitle
+            val normalizedFresh = if (restored) HerrinDiscoveryCache.episodeLabel(freshTitle, episodeNumber) else freshTitle
+            if (savedTitle == normalizedFresh) return true
+            val savedCoord = SeasonEpisodes.explicitEpisode(savedTitle)
+            val freshCoord = SeasonEpisodes.explicitEpisode(freshTitle)
+            if (savedCoord != null && freshCoord != null) return savedCoord == freshCoord
+            val savedNum = SeasonEpisodes.explicitNumber(savedTitle)
+            val freshNum = SeasonEpisodes.explicitNumber(freshTitle)
+            if (savedNum != null && freshNum != null) return savedNum == freshNum
+            return ArtworkTitle.normalize(savedTitle) == ArtworkTitle.normalize(normalizedFresh)
         }
         suspend fun loadDetails(): Detail? {
             if (!restored) return node.details(movie)

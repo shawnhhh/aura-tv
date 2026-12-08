@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
@@ -41,7 +43,12 @@ internal object FongMiExoPlayerFactory {
         init { require(bufferMultiplier in 1..10) }
     }
 
-    fun create(context: Context, media: PlaybackMedia, settings: Settings = Settings()): ExoPlayer {
+    fun create(
+        context: Context,
+        media: PlaybackMedia,
+        settings: Settings = Settings(),
+        audioController: AudioSpeedController? = null
+    ): ExoPlayer {
         // The existing Compose surface, MediaSession, remote controls and
         // recovery retain sole ownership of this player. Reuse the native
         // adapter's resolved-URI boundary; never allocate a second Exo.
@@ -55,7 +62,19 @@ internal object FongMiExoPlayerFactory {
             else -> throw IllegalArgumentException("Unsupported media URI scheme")
         }
         val appContext = context.applicationContext
-        val renderers = DefaultRenderersFactory(appContext)
+        val renderers = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                val sink = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .build()
+                return if (audioController != null) SwitchableAudioSink(sink, audioController) else sink
+            }
+        }
             .setEnableDecoderFallback(settings.platformDecoderFallback)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .experimentalSetEnableMediaCodecVideoRendererPrewarming(true)

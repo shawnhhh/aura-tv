@@ -53,8 +53,15 @@ internal class HerrinRemoteMediaProbe(
     private suspend fun prepare(media: PlaybackMedia, personal: Boolean): Pair<Result, PlaybackMedia?> {
         var prepared: PlaybackMedia? = null
         val result = inspect(media, personal = personal) { address, headers, mime ->
+            val inferredMime = mime ?: PlaybackFormatRetry.initialMime(address)
+            val urlExtensionMime = PlaybackFormatRetry.initialMime(address)
+            val effectiveDeclaredMime = media.declaredMime ?: when {
+                PlaybackFormatRetry.needsInitialMimeProbe(address) -> inferredMime
+                mime != null && urlExtensionMime != null && mime != urlExtensionMime -> mime
+                else -> null
+            }
             prepared = media.copy(uri = address, headers = headers,
-                declaredMime = media.declaredMime ?: mime.takeIf { PlaybackFormatRetry.needsInitialMimeProbe(address) })
+                declaredMime = effectiveDeclaredMime)
         }
         return result to prepared
     }
@@ -200,6 +207,9 @@ internal class HerrinRemoteMediaProbe(
                     return@readSourceResponse Result.NETWORK_ERROR
                 }
                 if (size <= 0) return@readSourceResponse Result.EMPTY_BODY
+                MediaProbePrefix.detectMime(buffer, size)?.let { prefixMime ->
+                    if (declaredMime == null) declaredMime = prefixMime
+                }
                 val beginning = buffer.copyOf(size).toString(Charsets.UTF_8).trimStart('\uFEFF',' ','\n','\r','\t')
                 // An expired media URL can return a JSON status/player
                 // envelope with a misleading binary/video Content-Type.
@@ -212,13 +222,17 @@ internal class HerrinRemoteMediaProbe(
                 val looksHls = contentType.contains("mpegurl") ||
                     url.substringBefore('?').lowercase().endsWith(".m3u8") ||
                     beginning.startsWith("#EXTM3U")
-                if (looksHls) return@readSourceResponse if (beginning.startsWith("#EXTM3U"))
-                    Result.MEDIA else Result.INVALID_MANIFEST
+                if (looksHls) return@readSourceResponse if (beginning.startsWith("#EXTM3U")) {
+                    declaredMime = PlaybackFormatRetry.HLS
+                    Result.MEDIA
+                } else Result.INVALID_MANIFEST
                 val looksDash = contentType.contains("dash+xml") ||
                     url.substringBefore('?').lowercase().endsWith(".mpd")
                 if (looksDash) return@readSourceResponse if ("<MPD" in beginning ||
-                    ("<?xml" in beginning && "<MPD" in beginning))
-                    Result.MEDIA else Result.INVALID_MANIFEST
+                    ("<?xml" in beginning && "<MPD" in beginning)) {
+                    declaredMime = PlaybackFormatRetry.DASH
+                    Result.MEDIA
+                } else Result.INVALID_MANIFEST
                 if (contentType.startsWith("text/") || contentType.contains("xml"))
                     return@readSourceResponse Result.LOGIN_OR_TEXT
                 Result.MEDIA

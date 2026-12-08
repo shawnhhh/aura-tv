@@ -179,7 +179,12 @@ internal object SpiderRuntimeActivityHost {
                     when {
                         result.isDone -> Unit
                         failure != null -> abort(current, "AUTH_DIALOG_FAILED")
-                        value == null -> abort(current, "AUTH_DIALOG_DISMISSED", cancelled = true)
+                        value == null -> {
+                            // Complete the dialog future with null so cooperative Spiders can
+                            // handle cancellation or open a follow-up prompt without killing :spider.
+                            RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_DIALOG_DISMISSED", session = current.diagnosticId)
+                            result.complete(null)
+                        }
                         else -> {
                             RuntimeDiagnostics.record("AUTHORIZATION", "AUTH_PROVIDER_RESPONSE_RECEIVED", session = current.diagnosticId)
                             result.complete(value)

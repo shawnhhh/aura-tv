@@ -202,9 +202,16 @@ public final class NativeFongMiRoute {
     }
 
     private static boolean validCaption(String value) {
-        return !value.isEmpty() && value.length() <= 128 && !value.contains("://") &&
-            !value.startsWith("/") && !value.startsWith("\\") && !value.matches("[A-Za-z][A-Za-z0-9+.-]*:.*") &&
-            value.chars().noneMatch(Character::isISOControl);
+        if (value.isEmpty() || value.length() > 128 || value.contains("://") ||
+            value.startsWith("/") || value.startsWith("\\") ||
+            value.chars().anyMatch(Character::isISOControl)) return false;
+        String lower = value.toLowerCase(java.util.Locale.ROOT);
+        return !(lower.startsWith("http:") || lower.startsWith("https:") ||
+            lower.startsWith("proxy:") || lower.startsWith("file:") ||
+            lower.startsWith("content:") || lower.startsWith("javascript:") ||
+            lower.startsWith("data:") || lower.startsWith("intent:") ||
+            lower.startsWith("ftp:") || lower.startsWith("rtmp:") ||
+            lower.startsWith("rtsp:") || lower.startsWith("android-app:"));
     }
 
     private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
