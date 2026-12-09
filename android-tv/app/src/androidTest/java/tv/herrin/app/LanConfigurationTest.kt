@@ -97,7 +97,7 @@ class LanConfigurationTest {
             val validToken = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.signature1234567890"
             assertEquals(404, post("/tmdb/test", "{}", session).first)
             assertEquals(200, post("/tmdb", org.json.JSONObject().put("token", validToken).toString(), session).first)
-            assertEquals(validToken, prefs.tmdbReadToken)
+            assertEquals(validToken, Preferences(context).tmdbReadToken)
             val statusJson = org.json.JSONObject(post("/status", "{}", session).second)
             assertTrue(statusJson.getBoolean("tokenConfigured"))
             assertFalse(statusJson.has("token"))
