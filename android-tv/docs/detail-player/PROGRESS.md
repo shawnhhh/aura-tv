@@ -1,4 +1,6 @@
-# HERRIN 详情与播放器优化：未完成进度（2026-11-18）
+# HERRIN 详情与播放器优化：开发与交接进度
+
+> 2026-12-09 集中攻坚交付（Batch 0～5，Gemini 4 Neon XHigh）：详细状态与跨 AI 交接见根目录 [HANDOFF.md](../../HANDOFF.md) 及入口 [GEMINI.md](../../GEMINI.md)。代码交付 Commit `7c0725af039f37afb32e27c6619c933c14855cf9` 已完整通过 `HERRIN P0 Serial Verification` Run `48200601437`（JVM `891/891`、Lint 0 error、Android TV API 30 模拟器 `339/339` + 隔离批、API 28/34 诊断导出、API 31 启动与同 AVD ABBA 性能对照），产出自校验 TV 诊断 APK `HERRIN-TV-debug-diagnostic`（ID `16239271578`，`0.4.69-alpha` / `versionCode = 73`，SHA-256 `5dd5e31500788a67cf876265315d4d49c511fed20c89c0a27613b9d476a2c167`）。TCL T7L Ultra、海信 C2、真实百度 SVIP 与 `http://www.饭太硬.net/tv` 真实源播放仍待真机验收；问题 A 完整 FongMi 原版三方专有 AAR 缺失阻塞维持门禁，生产端已合法接入开源 `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`。
 
 > 2026-12-01 第一批实际修改与专项结果见 [H-005、H-016、H-023 实机台账](H-005-H-016-H-023-DEVICE-20261201.md)。受控验证通过，真实网盘及同片画质对照仍待 TCL 实机。
 
