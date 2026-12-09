@@ -583,7 +583,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     private val searchRequests=mutableSetOf<Int>()
     private val waitingForBind = mutableListOf<CompletableDeferred<Messenger>>()
     private val nextId = SpiderIpc.requestIds
-    private var remote: Messenger? = null
+    @Volatile private var remote: Messenger? = null
     private var bound = false
     private var closed = false
     private val requests = Mutex()
@@ -718,7 +718,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     private fun invalidate(reason: String, fault: TransportFault? = null) {
         lastTransportFault = fault
         if(pending.keys.any{it in searchRequests})sourceSession.revoke()
-        warmDescriptors.clear()
+        synchronized(warmDescriptors) { warmDescriptors.clear() }
         SpiderAuthorizationUi.clear(this)
         generation++
         hydratedGeneration = -1
@@ -795,7 +795,9 @@ internal class TvBoxSpiderBridge(context: Context) {
                 val requestSiteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
                 if (payload.optBoolean("searchOnly") && sourceSession.isCurrent(invocation) &&
                     withContext(Dispatchers.Main.immediate) {
-                        val stored = if (requestSiteKey.isNotBlank()) warmDescriptors[requestSiteKey] ?: lastBrowse else lastBrowse
+                        val stored = if (requestSiteKey.isNotBlank()) {
+                            synchronized(warmDescriptors) { warmDescriptors[requestSiteKey] } ?: lastBrowse
+                        } else lastBrowse
                         remote != null && hydratedGeneration == generation &&
                             sourceSession.isCurrent(invocation) &&
                             (authority == null || authority.configuration == configurationEpoch.get()) &&
@@ -824,7 +826,9 @@ internal class TvBoxSpiderBridge(context: Context) {
                         !sourceSession.publish(started.first, payload.toString())) {
                         SpiderResult.Failure("Spider 会话已结束或变化，已取消应用")
                     } else {
-                        if (requestSiteKey.isNotBlank()) warmDescriptors[requestSiteKey] = payload.toString()
+                        if (requestSiteKey.isNotBlank()) synchronized(warmDescriptors) {
+                            warmDescriptors[requestSiteKey] = payload.toString()
+                        }
                         hydratedGeneration = generation
                         result
                     }
@@ -1120,7 +1124,11 @@ internal class TvBoxSpiderBridge(context: Context) {
     private fun ownsFilm(film: Film, invocation: Long): Boolean = runCatching {
         val secret = sourceSession.filmSecret(invocation) ?: return false
         val originSite = film.spiderOrigin?.site
-        val descriptor = (originSite?.let { warmDescriptors[it] } ?: lastBrowse) ?: return false
+        val liveWorker = remote?.binder?.isBinderAlive == true && hydratedGeneration == generation
+        val warmDescriptor = if (liveWorker && originSite != null) {
+            synchronized(warmDescriptors) { warmDescriptors[originSite] }
+        } else null
+        val descriptor = (warmDescriptor ?: lastBrowse) ?: return false
         val source = JSONObject(descriptor)
         val site = SpiderIpc.readSite(source.getJSONObject("site"))
         val jar = site.jar ?: source.optString("defaultJar")
@@ -1168,7 +1176,7 @@ internal class TvBoxSpiderBridge(context: Context) {
         kernelPages?.let { configurationEpoch.incrementAndGet(); it.close(); return }
         configurationEpoch.incrementAndGet()
         // Revoke immediately, even when main-thread cleanup is still queued.
-        warmDescriptors.clear()
+        synchronized(warmDescriptors) { warmDescriptors.clear() }
         sourceSession.revoke()
         val release = Runnable {
             if (closed) return@Runnable

@@ -146,6 +146,7 @@ internal class LanConfigServer(
                     try { super.send(outputStream) } finally { this@LanConfigServer.end() }
                 }
             } else newFixedLengthResponse(code, type, body)
+            if (code.requestStatus >= 400) result.addHeader("Connection", "close")
             return result.secureHeaders()
         }
         if (closed.get() || session.headers["host"] != "$host:$listeningPort")
