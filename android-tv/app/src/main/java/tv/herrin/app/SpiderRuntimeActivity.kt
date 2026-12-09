@@ -27,9 +27,18 @@ class SpiderRuntimeActivity : FragmentActivity() {
             override fun handleOnBackPressed() { SpiderRuntimeActivityHost.cancel(ticket, this@SpiderRuntimeActivity) }
         })
     }
+    override fun onResume() {
+        super.onResume()
+        SpiderRuntimeActivityHost.resumed(ticket, this, true)
+    }
+    override fun onPause() {
+        SpiderRuntimeActivityHost.resumed(ticket, this, false)
+        super.onPause()
+    }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && window.decorView.windowToken != null) SpiderRuntimeActivityHost.ready(ticket, this)
+        else if (!hasFocus) SpiderRuntimeActivityHost.windowFocusLost(ticket, this)
     }
     override fun onDestroy() {
         SpiderRuntimeActivityHost.cancel(ticket, this)
@@ -47,8 +56,13 @@ internal object SpiderRuntimeActivityHost {
         val ticket = UUID.randomUUID().toString()
         val result = CompletableFuture<Activity>()
         var requested = false
+        var resumed = false
         var activity = WeakReference<Activity>(null)
         val dialogs = java.util.concurrent.CopyOnWriteArrayList<Authorization>()
+        var legacyDialogOpen = false
+        var legacyDialogShownAt = 0L
+        var legacyDialogAppeared = CompletableFuture<Boolean>()
+        var legacyDialogClosed: CompletableFuture<Boolean>? = null
     }
     private class Authorization(val result: CompletableFuture<String>) {
         var window: tv.herrin.app.spiderdialog.SpiderDialog.Presentation? = null
@@ -71,6 +85,8 @@ internal object SpiderRuntimeActivityHost {
     }
     private fun finish(value: Owner) {
         value.dialogs.forEach { it.result.cancel(true) }
+        value.legacyDialogAppeared.complete(false)
+        value.legacyDialogClosed?.complete(false)
         value.result.completeExceptionally(IllegalStateException("Spider activity operation ended"))
         main.post { value.activity.get()?.takeUnless { it.isFinishing || it.isDestroyed }?.finish() }
     }
@@ -240,11 +256,87 @@ internal object SpiderRuntimeActivityHost {
         current.activity = WeakReference(activity)
         true
     }
-    fun ready(ticket: String?, activity: Activity) = synchronized(lock) {
-        owner?.takeIf { it.ticket == ticket && it.activity.get() === activity }?.let {
-            if (it.result.complete(activity)) SpiderNetworkTrace.event("ACTIVITY_REAL_WINDOW_READY")
+    fun resumed(ticket: String?, activity: Activity, value: Boolean) {
+        val close = synchronized(lock) {
+            val current = owner?.takeIf { it.ticket == ticket && it.activity.get() === activity } ?: return
+            current.resumed = value
+            if (!value && current.legacyDialogOpen) {
+                current.legacyDialogOpen = false
+                current.authorizationActive(current.dialogs.isNotEmpty())
+                current.legacyDialogClosed.also { current.legacyDialogClosed = null }
+            } else null
         }
+        close?.complete(false)
     }
+    fun ready(ticket: String?, activity: Activity) {
+        val close = synchronized(lock) {
+            val current = owner?.takeIf { it.ticket == ticket && it.activity.get() === activity } ?: return
+            if (current.result.complete(activity)) SpiderNetworkTrace.event("ACTIVITY_REAL_WINDOW_READY")
+            if (current.legacyDialogOpen) {
+                current.legacyDialogOpen = false
+                current.authorizationActive(current.dialogs.isNotEmpty())
+                current.legacyDialogClosed.also { current.legacyDialogClosed = null }
+            } else null
+        }
+        close?.complete(true)
+    }
+    fun windowFocusLost(ticket: String?, activity: Activity) {
+        val (current, opened) = synchronized(lock) {
+            val active = owner?.takeIf { it.ticket == ticket && it.activity.get() === activity } ?: return
+            if (!active.resumed || !active.result.isDone || active.result.isCompletedExceptionally ||
+                activity.isFinishing || activity.isDestroyed || active.dialogs.isNotEmpty()) return
+            if (active.legacyDialogOpen) return
+            active.legacyDialogOpen = true
+            active.legacyDialogShownAt = android.os.SystemClock.elapsedRealtime()
+            active.legacyDialogClosed = CompletableFuture()
+            active.authorizationActive(true)
+            active to active.legacyDialogAppeared
+        }
+        RuntimeDiagnostics.record("AUTHORIZATION", "LEGACY_AUTH_DIALOG_SHOWN", session = current.diagnosticId)
+        opened.complete(true)
+    }
+
+    /**
+     * Legacy CatVod/pan Spiders often post an AlertDialog QR window onto MainLooper
+     * via Init.run(...) and return an empty playerContent string immediately.
+     * Keep SpiderRuntimeActivity alive until that child dialog finishes so the user
+     * can scan; return true when a real authorization interaction likely completed.
+     */
+    fun awaitLegacyDialogIfShown(): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val current = synchronized(lock) { owner } ?: return false
+        val drained = CompletableFuture<Unit>()
+        main.post { drained.complete(Unit) }
+        runCatching { drained.get(1, TimeUnit.SECONDS) }
+        val appeared = synchronized(lock) {
+            if (owner !== current) return false
+            if (current.legacyDialogOpen) true else null
+        } ?: runCatching {
+            current.legacyDialogAppeared.get(350, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!appeared) return false
+        val (closedFuture, shownAt) = synchronized(lock) {
+            if (owner !== current || !current.legacyDialogOpen) return false
+            (current.legacyDialogClosed ?: return false) to current.legacyDialogShownAt
+        }
+        val completedNormally = try {
+            closedFuture.get(SpiderAuthorizationProtocol.TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: java.util.concurrent.TimeoutException) {
+            abort(current, "LEGACY_AUTH_DIALOG_TIMEOUT")
+            false
+        } catch (_: Exception) {
+            false
+        }
+        if (!completedNormally) return false
+        val elapsedMs = android.os.SystemClock.elapsedRealtime() - shownAt
+        RuntimeDiagnostics.record("AUTHORIZATION", "LEGACY_AUTH_DIALOG_CLOSED", "MS" to elapsedMs,
+            session = current.diagnosticId)
+        return elapsedMs >= 1_500L
+    }
+
     private fun abort(current: Owner, reason: String, cancelled: Boolean = false) {
         synchronized(lock) {
             if (owner !== current) return

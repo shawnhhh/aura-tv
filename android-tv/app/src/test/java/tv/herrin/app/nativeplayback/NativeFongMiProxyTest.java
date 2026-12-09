@@ -171,6 +171,23 @@ public final class NativeFongMiProxyTest {
         }
     }
 
+    @Test public void supports302NullBodyRedirectAndRepairsVerifiedSessionDelimiter() throws Exception {
+        try (NativeFongMiProxy proxy = new NativeFongMiProxy("site", params -> null, params -> {
+            assertEquals("uc", params.get("do"));
+            assertEquals("1", params.get("part"));
+            return new Object[]{302, "text/plain", null, Map.of("Location", "https://cdn.example/movie.mp4")};
+        })) {
+            HttpURLConnection http = connection(proxy.baseUrl() + "?do=uc&part=1");
+            http.setInstanceFollowRedirects(false);
+            assertEquals(302, http.getResponseCode());
+            assertEquals("https://cdn.example/movie.mp4", http.getHeaderField("Location"));
+            http.disconnect();
+            assertEquals(403, responseCode("http://127.0.0.1:" + proxy.port() + "/proxy?session=forged?do=uc&part=1"));
+            assertEquals(502, NativeFongMiProxy.fromUpstreamResponse(new Object[]{200, "text/plain", null})
+                .getStatus().getRequestStatus());
+        }
+    }
+
     private static HttpURLConnection connection(String url) throws Exception {
         HttpURLConnection http = (HttpURLConnection) URI.create(url).toURL().openConnection();
         http.setConnectTimeout(3000);

@@ -993,6 +993,52 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         SpiderResult.Failure("Spider ${SpiderFailureDetails.message(error)}")
     }
 
+    private suspend fun resolvePlayerRaw(
+        raw: String?, spider: Spider, selected: PlaybackLine,
+        siteKey: String, localProxy: NativeFongMiProxy, allowHttp: Boolean
+    ): PlaybackResult {
+        SpiderPlaybackEvidence.structure(raw.orEmpty())
+        HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_RECEIVED", "EMPTY=${if (raw.isNullOrBlank()) 1 else 0}")
+        if (raw.isNullOrBlank()) {
+            return PlaybackResult.Unavailable("PARSE_NO_MEDIA_URL：Spider 没有返回本次授权的 HTTP(S) 直链")
+        }
+        // Pass the original CatVod proxy operation to the selected site's
+        // authorized Java Spider. No old do= whitelist or second loopback.
+        val nativeContent = NativeFongMiRoute.playerContent(raw, siteKey, localProxy)
+            ?: return PlaybackResult.Unavailable(
+                "FongMi 原生代理拒绝了跨站点或过期的线路（NATIVE_PROXY_ROUTE_REJECTED）")
+        val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
+                context = context,
+                playerContent = nativeContent,
+                flag = selected.title,
+                jsonParsers = activeJsonParsers,
+                allowHttp = allowHttp,
+                siteHeaders = activeSiteHeaders,
+                playbackParsers = activePlaybackParsers,
+                loader = activeDexLoader,
+                siteClick = activeSiteClick,
+                vipFlags = activeVipFlags,
+                videoCheck = if (spider.manualVideoCheck()) spider::isVideoFormat else null,
+                normalizeMedia = { url ->
+                    NativeFongMiRoute.url(url, siteKey, localProxy)
+                }) }
+        return when (resolved) {
+            is PlaybackResult.Ready -> {
+                val primary = NativeFongMiRoute.url(resolved.media.uri, siteKey, localProxy)
+                if (primary == null) PlaybackResult.Unavailable(
+                    "FongMi 解析后的媒体代理不属于已授权站点（NATIVE_PROXY_ROUTE_REJECTED）")
+                else {
+                    val alternates = resolved.media.alternateUris.mapNotNull {
+                        NativeFongMiRoute.url(it, siteKey, localProxy)
+                    }.filter { it != primary }.distinct()
+                    PlaybackResult.Ready(resolved.media.copy(
+                        uri = primary, alternateUris = alternates))
+                }
+            }
+            is PlaybackResult.Unavailable -> resolved
+        }
+    }
+
     suspend fun play(film: Film, episode: Int, line: String, allowHttp: Boolean,
                      foregroundPlayback: Boolean = false): PlaybackResult {
         val attemptResult = attemptPlayback(foregroundPlayback) {
@@ -1002,59 +1048,31 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             owner.requireFilm(film)
             val selected = film.playbackEpisodes.firstOrNull { it.number == episode }
                 ?.lines?.firstOrNull { it.id == line } ?: error("未找到 Spider 播放线路")
-            // CatVod Spider.playerContent is synchronous and may block in network
-            // or plugin code. Keep it interruptible without wrapping the later
-            // suspending ParseJob in runBlocking (which breaks cancellation).
-            val raw = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") { runInterruptible(Dispatchers.IO) {
-                // Legacy providers may call getActivity from their own main-thread
-                // callback. Attach the real host before entering playerContent, but
-                // only for explicitly admitted foreground playback.
-                if (foregroundPlayback && SpiderRuntimeActivityHost.activity() == null)
-                    error("播放授权窗口无法打开，请重试")
-                SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
-                HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
-                spider.playerContent(selected.title, selected.uri, activeVipFlags)
-            } }
-            SpiderPlaybackEvidence.structure(raw)
-            HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_RECEIVED", "EMPTY=${if (raw.isNullOrBlank()) 1 else 0}")
             val siteKey = activeSiteKey.orEmpty()
             val localProxy = activeNativeProxy
                 ?: return@attemptPlayback PlaybackResult.Unavailable(
                     "FongMi 原生 Spider 代理未启动（NATIVE_PROXY_NOT_RUNNING）")
-            // Pass the original CatVod proxy operation to the selected site's
-            // authorized Java Spider. No old do= whitelist or second loopback.
-            val nativeContent = NativeFongMiRoute.playerContent(raw, siteKey, localProxy)
-                ?: return@attemptPlayback PlaybackResult.Unavailable(
-                    "FongMi 原生代理拒绝了跨站点或过期的线路（NATIVE_PROXY_ROUTE_REJECTED）")
-            val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
-                    context = context,
-                    playerContent = nativeContent,
-                    flag = selected.title,
-                    jsonParsers = activeJsonParsers,
-                    allowHttp = allowHttp,
-                    siteHeaders = activeSiteHeaders,
-                    playbackParsers = activePlaybackParsers,
-                    loader = activeDexLoader,
-                    siteClick = activeSiteClick,
-                    vipFlags = activeVipFlags,
-                    videoCheck = if (spider.manualVideoCheck()) spider::isVideoFormat else null,
-                    normalizeMedia = { url ->
-                        NativeFongMiRoute.url(url, siteKey, localProxy)
-                    }) }
-            val healthy = when (resolved) {
-                is PlaybackResult.Ready -> {
-                    val primary = NativeFongMiRoute.url(resolved.media.uri, siteKey, localProxy)
-                    if (primary == null) PlaybackResult.Unavailable(
-                        "FongMi 解析后的媒体代理不属于已授权站点（NATIVE_PROXY_ROUTE_REJECTED）")
-                    else {
-                        val alternates = resolved.media.alternateUris.mapNotNull {
-                            NativeFongMiRoute.url(it, siteKey, localProxy)
-                        }.filter { it != primary }.distinct()
-                        PlaybackResult.Ready(resolved.media.copy(
-                            uri = primary, alternateUris = alternates))
-                    }
+            // CatVod Spider.playerContent is synchronous and may block in network
+            // or plugin code. Keep it interruptible without wrapping the later
+            // suspending ParseJob in runBlocking (which breaks cancellation).
+            suspend fun invokePlayerContent(): String? = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") {
+                runInterruptible(Dispatchers.IO) {
+                    // Legacy providers may call getActivity from their own main-thread
+                    // callback. Attach the real host before entering playerContent, but
+                    // only for explicitly admitted foreground playback.
+                    if (foregroundPlayback && SpiderRuntimeActivityHost.activity() == null)
+                        error("播放授权窗口无法打开，请重试")
+                    SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
+                    HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
+                    spider.playerContent(selected.title, selected.uri, activeVipFlags)
                 }
-                is PlaybackResult.Unavailable -> resolved
+            }
+            val firstRaw = invokePlayerContent()
+            var healthy = resolvePlayerRaw(firstRaw, spider, selected, siteKey, localProxy, allowHttp)
+            if (foregroundPlayback && healthy is PlaybackResult.Unavailable &&
+                runInterruptible(Dispatchers.IO) { SpiderRuntimeActivityHost.awaitLegacyDialogIfShown() }) {
+                val secondRaw = invokePlayerContent()
+                healthy = resolvePlayerRaw(secondRaw, spider, selected, siteKey, localProxy, allowHttp)
             }
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
             if (healthy is PlaybackResult.Ready) healthy.copy(media = healthy.media.copy(

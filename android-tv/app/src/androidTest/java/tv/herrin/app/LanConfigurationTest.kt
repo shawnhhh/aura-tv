@@ -71,8 +71,14 @@ class LanConfigurationTest {
             catch (_: java.io.IOException) { assertTrue(server.pairing.expired()) }
         } finally { server.end() }
     }
-    @Test fun plainHttpRejectsPlaintextCredentialsAndUsesEmptyFingerprint() {
-        val server = LanConfigServer(InstrumentationRegistry.getInstrumentation().targetContext, "127.0.0.1") { }
+    @Test fun pairedPlainHttpAcceptsCredentialsWithoutLeakingInStatusAndRemovesTmdbTest() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = Preferences(context)
+        val previousToken = prefs.tmdbReadToken
+        val previousNasUrl = prefs.nasWebDavUrl
+        val previousNasCred = HerrinPersonalCredentialStore(context, "nas").load()
+        val applied = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server = LanConfigServer(context, "127.0.0.1") { applied.add(it) }
         try {
             server.start(5000, true)
             assertTrue(server.qr.startsWith("http://127.0.0.1:"))
@@ -88,17 +94,25 @@ class LanConfigurationTest {
             assertTrue(org.json.JSONObject(post("/pair", pairBody).second).getBoolean("pending"))
             server.pairing.confirm()
             val session = org.json.JSONObject(post("/pair", pairBody).second).getString("session")
-            val rejected = listOf(
-                "/tmdb" to org.json.JSONObject().put("token", "secret-token").toString(),
-                "/personal/save" to org.json.JSONObject().put("name", "NAS").put("address", "https://nas.example/dav").put("password", "secret").toString(),
-                "/entries/save" to org.json.JSONObject().put("module", "nas").put("name", "NAS").put("url", "https://nas.example/dav").put("password", "secret").toString(),
-                "/nas" to org.json.JSONObject().put("url", "https://nas.example/dav").put("username", "user").put("password", "secret").toString()
-            )
-            for ((path, payload) in rejected) {
-                val (code, body) = post(path, payload, session)
-                assertEquals("Plaintext credential on $path must be rejected", 403, code)
-                assertEquals("CREDENTIAL_REQUIRES_TV_LOCAL_INPUT", org.json.JSONObject(body).getString("code"))
-            }
-        } finally { server.end() }
+            val validToken = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.signature1234567890"
+            assertEquals(404, post("/tmdb/test", "{}", session).first)
+            assertEquals(200, post("/tmdb", org.json.JSONObject().put("token", validToken).toString(), session).first)
+            assertEquals(validToken, prefs.tmdbReadToken)
+            val statusJson = org.json.JSONObject(post("/status", "{}", session).second)
+            assertTrue(statusJson.getBoolean("tokenConfigured"))
+            assertFalse(statusJson.has("token"))
+            assertEquals(200, post("/nas", org.json.JSONObject()
+                .put("url", "https://nas.example/dav")
+                .put("username", "user")
+                .put("password", "secret-pass").toString(), session).first)
+            assertEquals("user" to "secret-pass", HerrinPersonalCredentialStore(context, "nas").load())
+            assertTrue(applied.contains("tmdb"))
+            assertTrue(applied.contains("nas"))
+        } finally {
+            server.end()
+            prefs.tmdbReadToken = previousToken
+            prefs.nasWebDavUrl = previousNasUrl
+            HerrinPersonalCredentialStore(context, "nas").save(previousNasCred.first, previousNasCred.second)
+        }
     }
 }

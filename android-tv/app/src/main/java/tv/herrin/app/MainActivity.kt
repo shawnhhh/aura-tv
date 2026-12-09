@@ -592,7 +592,6 @@ private fun Herrin(startup: StartupPresentation) {
     val providerRepo = remember(context) { RemoteCatalogRepository(context) }
     val posterCache = remember(context) { PosterCacheMaintenance(context) }
     var deviceStatus by remember { mutableStateOf("选择「查看设备状态」读取当前输出刷新率") }
-    var imageCdnStatus by remember { mutableStateOf("图片 CDN 尚未探测，与 API 状态独立") }
     var posterCacheStatus by remember { mutableStateOf("海报缓存不会影响收藏或观看历史") }
     var confirmCacheClear by remember { mutableStateOf(false) }
     LaunchedEffect(confirmCacheClear) {
@@ -2732,7 +2731,9 @@ private fun Herrin(startup: StartupPresentation) {
     // Playback-specific, observed Media3 track formats. Never sourced from a movie title or TMDB.
     val verifiedStreams = remember { mutableStateMapOf<String, VerifiedStreamSpec>() }
     LaunchedEffect(screen, filmId, spiderActive, showGroup?.key, detailLoadEpoch) {
-        if (spiderActive && screen in setOf("detail", "play-intent") && !film.id.startsWith("tmdb-") &&film.spiderVodId != null) {
+        if (spiderActive && screen in setOf("detail", "play-intent") && !film.id.startsWith("tmdb-") &&
+            tmdbState.tmdbPlaybackRoutes.sourceFilm(film.id) == null &&
+            tmdbState.requestedDiscoveryHits[film.id] == null && film.spiderVodId != null) {
             val selectionConsent=spiderBridge.configurationTicket()
             val current=withContext(Dispatchers.IO){spiderBridge.isApprovedSourceFilm(film)}
             if(current &&film.playbackEpisodes.isNotEmpty())return@LaunchedEffect
@@ -2850,13 +2851,18 @@ private fun Herrin(startup: StartupPresentation) {
         screen=="player" && !spiderActive &&film.id.startsWith("tmdb-") &&tmdbState.discoveredSources[film.id]==null &&tmdbState.tmdbPlaybackRoutes.forFilm(film.id)!=null &&
             tmdbState.tmdbPlaybackRoutes.usable(film.id,spiderBridge.approvedActiveSiteKey())==null
     }
-    LaunchedEffect(screen, film.id, episode, line, spiderActive, playerRetryEpoch, tmdbState.automaticSearch,playbackNeedsRefresh) {
+    val spiderDetailPending = tmdbState.discoveryPlayPending(film.id) ||
+        tmdbState.discoveryLoadingFilm == film.id
+    val loadedDiscoveryHit = tmdbState.loadedDiscoveryHits[film.id]
+    LaunchedEffect(screen, film.id, episode, line, spiderActive, playerRetryEpoch,
+        tmdbState.automaticSearch, playbackNeedsRefresh, spiderDetailPending, loadedDiscoveryHit) {
         val diagnosticSession = playbackDiagnosticId
         withContext(PlaybackDiagnosticSession.context(diagnosticSession)) {
         spiderResolved = null
         spiderResolvedFor = HerrinAutomaticPlayback.Attempt(film.id, episode, line, playerRetryEpoch,
             tmdbState.tmdbFallbackIndex.selected(film.id) ?: catalogScope)
-        if (spiderActive && screen == "player" && tmdbState.automaticSearch == null &&!playbackNeedsRefresh) {
+        if (spiderActive && screen == "player" && !spiderDetailPending &&
+            tmdbState.automaticSearch == null && !playbackNeedsRefresh) {
             tmdbState.sourceDiscoveries[film.id]?.spiderPaused = true
             var ownsDiscoveryLock = false
             try {
@@ -2866,7 +2872,8 @@ private fun Herrin(startup: StartupPresentation) {
                 return@withContext
             }
             val selectionConsent=spiderBridge.configurationTicket()
-            val sourceFilm = if (film.id.startsWith("tmdb-")) tmdbState.tmdbPlaybackRoutes.sourceFilm(film.id) else film
+            val routedSourceFilm = tmdbState.tmdbPlaybackRoutes.sourceFilm(film.id)
+            val sourceFilm = if (film.id.startsWith("tmdb-")) routedSourceFilm else (routedSourceFilm ?: film)
             if (sourceFilm == null) {
                 spiderResolved = PlaybackResult.Unavailable("影片来源已失效，请重新查找片源")
                 return@withContext
@@ -2883,7 +2890,7 @@ private fun Herrin(startup: StartupPresentation) {
                     return@withContext
                 }
                 playableFilm=fresh
-                if(film.id.startsWith("tmdb-")){
+                if(film.id.startsWith("tmdb-") || routedSourceFilm != null){
                     tmdbState.tmdbPlaybackRoutes.spider(film.id,requireNotNull(fresh.spiderOrigin).site,fresh)
                     tmdbState.tmdbResolved[film.id]?.let{metadata->tmdbState.tmdbResolved[film.id]=metadata.copy(
                         spiderVodId=fresh.spiderVodId,playbackEpisodes=fresh.playbackEpisodes,episodes=fresh.playbackEpisodes.size)}
@@ -2947,8 +2954,8 @@ private fun Herrin(startup: StartupPresentation) {
                 val admitted = withContext(Dispatchers.IO) {
                     SelectedSpiderPlayback.admit(parsed.media, activeSiteKey,
                         remoteProbe = { media ->
-                            val validation = withTimeoutOrNull(4_000) {
-                                HerrinRemoteMediaProbe(authorizeLocal = { candidate ->
+                            val validation = withTimeoutOrNull(9_000) {
+                                HerrinRemoteMediaProbe.forSelectedPlayback(authorizeLocal = { candidate ->
                                     FongMiSessionAuthorization.isApproved(candidate, activeSiteKey)
                                 }, evidence = { code, detail -> HerrinPlaybackDiagnosticJournal.record("SOURCE", code, detail, diagnosticSession) }).prepareRemote(media)
                             }
@@ -3410,7 +3417,7 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.resumeSourceFilm = null
         RemoteTrace.event { "DETAILS invoked film=${f.id} from=$screen" }
         cmsDetailStatus = ""
-        if (f.id.startsWith("tmdb-")) {
+        if (f.id.startsWith("tmdb-") || tmdbState.tmdbPlaybackRoutes.forFilm(f.id) != null) {
             // Restore exactly the source selected for this title before the user
             // can start the player. A different title may have changed the
             // global activeCmsSite/spiderActive since this title last opened.
@@ -4849,7 +4856,9 @@ private fun Herrin(startup: StartupPresentation) {
                     film.id.startsWith("personal-") || film.id.startsWith("personal-index:")
                 val cmsWaiting = screen == "player" && cmsPlaybackPendingId == film.id
                 val cmsFailed = screen == "player" && cmsPlaybackFailedId == film.id
-                val cmsLine = if (!personalRoute && screen == "player" && !playbackNeedsRefresh &&activeCmsSite != null &&
+                val detailBindPending = screen == "player" && spiderDetailPending &&
+                    tmdbState.discoveryPlayFailure != film.id
+                val cmsLine = if (!personalRoute && !detailBindPending && screen == "player" && !playbackNeedsRefresh && activeCmsSite != null &&
                     film.cmsVodId != null && !spiderActive)
                     film.playbackEpisodes.firstOrNull { it.number == episode }
                         ?.lines?.firstOrNull { it.id == line } else null
@@ -4873,8 +4882,8 @@ private fun Herrin(startup: StartupPresentation) {
                     CmsBrowserPlayback(cmsLine.uri, cmsBrowserParser, tvBoxAllowHttp, playerRetryEpoch)
                 else null
                 val cmsParseWaiting = (cmsHttpSpider || cmsJsonParser != null || cmsBrowserParser != null) && parsedCms == null
-                val currentSpiderResult = spiderResolved.takeIf { !personalRoute && spiderResolvedFor == playbackAttempt }
-                val selectedResource = if (screen == "player" && personalRoute)
+                val currentSpiderResult = spiderResolved.takeIf { !personalRoute && !detailBindPending && spiderResolvedFor == playbackAttempt }
+                val selectedResource = if (screen == "player" && personalRoute && !detailBindPending)
                     film.playbackEpisodes.firstOrNull { it.number == episode }?.lines?.firstOrNull { it.id == line } else null
                 val personalMedia = selectedResource?.let { tmdbState.tmdbPersonalPlayback[film.id]?.get(it.id) }
                 val indexedPersonal = PersonalMediaPlaybackEntry.route(selectedResource, personalMedia)
@@ -4884,7 +4893,7 @@ private fun Herrin(startup: StartupPresentation) {
                         indexedPersonal.connection)
                     else directPersonal?.let { SelectedPersonalPlayback(it,playerRetryEpoch) }
                 val personalWaiting = (directPersonal != null || indexedPersonal != null) && personalPlayback == null
-                val licensed = if (screen != "player") null
+                val licensed = if (screen != "player" || detailBindPending) null
                     else if (personalRoute || personalMedia != null) personalPlayback ?:
                     if (!personalWaiting) PlaybackResult.Unavailable("PERSONAL_SELECTION_EXPIRED") else null
                     else if (spiderActive && screen == "player") currentSpiderResult
@@ -4898,12 +4907,12 @@ private fun Herrin(startup: StartupPresentation) {
                 val licensedMedia = (licensed as? PlaybackResult.Ready)?.media
                 // The independent testing URL must not start playing while a
                 // selected CMS film is still resolving its real licensed source.
-                val testMedia = if (screen == "player" && !spiderActive &&
+                val testMedia = if (screen == "player" && !detailBindPending && !spiderActive &&
                     !film.id.startsWith("tmdb-") &&
                     activeCmsSite == null && !personalRoute) AuthorizedUrls.https(prefs.testMediaUrl) else null
                 // A retained async/private Ready result is not a navigation
                 // command. Leaving player must dispose the sole session now.
-                val chosenMedia = if (screen != "player" || wrongWork || tmdbState.automaticSearch != null || playbackNeedsRefresh) null
+                val chosenMedia = if (screen != "player" || detailBindPending || wrongWork || tmdbState.automaticSearch != null || playbackNeedsRefresh) null
                     else licensedMedia ?: testMedia?.let { PlaybackMedia(it) }
                 if (chosenMedia != null) {
                     val historyLine = if (licensedMedia != null) line else "independent-test"
@@ -5607,11 +5616,6 @@ private fun Herrin(startup: StartupPresentation) {
                                 configStatus = "诊断摘要已复制；不包含目录地址或播放链接"
                             }
                         } }
-                        item { TvButton("检测 TMDB 图片服务", reduced = reduceMotion) {
-                            imageCdnStatus = "正在独立检测图片 CDN…"
-                            uiScope.launch { imageCdnStatus = withContext(Dispatchers.IO) { TmdbImageConnectivity.check() } }
-                        } }
-                        item { Text(imageCdnStatus, fontSize = 14.sp) }
                         item { Text(deviceStatus, modifier = Modifier.testTag("device-status"),
                             color = Color(0xFFCFD7E4), lineHeight = 22.sp) }
                         item { TvButton(if (confirmCacheClear) "再次确定清理海报缓存" else "清理海报缓存",
@@ -5883,12 +5887,15 @@ private fun Herrin(startup: StartupPresentation) {
                                     screen = "player"
                                 } }
                             }
-                            if (!personalDetail && !film.id.startsWith("tmdb-") && showGroup == null && !HerrinPlaybackEntry.unavailableTmdb(film))
+                            val discoveryRegionShown = (film.id.startsWith("tmdb-") || localIndexLayout != null || lookupIdentity != null) && screen == "detail"
+                            val showLegacyLines = !personalDetail && !film.id.startsWith("tmdb-") && showGroup == null &&
+                                !HerrinPlaybackEntry.unavailableTmdb(film) &&
+                                !(discoveryRegionShown && hasDiscoveryVisibleRoutes(sourceLayout, readyHit?.key, tmdbState.selectedDiscoveryNode[film.id]))
+                            if (showLegacyLines)
                                 item { Text("线路",
                                 modifier = Modifier.testTag("detail-line-heading"),
                                 fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
-                            if (!personalDetail && !film.id.startsWith("tmdb-") && showGroup == null && !HerrinPlaybackEntry.unavailableTmdb(film) &&
-                                (providerFilms == null || displayedLines.isNotEmpty())) item {
+                            if (showLegacyLines && (providerFilms == null || displayedLines.isNotEmpty())) item {
                                 DetailLineRow(
                                     if (displayedLines.isEmpty()) listOf("演示线路 A" to "演示线路 A", "演示线路 B" to "演示线路 B")
                                     else displayedLines.map { it.id to it.title },
@@ -6142,7 +6149,17 @@ private fun Herrin(startup: StartupPresentation) {
                     phoneTokenReload[0] = uiScope.launch {
                         val saved = withContext(Dispatchers.IO) { Preferences(context).tmdbReadToken }
                         prefs.acceptPersistedToken(saved)
+                        if (saved.isNotBlank()) {
+                            metadataResolver.clearAuthCooldown(saved)
+                            metadataForceIds = providerFilms.orEmpty().map { it.id }.toSet()
+                            providerFilms = providerFilms?.map(FilmMetadataEnrichment::restore)
+                        }
                         metadataToken = saved
+                        metadataRescanEpoch++
+                        withContext(Dispatchers.IO) {
+                            tmdbDiscovery.invalidate(saved)
+                            if (saved.isNotBlank()) PersonalLibrary(context.applicationContext).refreshMetadata()
+                        }
                         tmdbProbeEpoch++
                     }
                 }

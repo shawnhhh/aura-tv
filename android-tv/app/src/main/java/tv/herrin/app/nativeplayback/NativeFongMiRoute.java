@@ -116,7 +116,7 @@ public final class NativeFongMiRoute {
             try { uri = new URI(source); } catch (Exception ignored) { return null; }
             if (!isLoopback(uri)) return source;
             if (!"/proxy".equals(uri.getRawPath())) return null;
-            query = uri.getRawQuery();
+            query = repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy);
         }
         Map<String, String> params = parse(query);
         if (params == null || params.size() > 32) return null;
@@ -245,5 +245,23 @@ public final class NativeFongMiRoute {
         } catch (IllegalArgumentException invalidPercentEncoding) {
             return null;
         }
+    }
+
+    /**
+     * Original CatVod JARs append "?do=..." onto Proxy.getUrl(), which had no
+     * query string in FongMi. Repair that single delimiter only after proving
+     * the prefix matches this live proxy's capability or owned static origin.
+     */
+    private static String repairSessionDelimiter(String query, int port, NativeFongMiProxy proxy) {
+        if (query == null || !query.startsWith("session=")) return query;
+        int question = query.indexOf('?', 8);
+        if (question < 0) return query;
+        int amp = query.indexOf('&', 8);
+        if (amp >= 0 && amp < question) return query;
+        String candidateToken = query.substring(8, question);
+        boolean current = port == proxy.port() && proxy.sessionToken().equals(candidateToken);
+        boolean retired = proxy.ownsRetiredStaticOrigin(port, candidateToken);
+        if (!current && !retired) return query;
+        return "session=" + candidateToken + "&" + query.substring(question + 1);
     }
 }

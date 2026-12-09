@@ -132,7 +132,8 @@ internal object FongMiExoPlayerFactory {
     /** Same HTTP request stack/settings for the player and opt-in real-source diagnostics. */
     internal fun httpDataSourceFactory(media: PlaybackMedia): DefaultHttpDataSource.Factory =
         DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(media.allowHttpRedirects)
+            .setAllowCrossProtocolRedirects(media.allowHttpRedirects ||
+                tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(12_000)
             .setDefaultRequestProperties(FongMiPlaybackItemSupport.extractHeaders(mediaItem(media)))

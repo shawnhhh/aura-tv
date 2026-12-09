@@ -8,7 +8,7 @@
 <body><main>
 <header><h1>HERRIN</h1></header>
 <section id="trust">
-  <p>点击下方按钮请求电视确认本次局域网配对。为保障 HTTP 传输安全，密码与 TMDB Token 需在电视端设置中输入。</p>
+  <p>点击下方按钮请求电视确认本次局域网配对（仅限同一局域网设备访问）。</p>
   <button id="pair" type="button">请求电视确认</button>
 </section>
 <section id="manager" hidden>
@@ -43,7 +43,7 @@
     <label id="smb-port">端口<input name="port" type="number" min="1" max="65535" placeholder="自动"></label>
     <label>路径<input name="path" maxlength="2048" placeholder="输入媒体目录路径"></label>
     <label>用户名<input name="username" maxlength="256" autocomplete="off"></label>
-    <p class="hint">为保障局域网 HTTP 安全，个人媒体库密码请在电视端「个人媒体库」设置中本地输入。</p>
+    <label>密码<input name="password" type="password" maxlength="2048" autocomplete="off" placeholder="编辑时留空则保持原密码"></label>
     <button id="personal-cancel" type="button" class="secondary" hidden>取消编辑</button>
     <button type="submit">添加</button>
    </form>
@@ -58,8 +58,8 @@
    </div>
   </section>
   <form id="tmdb" hidden>
-   <p class="hint">为保障局域网 HTTP 通信安全，TMDB Token 请在电视端「高级设置 → TMDB」中本地输入。</p>
-   <button type="submit">检测 TMDB 连通性</button>
+   <input name="token" type="password" autocomplete="off" maxlength="600" placeholder="TMDB Token">
+   <button type="submit">刮削</button>
   </form>
   <form id="live" hidden>
    <input name="m3u" type="url" placeholder="M3U / TXT / TVBox 地址" required>

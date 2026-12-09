@@ -146,11 +146,11 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
                         else Text(if (connected) "手机已连接" else if (failed) "二维码不可用" else "正在准备二维码…", color = Color.Black)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("共用配对会话：影视源、直播、NAS / 云盘、诊断导出。", fontSize = 16.sp, color = Color.White)
+                        Text("共用配对会话：影视源、直播、海报与资料、NAS / 云盘、诊断导出。", fontSize = 16.sp, color = Color.White)
                         server?.let { current ->
                             Text(current.origin, fontSize = 17.sp, color = Color.White, modifier = Modifier.testTag("phone-config-address"))
                         }
-                        Text("仅限同一局域网设备访问；密码与 TMDB Token 请在电视端本地输入。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
+                        Text("仅限同一局域网设备访问，退出后会话自动失效。", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFFD4D4D6))
                         Text(message, fontSize = 14.sp, lineHeight = 20.sp, color = Color.White, modifier = Modifier.testTag("phone-config-status"))
                     }
                 }

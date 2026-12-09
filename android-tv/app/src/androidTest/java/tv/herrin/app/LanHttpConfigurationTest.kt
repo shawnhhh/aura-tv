@@ -48,13 +48,10 @@ class LanHttpConfigurationTest {
                 .post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
                 assertEquals(403, it.code)
             }
-            for(path in listOf("/tmdb","/nas","/smb","/personal/save")) {
-                client.newCall(Request.Builder().url(origin+path).header("Origin",origin)
-                    .header("X-Herrin-Session",session)
-                    .post(body.toRequestBody("application/json".toMediaType())).build()).execute().use {
-                    assertEquals("Paired plain HTTP still blocks plaintext credentials on $path", 403, it.code)
-                    assertEquals("CREDENTIAL_REQUIRES_TV_LOCAL_INPUT", JSONObject(it.body!!.string()).getString("code"))
-                }
+            client.newCall(Request.Builder().url("$origin/tmdb/test").header("Origin",origin)
+                .header("X-Herrin-Session",session)
+                .post("{}".toRequestBody("application/json".toMediaType())).build()).execute().use {
+                assertEquals("/tmdb/test must be removed", 404, it.code)
             }
             assertTrue(events.isEmpty())
             assertEquals(before,listOf(prefs.tmdbReadToken,prefs.tvBoxWarehouseUrl,prefs.nasWebDavUrl,

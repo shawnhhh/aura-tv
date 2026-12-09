@@ -79,6 +79,7 @@ class HerrinReadySourceUiTest {
         }
         compose.onNodeWithTag("source-node-wait").assertDoesNotExist()
         compose.onNodeWithTag("source-line-cms:a-backup").assertExists()
+        compose.onNodeWithTag("source-line-cms:a-backup").assertTextEquals("备用线路")
         fun nodeDown(expectedLine: String) {
             val node = compose.onNodeWithTag("source-node-menu")
             node.performSemanticsAction(SemanticsActions.RequestFocus) { it() }

@@ -16,6 +16,32 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
+/** Resolve the real provider line title (e.g. 优汐智1, 夸父原2) with numbered fallback. */
+internal fun discoveryRouteLabel(hit: HerrinSourceDiscovery.Hit, lineId: String, index: Int): String =
+    hit.episodes.asSequence()
+        .flatMap { it.lines.asSequence() }
+        .firstOrNull { it.first == lineId }
+        ?.second
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it != "线路" }
+        ?: "线路 ${index + 1}"
+
+/** True when herrinDiscoveryItems is already rendering non-empty line pills for the active node. */
+internal fun hasDiscoveryVisibleRoutes(
+    snapshot: HerrinSourceDiscovery.Snapshot?,
+    selectedHit: String?,
+    selectedNode: String?
+): Boolean {
+    if (snapshot == null) return false
+    val groups = snapshot.readyHits.sortedByDescending { it.node.bundledPersonalLayout }.groupBy { it.node.id }
+    val current = snapshot.readyHit(selectedHit)?.node?.id
+        ?: if (selectedHit == null) groups.keys.firstOrNull() else selectedNode?.takeIf(groups::containsKey)
+    val personal = groups[current]?.firstOrNull()?.node?.bundledPersonalLayout == true
+    if (personal) return false
+    val available = snapshot.readyRoutes.toHashSet()
+    return snapshot.routes.any { it.nodeId == current && it in available }
+}
+
 /** Show a node as soon as it has a confirmed route with an episode layout. */
 internal fun LazyListScope.herrinDiscoveryItems(
     snapshot: HerrinSourceDiscovery.Snapshot,
@@ -119,7 +145,7 @@ internal fun LazyListScope.herrinDiscoveryItems(
                     val route = indexed.value
                     val hit = snapshot.hits.firstOrNull { it.key == route.hitKey }
                     if (hit != null) TvButton(
-                        "线路 ${indexed.index + 1}",
+                        discoveryRouteLabel(hit, route.lineId, indexed.index),
                         modifier = Modifier
                             .testTag("source-line-${route.hitKey}-${route.lineId}")
                             .focusRequester(lineFocus(indexed.index))

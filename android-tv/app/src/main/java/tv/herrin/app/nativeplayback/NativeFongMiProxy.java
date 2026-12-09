@@ -171,6 +171,22 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         }
         Map<String, String> params = new LinkedHashMap<>(session.getParms());
         String supplied = params.remove("session");
+        int nestedQuestion = supplied != null ? supplied.indexOf('?') : -1;
+        if (nestedQuestion > 0) {
+            String candidateToken = supplied.substring(0, nestedQuestion);
+            if (validToken(candidateToken)) {
+                String appended = supplied.substring(nestedQuestion + 1);
+                supplied = candidateToken;
+                if (!appended.isEmpty()) {
+                    int eq = appended.indexOf('=');
+                    String extraKey = eq >= 0 ? appended.substring(0, eq) : appended;
+                    String extraVal = eq >= 0 ? appended.substring(eq + 1) : "";
+                    if (!extraKey.isEmpty() && !"session".equals(extraKey) && !params.containsKey(extraKey)) {
+                        params.put(extraKey, extraVal);
+                    }
+                }
+            }
+        }
         if (!validToken(supplied)) return error(Response.Status.FORBIDDEN);
         String selectedSite = params.get("siteKey");
         if (selectedSite != null && !siteProxies.containsKey(selectedSite)) {
@@ -383,19 +399,28 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             return error(BAD_GATEWAY);
         }
         if (values[0] instanceof Response) return mark((Response) values[0]);
-        if (values.length < 3 || !(values[0] instanceof Integer) ||
-            !(values[1] instanceof String) || !(values[2] instanceof InputStream)) {
+        if (values.length < 3 || !(values[0] instanceof Integer)) {
             return error(BAD_GATEWAY);
         }
         int code = (Integer) values[0];
-        String mime = (String) values[1];
+        boolean emptyBodyAllowed = code == 204 || code == 304 || (code >= 300 && code <= 308);
+        if (!(values[1] instanceof String) && !(values[1] == null && emptyBodyAllowed)) {
+            return error(BAD_GATEWAY);
+        }
+        if (!(values[2] instanceof InputStream) && !(values[2] == null && emptyBodyAllowed)) {
+            return error(BAD_GATEWAY);
+        }
+        String mime = values[1] instanceof String && !((String) values[1]).isEmpty()
+            ? (String) values[1] : "text/plain";
         InputStream input = (InputStream) values[2];
         Response.Status known = Response.Status.lookup(code);
         Response.IStatus status = known != null ? known :
             code >= 100 && code <= 599 ? new CustomStatus(code) :
             Response.Status.INTERNAL_ERROR;
         try {
-            Response result = NanoHTTPD.newChunkedResponse(status, mime, input);
+            Response result = input == null
+                ? NanoHTTPD.newFixedLengthResponse(status, mime, "")
+                : NanoHTTPD.newChunkedResponse(status, mime, input);
             if (values.length > 3 && values[3] instanceof Map) {
                 Map<?, ?> headers = (Map<?, ?>) values[3];
                 for (Map.Entry<?, ?> header : headers.entrySet()) {
@@ -412,8 +437,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
             return mark(result);
         } catch (RuntimeException | Error failure) {
-            try { input.close(); } catch (IOException closeError) {
-                failure.addSuppressed(closeError);
+            if (input != null) {
+                try { input.close(); } catch (IOException closeError) {
+                    failure.addSuppressed(closeError);
+                }
             }
             throw failure;
         }

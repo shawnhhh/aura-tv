@@ -9,8 +9,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- **当前已验证 APK 交付 Commit**：`7c0725af039f37afb32e27c6619c933c14855cf9`
-- **当前构建版本**：`versionCode = 73`，`versionName = "0.4.69-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
+- **当前已验证 APK 交付 Commit**：待本次 `0.4.70-alpha` CI 回归完成后更新（上一基线 `7c0725af039f37afb32e27c6619c933c14855cf9`）
+- **当前构建版本**：`versionCode = 74`，`versionName = "0.4.70-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
 
 ---
 
@@ -66,7 +66,14 @@
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **Batch 0～5** 全量开发、CI 修复迭代与最终全量回归（交付源码 Commit `7c0725af039f37afb32e27c6619c933c14855cf9`，CI Run `48200601437` 全部绿灯）。**下一轮精准续跑位置**：进入第 14 节所列 TCL T7L Ultra 与海信 C2 真机实测验证与诊断回传（重点检查真实 `http://www.饭太硬.net/tv` 多站点搜索首帧、百度 SVIP 实际解码分辨率、WebDAV/SMB HEVC 10bit/DTS-HD 倍速实播及 H-078/H-088 真机观感）；如若获得满足 ABI 的上游官方 `lib-mpvplayer` / `lib-decoder-ffmpeg` / 定制 `Media3` AAR 或源码，再重启 `android-tv/fongmi-kernel` 原版双后端全量集成。
+- **当前位置**：已完成 **0.4.70-alpha（versionCode 74）** 真机反馈专项修复并准备触发全量 CI 回归：
+  1. **手机扫码端恢复凭据直接输入 & 移除所有 TMDB 连通性测试按钮**：`LanConfigServer.kt` / `center.html` / `center.js` / `LanConfigDialog.kt` 恢复已配对局域网会话直接输入个人媒体库（WebDAV/SMB）密码与 TMDB Token（编辑留空保持原密码，不记录日志、不回显密钥）；删除手机端「检测 TMDB 连通性」与 `/tmdb/test` 及电视端「检测 TMDB 图片服务」按钮；手机端保存 TMDB Token 后直接刷新刮削与个人媒体库元数据。
+  2. **详情页合并为单排线路并显示真实线路名**：`HerrinDiscoveryUi.kt` 新增 `discoveryRouteLabel` 与 `hasDiscoveryVisibleRoutes`，统一展示真实线路名（如 `优汐智1`、`优汐无限1`、`夸父原2`，无名时兜底 `线路 N`）；`MainActivity.kt` 当多源发现已渲染线路栏时隐藏旧版 `DetailLineRow`，彻底消除非 TMDB 详情页两排重复线路与焦点冲突。
+  3. **玩偶哥哥（网盘 Spider）播放与扫码授权全链路修复**：
+     - `MainActivity.kt`：修复点击播放立即进播放器时 Spider 播放 `LaunchedEffect` 抢跑在 `discoverySelection` 绑定之前导致秒退「暂时无法播放」的竞态；非 TMDB 影片也优先读取 `tmdbPlaybackRoutes.sourceFilm(film.id)`，防止丢失 `spiderOrigin`；恢复非 TMDB 路由并在详情页避免旧 Spider 刷新逻辑干扰多源发现。
+     - `NativeFongMiRoute.java` & `NativeFongMiProxy.java`：恢复对 CatVod/网盘 JAR 常见 `?session=<token>?do=...` 拼接的严格校验兼容修复；支持网盘代理返回 `302` 重定向且流为 `null`（不再误判 `502`）；`FongMiExoPlayerFactory.kt` 允许本机代理 `http://127.0.0.1/proxy` 跨协议重定向至 `https://` CDN；`HerrinRemoteMediaProbe.kt` 为用户显式点播提供 5s/8s 放宽超时及跨源重定向保留 `Referer`（`Cookie`/`Authorization` 仍严格同源隔离）。
+     - `SpiderRuntimeActivity.kt` & `TvBoxSpiderBridge.kt`：跟踪 `SpiderRuntimeActivity` 子对话框窗口焦点与前后台状态，兼容传统网盘 Spider 通过 `Init.run(() -> AlertDialog.show())` 异步弹出二维码后直接返回空串的场景，保持授权窗口存活并延长看门狗，扫码关闭后自动重试一次 `playerContent` 起播。
+  - 下一轮精准续跑位置：等待 `0.4.70-alpha` 完整 CI 通过并产出已校验 APK，随后进入真机复验（重点验证手机直接输密码/Token、详情单排真实线路名、玩偶哥哥扫码授权与起播）。
 
 ---
 
@@ -150,9 +157,9 @@
 ## 12. 已确认 UI 及交互规范
 
 - **V13 冷启动**：保持黑背景、居中 **HERRIN** 逐字消隐至 **H**、过渡首页，不因优化删除动画，支持跳过与减少动态效果偏好。
-- **H-078 详情页剧集区**：白色圆角主播放按钮（黑图标黑字含真实季集与进度）、横向纯文字季 Tab（选中白粗加底条、未选中灰字）、16:9 剧照卡片（中央播放图标、右下角黑底时长、`00:46/50:02` 进度、底部蓝色细进度条、`1. 碎片` 标题），不改背景/遮罩/色调/节点线路/演职人员。
+- **H-078 详情页剧集区与单排线路**：白色圆角主播放按钮（黑图标黑字含真实季集与进度）、节点菜单下仅展示单排真实线路名（如 `优汐智1`、`夸父原2`，无名时兜底 `线路 N`）、横向纯文字季 Tab（选中白粗加底条、未选中灰字）、16:9 剧照卡片（中央播放图标、右下角黑底时长、`00:46/50:02` 进度、底部蓝色细进度条、`1. 碎片` 标题），不改背景/遮罩/色调/演职人员。
 - **H-088 播放器选集面板**：左侧半透明深色面板，顶部标题与线路入口，多季双列（左季右集独立滚动，OK 切换季不打断播放、OK 集即播并关闭），单季隐藏季列收窄面板，当前播放集蓝色字，遥控器焦点白色圆角高亮。
-- **H-085～H-087 手机与设置**：取消独立运行授权弹窗（应用即授权）；手机扫码改用纯 HTTP（严禁明文 HTTP 传密码/Token）；电视输入框焦点移动不弹键盘、仅 OK 进入编辑。
+- **H-085～H-087 手机与设置**：取消独立运行授权弹窗（应用即授权）；手机扫码改用纯 HTTP（经电视端确认配对的局域网会话支持直接输入个人媒体库密码与 TMDB Token，日志/状态接口严禁泄漏）；移除手机端与电视端所有 TMDB 连通性/图片服务测试按钮，保存 Token 后直接生效刮削；电视输入框焦点移动不弹键盘、仅 OK 进入编辑。
 
 ---
 

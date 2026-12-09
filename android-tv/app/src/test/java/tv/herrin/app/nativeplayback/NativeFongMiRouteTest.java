@@ -142,4 +142,28 @@ public final class NativeFongMiRouteTest {
                 "{\"url\":[\"原画\",\"file:///private/example.mkv\"]}", "approved", proxy));
         }
     }
+
+    @Test public void legacySessionDelimiterIsRepairedOnlyForVerifiedCapability() throws Exception {
+        try (NativeFongMiProxy proxy = new NativeFongMiProxy("approved", p -> null, p -> null)) {
+            String legacyStatic = proxy.baseUrl() + "?do=uc&type=m3u8";
+            String repaired = NativeFongMiRoute.url(legacyStatic, "approved", proxy);
+            assertNotNull(reboundOrNull(repaired));
+            assertTrue(repaired.startsWith(proxy.baseUrl()));
+            assertTrue(repaired.contains("&do=uc"));
+            assertTrue(repaired.contains("&type=m3u8"));
+            String legacySite = proxy.baseUrl() + "?do=jar&siteKey=approved&part=1";
+            String repairedSite = NativeFongMiRoute.url(legacySite, "approved", proxy);
+            assertNotNull(repairedSite);
+            assertTrue(repairedSite.contains("&siteKey=approved"));
+            assertTrue(repairedSite.contains("&part=1"));
+            assertNull(NativeFongMiRoute.url(
+                "http://127.0.0.1:" + proxy.port() + "/proxy?session=forged?do=uc&type=m3u8",
+                "approved", proxy));
+            assertNull(NativeFongMiRoute.url(
+                "http://127.0.0.1:9978/proxy?session=" + proxy.sessionToken() + "?do=uc",
+                "approved", proxy));
+        }
+    }
+
+    private static String reboundOrNull(String value) { return value; }
 }

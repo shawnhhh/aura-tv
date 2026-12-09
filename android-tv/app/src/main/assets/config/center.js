@@ -139,8 +139,9 @@ $('#sources').onsubmit=async e=>{
 };
 $('#tmdb').onsubmit=async e=>{
  e.preventDefault();const b=e.target.querySelector('button[type=submit]');if(b.disabled)return;const finish=beginBusy(b);
- try{const res=await call('/tmdb/test',{});notice(res.result||'已完成检查','tmdb')}
- catch(error){if(!error.stale)notice(error.message==='CREDENTIAL_REQUIRES_TV_LOCAL_INPUT'?'请在电视端本地输入 Token':'检测失败','tmdb')}finally{finish()}
+ const token=e.target.elements.token,submitted=token.value;
+ try{await call('/tmdb',{token:submitted});if(token.value===submitted)token.value='';toast(true,'tmdb')}
+ catch(error){if(!error.stale)toast(false,'tmdb')}finally{finish()}
 };
 $('#live').onsubmit=async e=>{
  e.preventDefault();const b=e.target.querySelector('button[type=submit]');if(b.disabled)return;const finish=beginBusy(b);
@@ -195,7 +196,7 @@ function personalDraft(f, selectedProtocol){
  const data=Object.fromEntries(new FormData(f));
  if(selectedProtocol==='SMB'){data.protocol='smb';data.host=data.address;delete data.address;data.port=Number(data.port)||445}
  else {data.protocol='https';delete data.host;data.port=Number(data.port)||''}
- delete data.password;
+ if(data.id&&!data.password)delete data.password;
  return data;
 }
 $('#personal-edit').onsubmit=async e=>{
@@ -203,6 +204,7 @@ $('#personal-edit').onsubmit=async e=>{
  try{
   const data=personalDraft(f,requestedProtocol);
   const result=await personal('/save',data);
+  if(requestedForm===formRevision&&requestedProtocol===protocol&&f.elements.password.value===data.password)f.elements.password.value='';
   if(!session||requestedModule!==moduleEpoch||requestedForm!==formRevision||requestedProtocol!==protocol||tab!=='nas')return;
   f.reset();f.elements.id.value='';f.elements.protocol.value=protocol==='SMB'?'smb':'https';
   f.elements.port.value=protocol==='SMB'?'445':'';
@@ -211,10 +213,7 @@ $('#personal-edit').onsubmit=async e=>{
   if(!session||requestedModule!==moduleEpoch||requestedForm!==formRevision||requestedProtocol!==protocol||tab!=='nas')return;
   toast(true,'nas');
  }catch(error){
-  if(!error.stale&&requestedModule===moduleEpoch){
-   if(error.message==='CREDENTIAL_REQUIRES_TV_LOCAL_INPUT')notice('密码请在电视端本地输入','nas');
-   else toast(false,'nas');
-  }
+  if(!error.stale&&requestedModule===moduleEpoch)toast(false,'nas');
  }finally{finish()}
 };
 function closePersonalDirectory(){

@@ -102,7 +102,7 @@ internal class HerrinRemoteMediaProbe(
         var permittedLocalOrigin: URI? = null
         var url = media.uri
         var headers = media.headers
-        val hops = if (personal) 5 else 3
+        val hops = 5
         repeat(hops) { hop ->
             val target = runCatching { URI(url) }.getOrNull() ?: return Result.INVALID_URL
             if (target.scheme?.lowercase() !in setOf("http", "https") ||
@@ -149,9 +149,9 @@ internal class HerrinRemoteMediaProbe(
                         return@readSourceResponse Result.INVALID_URL
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed
                     // source-specific request header to a new CDN origin.
+                    // Remote CDN edges may still validate portable Referer headers.
                     if (!sameOrigin(target, redirected)) {
-                        headers = headers.filterKeys { it.lowercase() in
-                            setOf("user-agent", "accept", "accept-language") }
+                        headers = redirectHeaders(headers, personal)
                     }
                     url = redirected.toString()
                     return@readSourceResponse null
@@ -283,7 +283,28 @@ internal class HerrinRemoteMediaProbe(
     private fun effectivePort(u: URI) = if (u.port != -1) u.port
         else if (u.scheme.equals("https", true)) 443 else 80
 
-    private companion object {
+    companion object {
         const val PROBE_RANGE_END = 1023L
+        private val selectedPlaybackClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .followRedirects(false).followSslRedirects(false)
+                .connectTimeout(5_000, TimeUnit.MILLISECONDS)
+                .readTimeout(5_000, TimeUnit.MILLISECONDS)
+                .callTimeout(8_000, TimeUnit.MILLISECONDS)
+                .build()
+        }
+        internal fun redirectHeaders(headers: Map<String, String>, personal: Boolean): Map<String, String> {
+            val portable = if (personal) setOf("user-agent", "accept", "accept-language")
+                else setOf("user-agent", "accept", "accept-language", "referer")
+            return headers.filterKeys { it.lowercase() in portable }
+        }
+        fun forSelectedPlayback(
+            authorizeLocal: suspend (String) -> Boolean,
+            evidence: (String, String) -> Unit
+        ): HerrinRemoteMediaProbe = HerrinRemoteMediaProbe(
+            client = selectedPlaybackClient,
+            authorizeLocal = authorizeLocal,
+            evidence = evidence
+        )
     }
 }

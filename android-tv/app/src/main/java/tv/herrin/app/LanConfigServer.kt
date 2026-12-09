@@ -7,8 +7,8 @@ import org.json.JSONObject
 import java.net.InetAddress
 import java.net.URI
 
-/** Short-lived, LAN-only plain HTTP configuration (H-086); never transmits plaintext
- * passwords or TMDB tokens over HTTP and never grants Spider execution implicitly. */
+/** Short-lived, TV-confirmed LAN-only HTTP configuration; never logs or returns secrets
+ * and never grants Spider execution implicitly. */
 internal class LanConfigServer(
     private val context: Context, val host: String,
     private val applied: (String) -> Unit
@@ -253,20 +253,12 @@ internal class LanConfigServer(
             if (session.uri in setOf("/entries", "/entries/save", "/entries/delete")) {
                 val module = input.getString("module")
                 require(module in setOf("sources", "live", "nas"))
-                if (session.uri == "/entries/save") {
-                    if (module == "nas" && input.optString("password").isNotBlank()) {
-                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
-                    }
-                    extra.save(module, input)
-                }
+                if (session.uri == "/entries/save") extra.save(module, input)
                 if (session.uri == "/entries/delete") extra.remove(module, input.getString("id"))
                 if (session.uri != "/entries") applied(module)
                 return response(Response.Status.OK, JSONObject().put("entries", extra.publicList(module)).toString())
             }
             if (session.uri == "/personal" || session.uri.startsWith("/personal/")) {
-                if (session.uri == "/personal/save" && input.optString("password").isNotBlank()) {
-                    return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
-                }
                 val result = PersonalLibraryApi(context).handle(session.uri, input)
                 if (result.optBoolean("ok", true) && session.uri in setOf("/personal/save", "/personal/delete", "/personal/toggle", "/personal/folder",
                         "/personal/folder/delete", "/personal/match")) applied("nas")
@@ -306,9 +298,6 @@ internal class LanConfigServer(
                     JSONObject().put("result", if (connected) "WebDAV 已连接" else "连接失败")
                 }
                 "/smb" -> {
-                    if (input.optString("password").isNotBlank()) {
-                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
-                    }
                     HerrinSmbConfigStore(context).save(input)
                     applied("nas");JSONObject().put("ok",true)
                 }
@@ -334,12 +323,10 @@ internal class LanConfigServer(
                     .put("tvbox", prefs.tvBoxWarehouseDisplayUrl).put("m3u", prefs.livePlaylistUrl)
                     .put("epg", prefs.liveEpgUrl).put("nas", prefs.nasWebDavUrl)
                     .put("smb",HerrinSmbConfigStore(context).publicConfig()).put("nasProtocol", "WebDAV")
-                "/tmdb/test" -> JSONObject().put("result", TmdbConnectivityProbe.checkDetailed(prefs.tmdbReadToken).text)
                 "/tmdb" -> {
                     val raw = input.getString("token").trim()
-                    if (raw.isNotEmpty()) {
-                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
-                    }
+                    val token = if (raw.isEmpty()) "" else requireNotNull(TmdbTokenEntry.assemble(raw, emptyList(), false))
+                    if (token.isNotBlank()) prefs.tmdbReadToken = token
                     require(prefs.tmdbReadToken.isNotBlank())
                     applied("tmdb"); JSONObject().put("ok", true)
                 }
@@ -367,12 +354,9 @@ internal class LanConfigServer(
                     applied("live"); JSONObject().put("ok", true)
                 }
                 "/nas" -> {
-                    if (input.optString("password").isNotBlank()) {
-                        return response(Response.Status.FORBIDDEN, """{"code":"CREDENTIAL_REQUIRES_TV_LOCAL_INPUT"}""")
-                    }
                     val url = input.getString("url").trim()
                     if (url.isNotBlank()) HerrinWebDavSource(HerrinWebDavAccount("NAS", url))
-                    require(HerrinPersonalCredentialStore(context, "nas").save(input.getString("username"), ""))
+                    require(HerrinPersonalCredentialStore(context, "nas").save(input.getString("username"), input.optString("password")))
                     prefs.nasWebDavUrl = url
                     applied("nas"); JSONObject().put("ok", true)
                 }
