@@ -76,14 +76,10 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
                 val preferences = async { stage("PREFERENCES_PREPARED") {
                     Preferences(context).apply { tmdbReadToken }
                 } }
-                val cacheWarm = async {
-                    runCatching { HerrinDiscoveryCache.shared(context) }
-                }
                 val prefs = preferences.await()
                 val reduced = prefs.reducedMotion
                 val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
                 val systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
-                cacheWarm.await()
                 Triple(profiles.await(), prefs, Triple(reduced, allowSkip, systemReduced))
             }
         }
@@ -121,9 +117,8 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         else state.prepareHome
     LaunchedEffect(shouldMountHome) {
         if (shouldMountHome) {
-            // Let the newly mounted Home commit two clean frames before releasing
-            // background network/catalog effects so the curtain stays smooth.
-            withFrameNanos { }
+            // Yield a frame after admitting home construction before releasing its
+            // network effects; waiting for showing=false would serialize all I/O after splash.
             withFrameNanos { }
             state.networkReady = true
             StartupTiming.networkStart()
@@ -131,9 +126,10 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
     }
     LaunchedEffect(state.prepareHome,state.preferences) {
         if (state.prepareHome && state.preferences!=null) {
-            // Warm artwork on Dispatchers.IO while the opening reveal is running.
-            // The underlay must already exist when the curtain starts fading.
+            // Warm discovery cache and bundled artwork on Dispatchers.IO while
+            // the opening reveal is running so Home mounts cleanly behind the curtain.
             withContext(Dispatchers.IO) {
+                runCatching { HerrinDiscoveryCache.shared(context) }
                 runCatching {
                     DemoCatalog().titles().take(1).forEach {
                         BundledArtworkCache.load(context, it.artwork)
@@ -159,6 +155,6 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             surfaceReady = state.surfaceReady, allowSkip = state.allowSkip,
             initialElapsedMs = state.nativeElapsedMs, nativeTime = { state.nativeAnimationTime?.invoke() },
             firstDrawn = { state.onComposeWordmarkDrawn?.invoke() },
-            onRevealComplete = { state.revealComplete = true })
+            onRevealComplete = { if (state.deferHomeUntilReveal) state.revealComplete = true })
     }
 }
