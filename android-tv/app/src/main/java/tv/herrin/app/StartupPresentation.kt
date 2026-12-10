@@ -24,6 +24,8 @@ internal class StartupPresentation {
     var exiting by mutableStateOf(false)
     var homeReady by mutableStateOf(false)
     var prepareHome by mutableStateOf(false)
+    var deferHomeUntilReveal: Boolean = false
+    var revealComplete by mutableStateOf(false)
     var reduced by mutableStateOf(false)
     var systemReduced by mutableStateOf(false)
     var surfaceReady by mutableStateOf(true)
@@ -114,8 +116,11 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         withContext(Dispatchers.IO) { CrashJournal.loadPrevious(context) }
         while (true) { withContext(Dispatchers.IO) { CrashJournal.sampleMemory(); CrashJournal.checkpoint(context) }; delay(5000) }
     }
-    LaunchedEffect(state.prepareHome, state.preferences) {
-        if (state.prepareHome && state.preferences != null) {
+    val shouldMountHome = state.preferences != null &&
+        if (state.deferHomeUntilReveal && !state.reduced && !state.exiting) state.revealComplete
+        else state.prepareHome
+    LaunchedEffect(shouldMountHome) {
+        if (shouldMountHome) {
             // Let the newly mounted Home commit two clean frames before releasing
             // background network/catalog effects so the curtain stays smooth.
             withFrameNanos { }
@@ -126,7 +131,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
     }
     LaunchedEffect(state.prepareHome,state.preferences) {
         if (state.prepareHome && state.preferences!=null) {
-            // Warm artwork after full reveal, during the independent breath.
+            // Warm artwork on Dispatchers.IO while the opening reveal is running.
             // The underlay must already exist when the curtain starts fading.
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -139,7 +144,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         }
     }
     Box(Modifier.fillMaxSize().drawWithContent { StartupTiming.firstDraw(); drawContent() }) {
-        if (state.prepareHome && state.preferences != null) {
+        if (shouldMountHome) {
             StartupTiming.homeStart()
             CompositionLocalProvider(LocalArtworkReady provides state.artworkReady) { home(state) }
         }
@@ -153,6 +158,7 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             onVisible = { state.prepareHome = true },wordmarkWidthDp=state.wordmarkWidthDp,
             surfaceReady = state.surfaceReady, allowSkip = state.allowSkip,
             initialElapsedMs = state.nativeElapsedMs, nativeTime = { state.nativeAnimationTime?.invoke() },
-            firstDrawn = { state.onComposeWordmarkDrawn?.invoke() })
+            firstDrawn = { state.onComposeWordmarkDrawn?.invoke() },
+            onRevealComplete = { state.revealComplete = true })
     }
 }

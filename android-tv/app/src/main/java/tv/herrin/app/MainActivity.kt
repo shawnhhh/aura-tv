@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val startup=StartupPresentation().apply {
             surfaceReady = false
+            deferHomeUntilReveal = true
             releaseLowPriorityWork = this@MainActivity::releaseStartupWork
             // Explicit debug-only diagnostics; no consumer navigation entry.
             diagnostics = intent.action == "tv.herrin.app.DIAGNOSTICS" &&

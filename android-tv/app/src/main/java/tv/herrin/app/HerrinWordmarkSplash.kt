@@ -31,11 +31,9 @@ internal object WordmarkMotion {
     // Before this point the feathered mask is still crossing the gap between
     // the central glyphs. Schedule the Compose handoff after that draw.
     const val FIRST_GLYPHS_MS = 320f
-    // Protect the entire opening reveal (0..2250ms) from constructing the large
-    // home composition on the main thread. Lightweight preference/cache IO runs
-    // in parallel on Dispatchers.IO; home still mounts behind the splash curtain
-    // during the brightening/breathing window before MIN_READY_MS (3400ms).
-    const val HOME_PREPARE_MS = REVEAL_MS
+    // Keep onVisible at 600ms so background IO warmup and splash contracts start early;
+    // StartupHost separately defers mounting the heavy Home composition until onRevealComplete (2250ms).
+    const val HOME_PREPARE_MS = 600f
     // V13 revised: the *entire* wordmark first feathers in at a comfortable
     // brightness; only after 2250ms may any letter begin to grow brighter.
     // Smoothly brighten to white, then keep the 2400ms breathing wave alive.
@@ -60,10 +58,12 @@ internal object WordmarkMotion {
 @Composable
 internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible: () -> Unit = {}, widthDp: Float = 420f,
                                   surfaceReady: Boolean = true, allowSkip: Boolean = true,
-                                  initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {}) {
+                                  initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {},
+                                  onRevealComplete: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     val onDone by rememberUpdatedState(done)
     val visible by rememberUpdatedState(onVisible)
+    val revealComplete by rememberUpdatedState(onRevealComplete)
     val elapsed = remember { mutableFloatStateOf(initialElapsedMs) }
     val exposed by rememberUpdatedState(surfaceReady)
     val drawn = remember { booleanArrayOf(false) }
@@ -82,6 +82,7 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
         StartupTiming.wordmarkVisible()
         StartupTiming.wordmarkComplete()
         prepareOnce()
+        revealComplete()
     }
     fun completeOnce() {
         if(ready[0])return
@@ -154,7 +155,8 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
                                onReady: () -> Unit, onFinished: () -> Unit,
                                homeReady: Boolean = true, onVisible: () -> Unit = {}, wordmarkWidthDp: Float = 420f,
                                surfaceReady: Boolean = true, allowSkip: Boolean = true,
-                               initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {}) {
+                               initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {},
+                               onRevealComplete: () -> Unit = {}) {
     val opacity = remember { Animatable(1f) }
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(revealed, homeReady) {
@@ -171,7 +173,7 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
         .testTag("splash-curtain")) {
         HerrinWordmarkSplash(reduced, done = { revealed = true }, onVisible = onVisible,widthDp=wordmarkWidthDp,
             surfaceReady = surfaceReady, allowSkip = allowSkip, initialElapsedMs = initialElapsedMs, nativeTime = nativeTime,
-            firstDrawn = firstDrawn)
+            firstDrawn = firstDrawn, onRevealComplete = onRevealComplete)
     }
 }
 
