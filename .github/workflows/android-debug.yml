@@ -53,8 +53,11 @@ jobs:
         run: bash .github/scripts/start_smb_fixture.sh
       - name: Recheck mandatory Samba failures before full JVM suite
         run: gradle --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest --tests tv.herrin.app.SmbProtocolIntegrationTest --stacktrace
-      - name: Test, lint and assemble Debug and R8 Perf APKs
-        run: gradle --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assemblePerf --stacktrace
+      - name: Test, lint and assemble Debug APK
+        run: gradle --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+      - name: Assemble R8 performance APK
+        if: ${{ (github.head_ref || github.ref_name) == 'codex/herrin-p0-live-playback-20261110' }}
+        run: gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :app:assemblePerf --stacktrace
       - name: Generate Chinese acceptance record
         if: always()
         run: python3 scripts/acceptance_report.py

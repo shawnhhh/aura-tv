@@ -88,6 +88,11 @@ internal class HerrinPlayerSession(context: Context, private var media: Playback
         } else view.player = null
     }
     fun pause() { if (isActiveWhole()) requireNotNull(runtime).gateway.pause() else if (!whole && !closed) requireNotNull(legacy).pause() }
+    fun attachSubtitle(subtitle: AuthorizedSubtitle): Boolean {
+        if (closed || whole) return false
+        requireNotNull(legacy).attachSubtitle(subtitle)
+        return true
+    }
     fun snapshot() { if (isActiveWhole()) requireNotNull(runtime).gateway.snapshot() }
     override fun close() {
         if (closed) return

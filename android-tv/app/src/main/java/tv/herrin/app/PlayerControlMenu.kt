@@ -13,10 +13,27 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+
 /** Scroll to the real selected track before asking its mounted control for focus. */
 @Composable
-internal fun PlayerControlMenu(name: String, speed: Float, options: List<PlaybackTransport.Option>,
-    focusEnabled: Boolean, onSpeed: (Float) -> Unit, onTrack: (Int, Int) -> Unit) {
+internal fun PlayerControlMenu(
+    name: String,
+    speed: Float,
+    options: List<PlaybackTransport.Option>,
+    focusEnabled: Boolean,
+    onSpeed: (Float) -> Unit,
+    onTrack: (Int, Int) -> Unit,
+    headerActionFocus: FocusRequester? = null,
+    onlineSubtitles: List<OnlineSubtitleCandidate> = emptyList(),
+    selectedOnlineSubtitleId: String? = null,
+    onlineSubtitleLoading: Boolean = false,
+    onlineSubtitleMessage: String? = null,
+    onSelectOnlineSubtitle: ((OnlineSubtitleCandidate) -> Unit)? = null
+) {
     val speeds = PlaybackTransport.speeds.reversed()
     val text = name == "字幕"
     val selected = options.indexOfFirst { it.selected }
@@ -44,9 +61,15 @@ internal fun PlayerControlMenu(name: String, speed: Float, options: List<Playbac
             }
             "音轨", "字幕" -> {
                 if (text) item {
-                    PlayerTextButton(onClick = { onTrack(-1, -1) }, modifier = if (index == 0) target else Modifier) { Text("关闭字幕") }
+                    val upModifier = if (headerActionFocus != null) {
+                        Modifier.focusProperties { up = headerActionFocus }
+                    } else Modifier
+                    PlayerTextButton(
+                        onClick = { onTrack(-1, -1) },
+                        modifier = (if (index == 0) target else Modifier).then(upModifier)
+                    ) { Text("关闭字幕") }
                 }
-                if (options.isEmpty()) item {
+                if (options.isEmpty() && (!text || (onlineSubtitles.isEmpty() && !onlineSubtitleLoading && onlineSubtitleMessage == null))) item {
                     Box((if (text) Modifier else target.focusable()).testTag("player-menu-empty").padding(12.dp)) {
                         Text(if (text) "暂无可用字幕" else "暂无可用音轨", color = Color.White)
                     }
@@ -55,7 +78,39 @@ internal fun PlayerControlMenu(name: String, speed: Float, options: List<Playbac
                     PlayerTextButton(onClick = { onTrack(option.groupIndex, option.trackIndex) },
                         modifier = (if (row + (if (text) 1 else 0) == index) target else Modifier)
                             .testTag("player-track-${option.groupIndex}-${option.trackIndex}")) {
-                        Text((if (option.selected) "✓ " else "") + option.label)
+                        Text((if (option.selected) "✓ " else "") + option.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (text && onlineSubtitleLoading) item(key = "online-sub-loading") {
+                    Text(
+                        "正在搜索在线字幕…",
+                        color = Color(0xFFB8C4D4),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).testTag("subtitle-online-loading")
+                    )
+                }
+                if (text && onlineSubtitles.isNotEmpty() && onSelectOnlineSubtitle != null) {
+                    itemsIndexed(onlineSubtitles, key = { _, item -> "online:${item.id}" }) { row, candidate ->
+                        val active = candidate.id == selectedOnlineSubtitleId
+                        PlayerTextButton(
+                            onClick = { onSelectOnlineSubtitle(candidate) },
+                            modifier = Modifier.testTag("online-subtitle-$row")
+                        ) {
+                            Text(
+                                (if (active) "✓ " else "") + candidate.displayLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else if (text && !onlineSubtitleLoading && !onlineSubtitleMessage.isNullOrBlank()) {
+                    item(key = "online-sub-msg") {
+                        Text(
+                            onlineSubtitleMessage,
+                            color = Color(0xFFB8C4D4),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).testTag("subtitle-online-status")
+                        )
                     }
                 }
             }

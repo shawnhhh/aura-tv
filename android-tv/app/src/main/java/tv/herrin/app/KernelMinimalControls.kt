@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -45,9 +46,14 @@ internal fun KernelMinimalControls(
     onSeek: (Long) -> Unit, onInteraction: () -> Unit,
     onPanel: (Boolean) -> Unit, onTransportFocus: (Boolean) -> Unit, onEpisodes: (() -> Unit)?,
     onHoldSeek: (Int, KeyEvent) -> Boolean, resetHoldSeek: () -> Unit,
-    onPanelBack: (Long?, () -> Unit) -> Unit, specsReady: Boolean
+    onPanelBack: (Long?, () -> Unit) -> Unit, specsReady: Boolean,
+    subtitleOriginalTitle: String = "",
+    subtitleSeason: Int? = null,
+    subtitleEpisode: Int? = null
 ) {
     val player = session.player
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     // Media3 is not Compose snapshot state: pause/resume can change without a position tick.
     // Keep the transport icon and accessible description tied to the actual player events.
     var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
@@ -71,6 +77,11 @@ internal fun KernelMinimalControls(
     val visibility = remember { MutableTransitionState(false) }
     var closing by remember { mutableStateOf<String?>(null) }
     var restoreTarget by remember { mutableStateOf<String?>(null) }
+    var onlineSubtitles by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<List<OnlineSubtitleCandidate>>(emptyList()) }
+    var selectedOnlineSubtitleId by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
+    var onlineSubtitleLoading by remember { mutableStateOf(false) }
+    var onlineSubtitleMessage by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
+    val subtitleSearchFocus = remember { FocusRequester() }
     val controlsWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val episodesFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
@@ -82,8 +93,8 @@ internal fun KernelMinimalControls(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val foreground = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     val speedOffset = with(LocalDensity.current) { IntOffset(56.dp.roundToPx(), -124.dp.roundToPx()) }
-    val panelWidth = (LocalConfiguration.current.screenWidthDp * .26f).dp
-    val userReduced = Preferences(androidx.compose.ui.platform.LocalContext.current).reducedMotion
+    val panelWidth = (LocalConfiguration.current.screenWidthDp * .30f).dp
+    val userReduced = Preferences(context).reducedMotion
     val reduced = userReduced || android.os.Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled()
     fun close() {
         closing = panel
@@ -182,13 +193,79 @@ internal fun KernelMinimalControls(
                 exit = slideOutHorizontally(tween(if (reduced) 0 else 180)) { if (name == "倍速") 0 else if (name == "选集") -it else it }) {
             Surface(color = Color(0xD9111111), tonalElevation = 0.dp) {
                 Column(Modifier.width(if (name == "倍速") 160.dp else panelWidth).heightIn(max = 420.dp).padding(24.dp)) {
-                    Text(name, color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(name, color = Color.White, style = MaterialTheme.typography.titleLarge)
+                        if (name == "字幕" && !session.whole) {
+                            TvButton(
+                                label = if (onlineSubtitleLoading) "搜索中…" else "在线搜索",
+                                modifier = Modifier
+                                    .focusRequester(subtitleSearchFocus)
+                                    .testTag("subtitle-online-search"),
+                                reduced = reduced,
+                                quiet = true
+                            ) {
+                                if (!onlineSubtitleLoading) {
+                                    onlineSubtitleLoading = true
+                                    onlineSubtitleMessage = null
+                                    onInteraction()
+                                    scope.launch {
+                                        val found = runCatching {
+                                            OnlineSubtitleSearch.search(
+                                                title = title,
+                                                originalTitle = subtitleOriginalTitle,
+                                                season = subtitleSeason,
+                                                episode = subtitleEpisode
+                                            )
+                                        }.getOrDefault(emptyList())
+                                        onlineSubtitles = found
+                                        onlineSubtitleLoading = false
+                                        onlineSubtitleMessage = if (found.isEmpty()) "未搜到匹配的在线字幕" else null
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val type = if (name == "音轨") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-                    PlayerControlMenu(name, ui.speed,
-                        when(name) { "音轨" -> ui.audio; "字幕" -> ui.subtitles; else -> emptyList() },
-                        visibility.targetState && closing == null,
+                    PlayerControlMenu(
+                        name = name,
+                        speed = ui.speed,
+                        options = when (name) { "音轨" -> ui.audio; "字幕" -> ui.subtitles; else -> emptyList() },
+                        focusEnabled = visibility.targetState && closing == null,
                         onSpeed = { session.manager.setSpeed(it); close() },
-                        onTrack = { group, track -> session.manager.selectTrack(type, group, track); close() })
+                        onTrack = { group, track ->
+                            if (name == "字幕") selectedOnlineSubtitleId = null
+                            session.manager.selectTrack(type, group, track)
+                            close()
+                        },
+                        headerActionFocus = if (name == "字幕" && !session.whole) subtitleSearchFocus else null,
+                        onlineSubtitles = onlineSubtitles,
+                        selectedOnlineSubtitleId = selectedOnlineSubtitleId,
+                        onlineSubtitleLoading = onlineSubtitleLoading,
+                        onlineSubtitleMessage = onlineSubtitleMessage,
+                        onSelectOnlineSubtitle = if (name == "字幕" && !session.whole) { candidate: OnlineSubtitleCandidate ->
+                            if (!onlineSubtitleLoading) {
+                                onlineSubtitleLoading = true
+                                onlineSubtitleMessage = null
+                                onInteraction()
+                                scope.launch {
+                                    val downloaded = runCatching {
+                                        OnlineSubtitleSearch.downloadToCache(context, candidate)
+                                    }.getOrNull()
+                                    onlineSubtitleLoading = false
+                                    if (downloaded != null && session.attachSubtitle(downloaded)) {
+                                        selectedOnlineSubtitleId = candidate.id
+                                        close()
+                                    } else {
+                                        onlineSubtitleMessage = "该字幕下载失败，请换一条重试"
+                                    }
+                                }
+                            }
+                        } else null
+                    )
                 }
             }
             }

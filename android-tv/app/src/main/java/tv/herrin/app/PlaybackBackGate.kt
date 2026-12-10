@@ -7,15 +7,33 @@ internal class PlaybackBackGate {
     private var firstPressAt: Long? = null
     private var exited = false
 
-    fun press(downTime: Long?, now: Long, closeTopLayer: () -> Unit, exit: () -> Unit) {
+    companion object {
+        const val WINDOW_MS = 2_000L
+    }
+
+    fun press(
+        downTime: Long?,
+        now: Long,
+        closeTopLayer: () -> Unit,
+        exit: () -> Unit
+    ) = press(downTime, now, closeTopLayer, {}, exit)
+
+    fun press(
+        downTime: Long?,
+        now: Long,
+        closeTopLayer: () -> Unit,
+        onFirstPrompt: () -> Unit,
+        exit: () -> Unit
+    ) {
         if (exited || !accept(downTime, now)) return
-        if (firstPressAt?.let { now - it in 0..2_000 } == true) {
+        if (firstPressAt?.let { now - it in 0..WINDOW_MS } == true) {
             firstPressAt = null
             exited = true
             exit()
         } else {
             firstPressAt = now
             closeTopLayer()
+            onFirstPrompt()
         }
     }
 

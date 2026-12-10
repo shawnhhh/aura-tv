@@ -1,0 +1,386 @@
+package tv.herrin.app
+
+import android.content.Context
+import androidx.media3.common.C
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import org.mozilla.universalchardet.UniversalDetector
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+internal data class OnlineSubtitleCandidate(
+    val id: String,
+    val title: String,
+    val language: String,
+    val format: String,
+    val downloadUrl: String,
+    val sourceName: String
+) {
+    val mimeType: String
+        get() = when (format.lowercase(Locale.ROOT)) {
+            "ass", "ssa" -> "text/x-ssa"
+            "vtt", "webvtt" -> "text/vtt"
+            else -> "application/x-subrip"
+        }
+
+    val displayLabel: String
+        get() {
+            val langTag = when {
+                title.contains("双语") || title.contains("中英") || language.contains("zh-en") -> "中英"
+                language.startsWith("zh", true) || language.contains("chi", true) ||
+                    title.contains("中字") || title.contains("简体") || title.contains("繁体") -> "中文"
+                language.startsWith("en", true) || language.contains("eng", true) -> "英语"
+                else -> "在线"
+            }
+            val fmt = format.uppercase(Locale.ROOT).ifBlank { "SRT" }
+            val cleanTitle = title.trim().take(34)
+            return if (cleanTitle.isNotBlank()) "$langTag · $fmt · $cleanTitle" else "$langTag · $fmt · $sourceName"
+        }
+}
+
+/**
+ * No-registration aggregated online subtitle search (Xunlei Oracle + SubtitleCat public HTML).
+ * Downloads subtitles into app-private cache, extracts ZIPs if needed, detects GBK/UTF-16/UTF-8
+ * with juniversalchardet, and converts to UTF-8 for clean Media3 rendering.
+ */
+internal object OnlineSubtitleSearch {
+    private const val MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
+    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    internal fun buildQueries(
+        title: String,
+        originalTitle: String = "",
+        season: Int? = null,
+        episode: Int? = null
+    ): List<String> {
+        val primary = ArtworkTitle.searchQuery(title).trim()
+        val secondary = ArtworkTitle.searchQuery(originalTitle).trim()
+        val se = if (season != null && episode != null && season > 0 && episode > 0) {
+            "S%02dE%02d".format(Locale.ROOT, season, episode)
+        } else if (episode != null && episode > 0) {
+            "E%02d".format(Locale.ROOT, episode)
+        } else ""
+        val out = linkedSetOf<String>()
+        if (primary.isNotBlank()) {
+            if (se.isNotBlank()) out += "$primary $se"
+            out += primary
+        }
+        if (secondary.isNotBlank() && !secondary.equals(primary, ignoreCase = true)) {
+            if (se.isNotBlank()) out += "$secondary $se"
+            out += secondary
+        }
+        return out.take(3)
+    }
+
+    suspend fun search(
+        title: String,
+        originalTitle: String = "",
+        season: Int? = null,
+        episode: Int? = null,
+        xunleiEndpoint: String = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle",
+        subtitleCatBase: String = "https://www.subtitlecat.com"
+    ): List<OnlineSubtitleCandidate> = withContext(Dispatchers.IO) {
+        val queries = buildQueries(title, originalTitle, season, episode)
+        if (queries.isEmpty()) return@withContext emptyList()
+        coroutineScope {
+            val xunleiJobs = queries.take(2).map { q ->
+                async { runCatching { queryXunlei(q, xunleiEndpoint) }.getOrDefault(emptyList()) }
+            }
+            val catJob = async {
+                runCatching { querySubtitleCat(queries.first(), subtitleCatBase) }.getOrDefault(emptyList())
+            }
+            val merged = (xunleiJobs.flatMap { it.await() } + catJob.await())
+                .distinctBy { it.downloadUrl }
+            rankCandidates(merged, season, episode).take(16)
+        }
+    }
+
+    internal fun parseXunleiJson(body: String): List<OnlineSubtitleCandidate> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val array = root.optJSONArray("data") ?: return emptyList()
+        val results = mutableListOf<OnlineSubtitleCandidate>()
+        for (i in 0 until minOf(array.length(), 40)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val url = obj.optString("url").trim()
+            if (!isSafePublicUrl(url)) continue
+            val ext = obj.optString("ext").trim().lowercase(Locale.ROOT)
+                .ifBlank { extensionFromUrl(url) }
+            if (ext !in setOf("srt", "ass", "ssa", "vtt", "zip")) continue
+            val name = obj.optString("name").trim().ifBlank { "迅雷字幕 ${i + 1}" }
+            val langs = obj.optJSONArray("languages")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            val lang = inferLanguage(name, langs.joinToString(","))
+            val id = obj.optString("cid").ifBlank { sha256Hex(url).take(12) }
+            results += OnlineSubtitleCandidate(
+                id = "xl:$id",
+                title = name,
+                language = lang,
+                format = if (ext == "zip") "srt" else ext,
+                downloadUrl = url,
+                sourceName = "迅雷"
+            )
+        }
+        return results
+    }
+
+    private fun queryXunlei(query: String, endpoint: String): List<OnlineSubtitleCandidate> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val sep = if ('?' in endpoint) "&" else "?"
+        val url = "$endpoint${sep}name=$encoded"
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val body = resp.body?.string().orEmpty()
+            return parseXunleiJson(body)
+        }
+    }
+
+    internal fun parseSubtitleCatSearchHtml(html: String, baseUrl: String): List<Pair<String, String>> {
+        val linkRegex = Regex("""href=["'](/subs/[^"']+\.html)["'][^>]*>([^<]{2,120})</a>""", RegexOption.IGNORE_CASE)
+        val cleanBase = baseUrl.trimEnd('/')
+        return linkRegex.findAll(html).map { m ->
+            "$cleanBase${m.groupValues[1]}" to m.groupValues[2].trim()
+        }.distinctBy { it.first }.take(4).toList()
+    }
+
+    internal fun parseSubtitleCatDetailHtml(html: String, baseUrl: String, pageTitle: String): List<OnlineSubtitleCandidate> {
+        val downloadRegex = Regex("""href=["'](/subs/[^"']+\.(?:srt|vtt|ass))["']""", RegexOption.IGNORE_CASE)
+        val cleanBase = baseUrl.trimEnd('/')
+        val results = mutableListOf<OnlineSubtitleCandidate>()
+        for (match in downloadRegex.findAll(html)) {
+            val path = match.groupValues[1]
+            val lower = path.lowercase(Locale.ROOT)
+            val isChinese = lower.contains("-zh") || lower.contains("zh-cn") || lower.contains("zh-tw") || lower.contains("chi")
+            val isEnglish = lower.contains("-en") || lower.contains("orig")
+            if (!isChinese && !isEnglish) continue
+            val fullUrl = "$cleanBase$path"
+            if (!isSafePublicUrl(fullUrl)) continue
+            val ext = extensionFromUrl(fullUrl).ifBlank { "srt" }
+            val lang = if (isChinese) "zh" else "en"
+            results += OnlineSubtitleCandidate(
+                id = "sc:${sha256Hex(fullUrl).take(12)}",
+                title = pageTitle,
+                language = lang,
+                format = ext,
+                downloadUrl = fullUrl,
+                sourceName = "SubtitleCat"
+            )
+            if (results.size >= 4) break
+        }
+        return results
+    }
+
+    private fun querySubtitleCat(query: String, baseUrl: String): List<OnlineSubtitleCandidate> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val searchUrl = "${baseUrl.trimEnd('/')}/index.php?search=$encoded"
+        val req = Request.Builder().url(searchUrl).header("User-Agent", USER_AGENT).build()
+        val pages = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            parseSubtitleCatSearchHtml(resp.body?.string().orEmpty(), baseUrl)
+        }
+        val out = mutableListOf<OnlineSubtitleCandidate>()
+        for ((pageUrl, pageTitle) in pages.take(3)) {
+            if (!isSafePublicUrl(pageUrl)) continue
+            val detailReq = Request.Builder().url(pageUrl).header("User-Agent", USER_AGENT).build()
+            runCatching {
+                client.newCall(detailReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        out += parseSubtitleCatDetailHtml(resp.body?.string().orEmpty(), baseUrl, pageTitle)
+                    }
+                }
+            }
+            if (out.size >= 6) break
+        }
+        return out
+    }
+
+    internal fun rankCandidates(
+        items: List<OnlineSubtitleCandidate>,
+        season: Int?,
+        episode: Int?
+    ): List<OnlineSubtitleCandidate> {
+        val seToken = if (season != null && episode != null && season > 0 && episode > 0)
+            "s%02de%02d".format(Locale.ROOT, season, episode) else null
+        val epToken = if (episode != null && episode > 0) "e%02d".format(Locale.ROOT, episode) else null
+        fun score(item: OnlineSubtitleCandidate): Int {
+            var s = 0
+            val lower = item.title.lowercase(Locale.ROOT)
+            if (lower.contains("双语") || lower.contains("中英")) s += 50
+            if (item.language.startsWith("zh", true) || lower.contains("简体") || lower.contains("中字") || lower.contains("中文")) s += 40
+            if (lower.contains("特效") || item.format.equals("ass", true)) s += 10
+            if (seToken != null && lower.contains(seToken)) s += 35
+            else if (epToken != null && lower.contains(epToken)) s += 15
+            if (item.sourceName == "迅雷") s += 5
+            return s
+        }
+        return items.sortedByDescending(::score)
+    }
+
+    suspend fun downloadToCache(
+        context: Context,
+        candidate: OnlineSubtitleCandidate,
+        allowLoopbackForTest: Boolean = false
+    ): AuthorizedSubtitle? = withContext(Dispatchers.IO) {
+        if (!allowLoopbackForTest && !isSafePublicUrl(candidate.downloadUrl)) return@withContext null
+        val req = Request.Builder().url(candidate.downloadUrl).header("User-Agent", USER_AGENT).build()
+        val rawBytes = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val stream = resp.body?.byteStream() ?: return@withContext null
+            readBounded(stream, MAX_SUBTITLE_BYTES) ?: return@withContext null
+        }
+        if (rawBytes.isEmpty()) return@withContext null
+        val (contentBytes, resolvedExt) = extractIfZip(rawBytes, candidate.format) ?: return@withContext null
+        val utf8Bytes = normalizeToUtf8(contentBytes)
+        val dir = File(context.cacheDir, "online-subtitles").apply { mkdirs() }
+        pruneCache(dir)
+        val ext = resolvedExt.lowercase(Locale.ROOT).takeIf { it in setOf("srt", "ass", "ssa", "vtt") } ?: "srt"
+        val outFile = File(dir, "${sha256Hex(candidate.downloadUrl).take(20)}.$ext")
+        outFile.writeBytes(utf8Bytes)
+        val mime = when (ext) {
+            "ass", "ssa" -> "text/x-ssa"
+            "vtt" -> "text/vtt"
+            else -> "application/x-subrip"
+        }
+        AuthorizedSubtitle(
+            language = candidate.language.ifBlank { "zh" },
+            title = candidate.displayLabel,
+            uri = outFile.toURI().toString(),
+            rawFlag = C.SELECTION_FLAG_DEFAULT,
+            mimeType = mime
+        )
+    }
+
+    internal fun extractIfZip(bytes: ByteArray, defaultExt: String): Pair<ByteArray, String>? {
+        val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+        if (!isZip) return bytes to defaultExt.ifBlank { "srt" }
+        var bestBytes: ByteArray? = null
+        var bestExt = "srt"
+        var bestScore = Int.MIN_VALUE
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val name = entry.name.lowercase(Locale.ROOT)
+                    val ext = name.substringAfterLast('.', "")
+                    if (ext in setOf("ass", "ssa", "srt", "vtt")) {
+                        val extracted = readBounded(zis, MAX_SUBTITLE_BYTES)
+                        if (extracted != null && extracted.isNotEmpty()) {
+                            var score = 0
+                            if (name.contains("chs") || name.contains("zh") || name.contains("简") || name.contains("双语")) score += 30
+                            if (ext == "ass" || ext == "srt") score += 10
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestBytes = extracted
+                                bestExt = ext
+                            }
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return bestBytes?.let { it to bestExt }
+    }
+
+    internal fun normalizeToUtf8(bytes: ByteArray): ByteArray {
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return bytes
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE).toByteArray(StandardCharsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE).toByteArray(StandardCharsets.UTF_8)
+        }
+        val detector = UniversalDetector(null)
+        detector.handleData(bytes, 0, minOf(bytes.size, 65_536))
+        detector.dataEnd()
+        val detected = detector.detectedCharset
+        if (detected == null || detected.equals("UTF-8", ignoreCase = true) || detected.equals("US-ASCII", ignoreCase = true)) {
+            return bytes
+        }
+        val charset = runCatching {
+            val mapped = if (detected.equals("GB2312", true) || detected.equals("GBK", true)) "GB18030" else detected
+            Charset.forName(mapped)
+        }.getOrNull() ?: return bytes
+        return String(bytes, charset).toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun pruneCache(dir: File) {
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+        files.drop(24).forEach { runCatching { it.delete() } }
+    }
+
+    private fun inferLanguage(name: String, hint: String): String {
+        val combined = "$name $hint".lowercase(Locale.ROOT)
+        return when {
+            combined.contains("双语") || combined.contains("中英") -> "zh-en"
+            combined.contains("chi") || combined.contains("zh") || combined.contains("中") ||
+                combined.contains("简") || combined.contains("繁") || combined.contains("chs") ||
+                combined.contains("cht") -> "zh"
+            combined.contains("eng") || combined.contains("en") || combined.contains("英") -> "en"
+            else -> "zh"
+        }
+    }
+
+    private fun extensionFromUrl(url: String): String {
+        val path = runCatching { URI(url).path }.getOrNull().orEmpty()
+        return path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    }
+
+    internal fun isSafePublicUrl(raw: String): Boolean {
+        val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        if (host.isBlank() || host == "localhost" || host.endsWith(".local")) return false
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull()
+        if (addr != null && (addr.isAnyLocalAddress || addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress || addr.isSiteLocalAddress)) return false
+        return true
+    }
+
+    private fun sha256Hex(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+}

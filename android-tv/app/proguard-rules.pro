@@ -8,13 +8,20 @@
 -keep class tv.herrin.app.nativeplayback.** { *; }
 -keep class fi.iki.elonen.** { *; }
 
-# Keep HTTP, JSON, logging, Glide, and charset libraries that Spider JARs may resolve against host classpath.
+# Keep HTTP, JSON, logging, Glide, Brotli, Preference, and charset libraries that Spider JARs may resolve against host classpath.
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class com.orhanobut.logger.** { *; }
 -keep class org.mozilla.universalchardet.** { *; }
 -keep class com.google.zxing.** { *; }
+-keep class com.bumptech.glide.** { *; }
+-keep class org.brotli.** { *; }
+-keep class androidx.preference.** { *; }
+
+# Keep Sardine WebDAV + SimpleXML reflective models.
+-keep class com.thegrizzlylabs.sardineandroid.** { *; }
+-keep class org.simpleframework.xml.** { *; }
 
 # Keep Media3 + Jellyfin FFmpeg native JNI bridges and extension renderers.
 -keep class org.jellyfin.media3.** { *; }
@@ -26,6 +33,7 @@
 -keep class net.engio.** { *; }
 -dontwarn com.hierynomus.**
 -dontwarn org.bouncycastle.**
+-dontwarn javax.el.**
 -dontwarn javax.naming.**
 -dontwarn java.lang.management.**
 -dontwarn java.awt.**

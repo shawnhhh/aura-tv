@@ -278,7 +278,7 @@ internal object HerrinFilmIdentityMatch {
         trailingSeason.containsMatchIn(ArtworkTitle.searchQuery(raw))
 
     fun matches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
-        if (request.mediaType != offer.mediaType) return false
+        if (offer.mediaType.isNotBlank() && request.mediaType != offer.mediaType) return false
         if (request.season != null && offer.season != null && request.season != offer.season) return false
         if (request.episode != null && offer.episode != null && request.episode != offer.episode) return false
         val requested = request.names.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()

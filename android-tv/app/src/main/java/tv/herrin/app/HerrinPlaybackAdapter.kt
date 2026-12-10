@@ -15,7 +15,10 @@ import com.fongmi.android.tv.player.media.PlaySpec
 class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
         private val mediaId: String = media.mediaId ?: java.util.UUID.randomUUID().toString(),
         persistTrackPreferences: Boolean = true) : AutoCloseable {
-    val media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
+    var media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
+        private set
+    private var activeUri: String = media.uri
+    private var activeMime: String? = media.declaredMime
     private val trackPreferences = PlaybackTrackPreferences(context)
     private val createdAt = android.os.SystemClock.elapsedRealtime()
     private val audioController = AudioSpeedController()
@@ -32,13 +35,33 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     val player get() = manager.player
     fun item(uri: String = media.uri, mime: String? = media.declaredMime): MediaItem =
         MediaItemFactory.from(PlaySpec(mediaId, media, uri, mime))
-    fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) =
+    fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) {
+        activeUri = uri
+        activeMime = mime
         manager.start(PlaySpec(mediaId, media, uri, mime), position)
+    }
+    fun attachSubtitle(subtitle: AuthorizedSubtitle) {
+        val currentPosition = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady
+        val existing = media.subtitles
+            .filterNot { it.uri == subtitle.uri }
+            .map { it.copy(rawFlag = 0) }
+        media = media.copy(subtitles = existing + subtitle.copy(rawFlag = C.SELECTION_FLAG_DEFAULT))
+        // Ensure text tracks are enabled when the user explicitly selects an online subtitle.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
+        manager.start(PlaySpec(mediaId, media, activeUri, activeMime), currentPosition)
+        player.playWhenReady = shouldPlay
+    }
     fun play() = manager.play()
     fun pause() = manager.pause()
     fun seekTo(position: Long) = manager.seekTo(position)
     fun prepareRemote(mediaId: String, url: String, mime: String?) {
         tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)
+        activeUri = url
+        activeMime = mime
         manager.start(PlaySpec(mediaId, media, url, mime))
     }
     override fun close() = manager.close()

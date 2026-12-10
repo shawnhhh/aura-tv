@@ -3820,6 +3820,17 @@ private fun Herrin(startup: StartupPresentation) {
     }
 
     val playerBackGate = remember(screen, film.id, episode, line) { PlaybackBackGate() }
+    var playerExitPromptEpoch by remember(screen, film.id, episode, line) { mutableIntStateOf(0) }
+    var showPlayerExitHint by remember(screen, film.id, episode, line) { mutableStateOf(false) }
+    LaunchedEffect(playerExitPromptEpoch, screen) {
+        if (screen != "player" || playerExitPromptEpoch == 0) {
+            showPlayerExitHint = false
+        } else {
+            showPlayerExitHint = true
+            delay(PlaybackBackGate.WINDOW_MS)
+            showPlayerExitHint = false
+        }
+    }
     fun playerBack(downTime: Long? = null, closeTopLayer: () -> Unit = {}) {
         if (screen != "player") return
         val key = downTime ?: (context as? MainActivity)?.dispatchingBackKey
@@ -3827,7 +3838,9 @@ private fun Herrin(startup: StartupPresentation) {
             if (playerBackGate.accept(key, SystemClock.uptimeMillis())) playbackPicker = null
             return
         }
-        playerBackGate.press(key, SystemClock.uptimeMillis(), closeTopLayer) {
+        playerBackGate.press(key, SystemClock.uptimeMillis(), closeTopLayer,
+            onFirstPrompt = { playerExitPromptEpoch++ }) {
+            showPlayerExitHint = false
             playbackPicker = null
             back()
         }
@@ -4961,7 +4974,12 @@ private fun Herrin(startup: StartupPresentation) {
                                 position, duration, finished)
                         },
                         onBack = { if (screen == "player") back() },
-                        onRemoteBack = { key, close -> playerBack(key, close) }
+                        onRemoteBack = { key, close -> playerBack(key, close) },
+                        skipIntroMetadata = remember(film.id, film.title, film.tmdbTvId, film.imdbId, historyEpisode, historyLine) {
+                            SkipIntroMetadata.fromFilm(film, historyEpisode, historyLine)
+                        },
+                        subtitleOriginalTitle = film.subtitle,
+                        showBackExitHint = showPlayerExitHint
                     )
                     }
                     if (playbackPicker != null) PlaybackSelectionDialog(

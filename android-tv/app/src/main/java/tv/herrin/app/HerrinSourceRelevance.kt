@@ -10,7 +10,8 @@ internal object HerrinSourceRelevance {
         val rawNames = listOf(offer.film.title) + offer.titleAliases
         val names = rawNames.map(ArtworkTitle::normalize).filter { it.isNotBlank() }
         val exact = wanted.any { it in names } ||
-            (target.mediaType == "tv" && target.season == null && offer.mediaType == "tv" &&
+            (target.mediaType == "tv" && target.season == null &&
+                (offer.mediaType == "tv" || offer.mediaType.isBlank()) &&
                 rawNames.any {
                     HerrinFilmIdentityMatch.hasTrailingSeason(it) &&
                         ArtworkTitle.normalize(HerrinFilmIdentityMatch.stripTrailingSeason(it)) in wanted

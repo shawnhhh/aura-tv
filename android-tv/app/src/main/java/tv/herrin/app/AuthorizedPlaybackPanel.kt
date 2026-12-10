@@ -92,7 +92,10 @@ fun AuthorizedPlaybackPanel(
     externalPanelOpen: Boolean = false,
     /** Private indexed media must reacquire its saved connection, not replay a signed CDN URL. */
     onRetryMedia: (() -> Unit)? = null,
-    onRemoteBack: ((Long?, () -> Unit) -> Unit)? = null
+    onRemoteBack: ((Long?, () -> Unit) -> Unit)? = null,
+    skipIntroMetadata: SkipIntroMetadata? = null,
+    subtitleOriginalTitle: String = "",
+    showBackExitHint: Boolean = false
 ) {
     // A media replacement owns a fresh composition, including callbacks,
     // effects, focus nodes and native surfaces. No outgoing resource can be
@@ -101,7 +104,8 @@ fun AuthorizedPlaybackPanel(
         AuthorizedPlaybackSession(media, onPlayer, startPositionMs, onPlaybackProgress,
             onMediaSpecDetected, isLive, onLiveMenu, focusRestoreEpoch,
             onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onFailure, onBack,
-            testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack)
+            testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack,
+            skipIntroMetadata, subtitleOriginalTitle, showBackExitHint)
     }
 }
 
@@ -128,7 +132,10 @@ private fun AuthorizedPlaybackSession(
     onPreviousEpisode: (() -> Unit)?,
     externalPanelOpen: Boolean,
     onRetryMedia: (() -> Unit)?,
-    onRemoteBack: ((Long?, () -> Unit) -> Unit)?
+    onRemoteBack: ((Long?, () -> Unit) -> Unit)?,
+    skipIntroMetadata: SkipIntroMetadata?,
+    subtitleOriginalTitle: String,
+    showBackExitHint: Boolean
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -143,6 +150,13 @@ private fun AuthorizedPlaybackSession(
     var shownPosition by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var shownDuration by remember(media.uri, media.headers, media.subtitles) { mutableLongStateOf(0L) }
     var showVerification by remember { mutableStateOf(false) }
+    var detectedIntro by remember(media, skipIntroMetadata) { mutableStateOf<IntroSegment?>(null) }
+    var introDismissed by remember(media, skipIntroMetadata) { mutableStateOf(false) }
+    LaunchedEffect(media, skipIntroMetadata, isLive, testDiagnostics) {
+        if (isLive || testDiagnostics || skipIntroMetadata == null) return@LaunchedEffect
+        val found = SkipIntroDetector.detect(context, media, skipIntroMetadata)
+        if (found != null && detectedIntro == null) detectedIntro = found
+    }
     LaunchedEffect(errorMessage) {
         errorMessage?.let { android.util.Log.w("HerrinPlaybackFailure", it) }
     }
@@ -230,6 +244,13 @@ private fun AuthorizedPlaybackSession(
                             activePlayerView[0]?.let { view ->
                                 view.post { view.subtitleView?.setCues(deduped) }
                             }
+                        }
+                    }
+                }
+                override fun onMetadata(metadata: androidx.media3.common.Metadata) {
+                    if (!isLive && !testDiagnostics) {
+                        SkipIntroDetector.extractMedia3ChapterIntro(metadata)?.let { seg ->
+                            detectedIntro = seg
                         }
                     }
                 }
@@ -377,7 +398,8 @@ private fun AuthorizedPlaybackSession(
             journey.onFrames(player.videoDecoderCounters?.renderedOutputBufferCount ?: 0,
                 android.os.SystemClock.elapsedRealtime())
             shownPosition = player.currentPosition.coerceAtLeast(0L)
-            shownDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val polledDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            if (polledDuration != null) shownDuration = polledDuration
             tick++
             if (!sustained && player.isPlaying && shownPosition > initialPosition + 1_000 &&
                 (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 3) {
@@ -440,6 +462,8 @@ private fun AuthorizedPlaybackSession(
             // An explicitly expanded TV settings sheet gets more time.
             delay(if (testDiagnostics && advancedControlsVisible) 8_000 else 4_000)
             controlsVisible = false
+            transportFocused = false
+            mainTransportRowFocused = false
             if (!testDiagnostics) advancedControlsVisible = false
             playerRootFocus.requestFocus()
         }
@@ -533,8 +557,27 @@ private fun AuthorizedPlaybackSession(
         }
     }
     val backGate = remember(playback) { PlaybackBackGate() }
+    val introWindow = detectedIntro
+    val skipIntroVisible = !isLive && !testDiagnostics && !introDismissed &&
+        errorMessage == null && !kernelPanelOpen && !externalPanelOpen &&
+        (playbackState == Player.STATE_READY || frameSinceSelection || kernelFirstFrame) &&
+        introWindow != null &&
+        shownPosition in (introWindow.startMs - 1_500L).coerceAtLeast(0L)..(introWindow.endMs - 2_000L)
+    fun performSkipIntro() {
+        val segment = detectedIntro ?: return
+        introDismissed = true
+        shownPosition = playback.manager.seekTo(segment.endMs)
+        controlsInteractionEpoch++
+        if (skipIntroMetadata?.isSeries == true && segment.source != IntroSegment.Source.SERIES_MEMORY) {
+            SkipIntroStore(context).saveSeriesIntro(
+                SkipIntroStore.seriesKey(skipIntroMetadata.title, skipIntroMetadata.tmdbId),
+                segment.endMs, segment.startMs
+            )
+        }
+    }
     fun requestBack(source: String, physicalKey: Long? = null, closePanel: (() -> Unit)? = null) {
         if (playback.isClosed) return
+        if (skipIntroVisible) introDismissed = true
         if (onRemoteBack != null) {
             resetHoldSeek()
             val modalClose: (() -> Unit)? = when {
@@ -548,6 +591,8 @@ private fun AuthorizedPlaybackSession(
                 onRemoteBack(physicalKey) {
                     if (controlsVisible) {
                         controlsVisible = false
+                        transportFocused = false
+                        mainTransportRowFocused = false
                         playerRootFocus.requestFocus()
                     }
                 }
@@ -568,7 +613,16 @@ private fun AuthorizedPlaybackSession(
         controlsInteractionEpoch++
     }
     fun holdSeek(direction: Int, key: KeyEvent): Boolean {
-        if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) { resetHoldSeek(); return true }
+        val livePosition = player.currentPosition.coerceAtLeast(0L).let { pos ->
+            if (pos > 0L || shownPosition <= 0L) pos else shownPosition
+        }
+        val liveDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: shownDuration
+        if (!remoteHoldSeek.isHeld &&
+            !player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
+            liveDuration <= 0L) {
+            resetHoldSeek()
+            return true
+        }
         when (key.action) {
             KeyEvent.ACTION_DOWN -> {
                 if (key.repeatCount == 0 && seekKeyCode != key.keyCode) {
@@ -577,7 +631,7 @@ private fun AuthorizedPlaybackSession(
                 }
                 if (seekKeyCode != key.keyCode) return true
                 val becameHold = remoteHoldSeek.down(direction, key.repeatCount, key.eventTime,
-                    player.currentPosition, player.duration, key.downTime)
+                    livePosition, liveDuration, key.downTime)
                 if (remoteHoldSeek.isHeld) kernelRemoteHeld = true
                 if (becameHold) {
                     if (player.playWhenReady && resumeAfterSeek == null) {
@@ -586,6 +640,8 @@ private fun AuthorizedPlaybackSession(
                     }
                     seekPreview = remoteHoldSeek.preview(key.eventTime)
                     seekGestureEpoch++
+                } else if (remoteHoldSeek.isLongPress) {
+                    seekPreview = remoteHoldSeek.preview(key.eventTime)
                 }
                 if (!isLive) controlsVisible = true
             }
@@ -597,13 +653,23 @@ private fun AuthorizedPlaybackSession(
                 val downTime = key.downTime.takeUnless {
                     key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD && it == key.eventTime
                 }
-                val target = remoteHoldSeek.up(direction, key.eventTime, player.currentPosition, player.duration, downTime)
+                val beforeSeekPos = livePosition
+                val target = remoteHoldSeek.up(direction, key.eventTime, livePosition, liveDuration, downTime)
                 if (target == null) return true
                 seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
                 seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
                 shownPosition = playback.manager.seekTo(target)
                 controlsInteractionEpoch++
                 val resume = resumeAfterSeek; resumeAfterSeek = null; resume?.invoke()
+                // Tier 3 Skip Intro auto-learning for series without embedded chapters or IntroDB data.
+                if (direction > 0 && skipIntroMetadata?.isSeries == true && detectedIntro == null &&
+                    beforeSeekPos in 0L..45_000L && target in 35_000L..240_000L &&
+                    target - beforeSeekPos >= 25_000L) {
+                    SkipIntroStore(context).saveSeriesIntro(
+                        SkipIntroStore.seriesKey(skipIntroMetadata.title, skipIntroMetadata.tmdbId),
+                        target, 0L
+                    )
+                }
             }
         }
         return true
@@ -612,7 +678,14 @@ private fun AuthorizedPlaybackSession(
     Box(Modifier.fillMaxSize().background(Color.Black)
         .testTag("player-root-focus")
         .focusRequester(playerRootFocus)
-        .onFocusChanged { if (playerRootFocused != it.isFocused) resetHoldSeek(); playerRootFocused = it.isFocused }.focusable()
+        .onFocusChanged {
+            if (playerRootFocused && !it.isFocused &&
+                seekKeyCode !in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND)) {
+                resetHoldSeek()
+            }
+            playerRootFocused = it.isFocused
+        }.focusable()
         .onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
         if (!isLive && key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP,
@@ -630,30 +703,48 @@ private fun AuthorizedPlaybackSession(
         // invalidating the whole overlay on every ignored/coalesced repeat.
         if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0)
             controlsInteractionEpoch++
+        val directRemoteReady = !isLive && !transportFocused && !kernelPanelOpen &&
+            !externalPanelOpen && errorMessage == null
         if (key.keyCode == KeyEvent.KEYCODE_BACK) {
             if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) requestBack("compose-preview", key.downTime)
             true
-        } else if (!isLive && transportFocused && mainTransportRowFocused &&
-            key.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+        } else if (!isLive && !kernelPanelOpen && !externalPanelOpen &&
+            key.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+            ((transportFocused && mainTransportRowFocused) || (!transportFocused && controlsVisible))) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                 transportFocused = false
+                mainTransportRowFocused = false
                 controlsVisible = false
                 playerRootFocus.requestFocus()
             }
             true
-        } else if (!isLive && playerRootFocused &&
+        } else if (directRemoteReady &&
             (key.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
                 key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             val direction = if (key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
             holdSeek(direction, key)
-        } else if (!isLive && playerRootFocused &&
-            key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+        } else if (directRemoteReady && key.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                 controlsVisible = true
                 controlsInteractionEpoch++
                 focusControlsEpoch++
+            }
+            true
+        } else if (directRemoteReady &&
+            key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                if (testDiagnostics) {
+                    controlsVisible = true
+                    controlsInteractionEpoch++
+                    focusControlsEpoch++
+                } else if (skipIntroVisible) {
+                    performSkipIntro()
+                } else {
+                    if (player.playWhenReady) playback.pause() else playback.play()
+                    controlsVisible = true
+                    controlsInteractionEpoch++
+                }
             }
             true
         } else if (isLive && key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_CENTER,
@@ -671,6 +762,10 @@ private fun AuthorizedPlaybackSession(
                     KeyEvent.KEYCODE_MEDIA_PLAY -> playback.play()
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> playback.pause()
                     else -> if (player.playWhenReady) playback.pause() else playback.play()
+                }
+                if (!isLive) {
+                    controlsVisible = true
+                    controlsInteractionEpoch++
                 }
             }
             true
@@ -831,7 +926,11 @@ private fun AuthorizedPlaybackSession(
             { controlsInteractionEpoch++ }, { kernelPanelOpen = it; if (it) resetHoldSeek() },
             { transportFocused = it; mainTransportRowFocused = it }, onEpisodeSelection ?: onLineSelection,
             onHoldSeek = ::holdSeek, resetHoldSeek = ::resetHoldSeek,
-            onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) }, specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection)
+            onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) },
+            specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection,
+            subtitleOriginalTitle = subtitleOriginalTitle,
+            subtitleSeason = skipIntroMetadata?.season,
+            subtitleEpisode = skipIntroMetadata?.episode)
         if (testDiagnostics && !playback.whole && PlayerRemoteFocusPolicy.showTransport(
                 live = isLive, controlsVisible = controlsVisible,
                 errorVisible = errorMessage != null)) Column(
@@ -947,5 +1046,11 @@ private fun AuthorizedPlaybackSession(
                 }
             }
         }
+        SkipIntroAndExitOverlays(
+            showSkipIntro = skipIntroVisible,
+            controlsVisible = controlsVisible && !testDiagnostics && errorMessage == null,
+            showExitHint = showBackExitHint && !testDiagnostics,
+            onSkipIntro = ::performSkipIntro
+        )
     }
 }
