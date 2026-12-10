@@ -9,7 +9,7 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- **当前已验证 APK 交付 Commit**：`b8a59607b3727a7ef123bb92503a5fe262fb630f`（对应 CI Run `48314730000`；`0.4.71-alpha` 交付 Commit CI 验证中）
+- **当前已验证 APK 交付 Commit**：`a503fc30f81bdc97b70351ffe60c91185274a961`（对应 CI Run `48576276464`）
 - **当前构建版本**：`versionCode = 75`，`versionName = "0.4.71-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
 
 ---
@@ -31,17 +31,17 @@
 
 ---
 
-## 3. 已完成事项及实际证据（交付 Commit `b8a59607` / CI Run `48314730000`）
+## 3. 已完成事项及实际证据（交付 Commit `a503fc30` / CI Run `48576276464`）
 
-- **受控测试全部通过（CI Run `48314730000`，`https://github.com/shawnhhh/aura-tv/actions/runs/48314730000`）**：
+- **受控测试全部通过（CI Run `48576276464`，`https://github.com/shawnhhh/aura-tv/actions/runs/48576276464`）**：
   - `verification-scope`：通过。
-  - `debug`（全量 JVM 单元测试、`lintDebug`、Debug APK 组装、`SmbProtocolIntegrationTest` 真实 Samba SMB2/SMB3 协议专项、手机端 HTTP Playwright 浏览回归测试）：全部通过。
-  - `emulator`（Android TV API 30 模拟器全量主套件 `339/339` 通过 + 隔离专项批 `41 + 1 + 1 + 1 + 20 + 21` 全部通过；含手机端 HTTP 直接输入凭据与 `/tmdb/test` 404 回归、详情单排真实线路名回归、MP4/HLS/DASH/MKV 真实首帧解码、3003 错误与 STALE 保护、Spider 多站点隔离与进程重启恢复、H-078/H-088/H-085/H-086/WebDAV 字幕去重与无黑底验证）：全部通过。
+  - `debug`（全量 `904/904` JVM 单元测试含 `HerrinBatch7FixesTest`、`lintDebug`、Debug APK 与 R8 性能 APK `HERRIN-TV-perf-r8` 组装、`SmbProtocolIntegrationTest` 真实 Samba SMB2/SMB3 协议专项、手机端 HTTP Playwright 浏览回归测试）：全部通过。
+  - `emulator`（Android TV API 30 模拟器全量主套件 `339/339` 通过 + 隔离专项批 `41 + 1 + 1 + 1 + 20 + 21` 共 `424/424` 全部通过；产出 `HERRIN-TV-debug-diagnostic`）：全部通过。
   - `diagnostic-api28` & `diagnostic-api34`：API 28 / API 34 手机 HTTP 诊断 ZIP 导出、脱敏及 SHA-256 校验通过。
-  - `startup-api31`：Android 12+ 启动 V13 字标动画与焦点落点验证通过（`force-stop` 首帧 `112 ms`/主屏 `6330 ms`，`configured-offline` 首帧 `110 ms`/主屏 `5544 ms`）。
-  - `tmdb-abba`：同 AVD 基线 `70c7ec36` 对照候选 `b8a59607` 通过（`activity_to_first_draw_ms` `-111.0 ms`，`activity_to_home_ms` `-296.5 ms`，`cached_navigation_11_transitions_ms` `-10.0 ms`）。
+  - `startup-api31`：Android 12+ 启动 V13 字标动画与焦点落点验证通过（`force-stop` 首帧 `101 ms`/字标完成 `3196 ms`/主屏初始化 `3202 ms`/可交互主屏 `6134 ms`；`configured-offline` 首帧 `86 ms`/字标完成 `2822 ms`/主屏初始化 `2834 ms`/可交互主屏 `4928 ms`）。
+  - `tmdb-abba`：同 AVD 基线 `70c7ec36` 对照候选 `a503fc30` 通过（`activity_to_home_ms` `-28.5 ms`，6 项测试全绿）。
 - **离线静态门禁通过**：`check_static.py`、边界回归 `4/4`、原生边界校验器 `14/14`、`fongmi-kernel/tests` `9/9`、JS 语法检查、`git diff --check` 全绿；根目录 GitHub Pages（`index.html`、`icon.svg`、`manifest.webmanifest`、`apple-touch-icon.png`）保持零改动。
-- **真机验证通过**：暂无。TCL T7L Ultra、海信 C2、手机直输 WebDAV/SMB 密码与 TMDB Token、详情单排线路展示、真实玩偶哥哥/百度网盘 SVIP 扫码授权与起播、家庭 NAS 与真实 `http://www.饭太硬.net/tv` 全链路播放仍待真机逐项复验（受控环境结果不冒充真机）。
+- **真机验证通过**：暂无。TCL T7L Ultra、海信 C2、R8 `perf` APK 实际帧率与冷启动观感、真实玩偶哥哥/百度网盘 SVIP 扫码授权与并发搜源速度、在线字幕搜索、跳过片头、直接遥控器快进/暂停与家庭 NAS / `http://www.饭太硬.net/tv` 全链路播放仍待真机逐项复验（受控环境结果不冒充真机）。
 
 ---
 
@@ -50,15 +50,15 @@
 | 优先级 | 问题编号 / 主题 | 状态 |
 | --- | --- | --- |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），已采用可编译增强方案 `media3-ffmpeg-decoder:1.9.0+1` 并保留严格依赖门禁 |
-| **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过（CI `48200601437`），真机待验证 |
-| **P0** | 问题 C（H-073、H-079）：Spider 302 次重复初始化/仅 6 次复用、节点搜索慢与检出率低 | 0.4.71-alpha 补齐并发温池搜索、5.5s 软超时不杀进程、网盘/多季命中匹配，本地单测通过、CI 回归中 |
+| **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过（CI `48576276464`），真机待验证 |
+| **P0** | 问题 C（H-073、H-079）：Spider 重复初始化、节点搜索慢与玩偶哥哥检出率低 | 0.4.71-alpha 补齐 4 路并发温池搜索、5.5s 软超时不杀进程、网盘/多季命中匹配，CI `48576276464` 全绿，真机待验证 |
 | **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | 代码已完成 + 受控测试通过（画质排序 + 原画保留 + 协同授权窗口），真实百度 SVIP 账号待实机验证 |
-| **P0** | 问题 E（H-084）：个人库首次播放失败、HEVC/DTS-HD 解码兼容性及 1.25x 倍速回退 1.0x | 0.4.71-alpha 移除导致 4K `CODE=1004` 的实验性 prewarming 并暂停全部后台多源发现 |
-| **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | 代码已完成 + 受控测试通过（`CLICK_TO_FIRST_FRAME` p50 `1236 ms`），真机待验证 |
-| **P1** | H-074：遥控器跟手性、Compose 重组性能、冷启动卡顿与 R8 性能包 | 0.4.71-alpha 完成冷启动主屏延后至字标动画结束后挂载、`FocusIdTracker` 零重组焦踪、R8 `perf` APK 本地验证通过 |
+| **P0** | 问题 E（H-084）：个人库首次播放失败、4K `CODE=1004`、HEVC/DTS-HD 及 1.25x 倍速 | 0.4.71-alpha 移除导致 4K `CODE=1004` 的实验性 prewarming 并暂停全部后台多源发现，CI `48576276464` 全绿，TCL/海信真机待验证 |
+| **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | 代码已完成 + 受控测试通过，真机待验证 |
+| **P1** | H-074：遥控器跟手性、Compose 重组性能、冷启动卡顿与 R8 性能包 | 0.4.71-alpha 完成冷启动主屏延后至 `onRevealComplete` 挂载、`FocusIdTracker` 零重组焦踪、R8 `HERRIN-TV-perf-r8`（15 MB），CI `48576276464` 全绿，TCL 真机待验证 |
 | **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | 代码已完成 + 受控测试通过，真机待验证 |
-| **P1** | 播放器体验增强（在线字幕搜索、跳过片头、首返提示、直接遥控器暂停/快进与不卡顿加速快进） | 0.4.71-alpha 代码完成 + 本地 78 项 JVM 单测与 R8 构建通过，CI 回归中 |
-| **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | 代码已完成 + 受控测试通过（含 `detail.png` 白药丸 CTA 实图与 D-pad 测试），多季双列真机/截图复验待补 |
+| **P1** | 播放器体验增强（在线字幕搜索、三层跳过片头、首返提示、直接遥控器暂停/快进与不卡顿加速快进） | 0.4.71-alpha 完成并全绿通过 CI `48576276464`，TCL 真机待验证 |
+| **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | 代码已完成 + 受控测试通过，真机复验待补 |
 | **P1** | H-085～H-087：取消独立运行授权弹窗、手机扫码改 HTTP、设置输入优化 | 代码已完成 + 受控测试通过（API 28/30/34 + Playwright 浏览器回归），Safari 实机扫码待验证 |
 | **P1** | 第 16 节诊断监控体系字段补齐 | 代码已完成 + 受控导出校验通过（严格脱敏） |
 
@@ -66,16 +66,16 @@
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **0.4.71-alpha（versionCode 75）** 基于 TCL T7L Ultra 真机诊断 ZIP 与 3 张参考图反馈的 10 项全量修复，本地离线门禁、78 项 JVM 回归单测（含 `HerrinBatch7FixesTest`）与 R8 `assemblePerf`（15 MB）均已验证通过，准备推送触发完整 CI：
-  1. **冷启动 60fps 与界面跟手性 + R8 性能构建**：`HerrinWordmarkSplash.kt` 将 `HOME_PREPARE_MS` 延后至 `REVEAL_MS (2250ms)` 消除字标展开期间 3.09s 主线程冻结；`StartupPresentation.kt` 异步预热缓存并让出 2 帧；新增 `FocusIdTracker.kt` 使每次 D-pad 焦点移动零 Compose 快照失效；`FilmArtwork.kt` / `MainActivity.kt` 预分配渐变 Brush、记忆 `asImageBitmap()` 并在任意播放场景暂停后台发现；新增 `perf` R8 性能构建变体（`proguard-rules.pro` 保留 Spider/Sardine/Media3 ABI，使用标准 debug 签名可直接覆盖升级），CI 同步产出 `HERRIN-TV-perf-r8` 与 `HERRIN-TV-debug-diagnostic`。
+- **当前位置**：已完成 **0.4.71-alpha（versionCode 75）** 基于 TCL T7L Ultra 真机诊断 ZIP 与 3 张参考图反馈的 10 项全量修复，并通过完整 `HERRIN P0 Serial Verification` CI 回归（交付 Commit `a503fc30f81bdc97b70351ffe60c91185274a961`，CI Run `48576276464` 全绿，双 APK 均已完成来源与 SHA-256 校验）：
+  1. **冷启动 60fps 与界面跟手性 + R8 性能构建**：`HerrinWordmarkSplash.kt` / `StartupPresentation.kt` / `MainActivity.kt` 通过 `deferHomeUntilReveal` + `onRevealComplete` 将主线程 `Herrin()` 挂载延后至字标展开完成（`2250ms`），同时在后台 `Dispatchers.IO` 并发预热偏好、缓存与封面；新增 `FocusIdTracker.kt` 使 D-pad 焦点移动零 Compose 快照失效；`FilmArtwork.kt` / `MainActivity.kt` 预分配渐变 Brush、记忆 `asImageBitmap()` 并在任意播放场景暂停后台发现；新增 `perf` R8 性能构建变体（`proguard-rules.pro` 保留 Spider/Glide/Sardine/Media3 ABI，标准 debug 签名可直接覆盖升级），产出 15 MB `HERRIN-TV-perf-r8`。
   2. **详情多源高速并发搜索与玩偶哥哥匹配恢复**：`TvBoxSpiderRemote.kt` / `TvBoxSpiderBridge.kt` 新增 4 线程并发搜索温池与 5.5s 软超时中断（不再因慢站反复杀 `:spider` 进程清空 `SpiderWarmPool`）；`HerrinSourceDiscovery.kt` 开启 `spiderConcurrency = 4`；`ArtworkMetadataResolver.kt` / `HerrinSourceRouter.kt` / `HerrinSourceRelevance.kt` 剥离网盘/高码标签（`【夸克】`、`原盘`、`60帧` 等）、容忍未知网盘分类及整部剧集末尾季号（`第一季`、`S02`、`全2季`），提升玩偶哥哥等节点检出率与命中率。
   3. **真实节点「暂时无法播放」与 4K `CODE=1004` 修复**：`NativeFongMiRoute.java` / `FongMiParsePlayback.kt` 支持含未转义中文/特殊字符的外链 URL、`//` 协议相对 URL 与 `parse=1 + playUrl` 前缀路由；`NativeFongMiProxy.java` 增加单次瞬时 IO 重试并以可打印文本检测保护 `{` 开头的二进制 AES 密钥/加密分片不再误返 `502`；`FongMiExoPlayerFactory.kt` 移除导致 Media3 1.9.4 4K 报错 `CODE=1004` 的实验性 prewarming 并增大网络超时与重试。
   4. **播放器直接遥控器控制、流畅高速快进、首返提示、在线字幕搜索、三层跳过片头**：
-     - `AuthorizedPlaybackPanel.kt` & `RemoteHoldSeek.kt`：观看时直接按 OK 立即暂停/恢复、直接按左右键立即 ±10s/长按加速快进（无需先展开底部弹窗，按 下键 仍可展开控制栏）；长按快进按影片时长自适应加速（2h 电影高达 480s/s），缓冲期间保留已知时长与持续手势不再受网速卡停。
+     - `AuthorizedPlaybackPanel.kt` & `RemoteHoldSeek.kt`：观看时直接按 OK 立即暂停/恢复、直接按左右键立即 ±10s/长按加速快进（无需先展开底部弹窗，按 下键 仍可展开控制栏）；长按快进按影片时长等比自适应加速（2h 电影可达 400s/s），缓冲期间保留已知时长与持续手势不再受网速卡停。
      - `PlaybackBackGate.kt` / `MainActivity.kt` / `SkipIntroOverlay.kt`：保留 2s 内双击返回退出播放，首次按返回时底部居中弹出浅色胶囊「再按一次退出播放」。
      - `OnlineSubtitleSearch.kt` / `KernelMinimalControls.kt` / `PlayerControlMenu.kt` / `HerrinPlaybackAdapter.kt`：右侧字幕抽屉标题栏最右新增「在线搜索」按钮，聚合免登录迅雷/SubtitleCat 字幕（ZIP 解压 + GBK/UTF-16 自动转 UTF-8 + SSRF 防护），结果紧跟内置字幕显示，选中后在同一单 Media3 播放器原位挂载生效。
      - `SkipIntroDetector.kt` / `SkipIntroStore.kt` / `SkipIntroOverlay.kt`：三层跳过片头识别（Tier 1 MKV EBML / Media3 ID3 内嵌章节 -> Tier 2 IntroDB 公开社区库 -> Tier 3 同剧记忆与手动快进自动学习），片头窗口期右下角弹出高亮白药丸「跳过片头」，按 OK 一键跳过。
-  - **下一轮精准续跑位置**：等待本次 `0.4.71-alpha` 交付 Commit 的 `HERRIN P0 Serial Verification` 全量 CI 通过，校验 `HERRIN-TV-perf-r8` 与 `HERRIN-TV-debug-diagnostic` 双 APK 的 `SOURCE_COMMIT.txt` 与 `SHA256SUMS.txt` 后交付 TCL T7L Ultra 真机复验。
+  - **下一轮精准续跑位置**：进入 TCL T7L Ultra / 海信 C2 真机安装 `0.4.71-alpha`（日常流畅体验推荐安装 R8 性能包 `HERRIN-TV-perf-r8`，Artifact `16421636668`；如需抓包/导出详细诊断 ZIP 可安装 `HERRIN-TV-debug-diagnostic`，Artifact `16424406665`）按第 14 节逐项复验。
 
 ---
 
@@ -129,29 +129,32 @@
 
 ## 10. 最近测试及 CI 结果
 
-- **最新通过的完整 CI**：`https://github.com/shawnhhh/aura-tv/actions/runs/48314730000`（对应代码交付 Commit `b8a59607b3727a7ef123bb92503a5fe262fb630f`；注：首次执行中 `startup-api31` 遇到 Maven Central 瞬时 `HTTP 429`，执行 `--failed` 重跑后全作业通过）
+- **最新通过的完整 CI**：`https://github.com/shawnhhh/aura-tv/actions/runs/48576276464`（对应代码交付 Commit `a503fc30f81bdc97b70351ffe60c91185274a961`，`0.4.71-alpha` / `versionCode = 75`，全部作业一次全绿）
   - `verification-scope`: success
-  - `debug`: success（离线门禁 + 全量 JVM 单元测试 + `lintDebug` + Debug APK + Samba SMB2/SMB3 专项 + Playwright 手机 HTTP 中心回归测试）
-  - `emulator`: success（Android TV API 30 主套件 `339/339` + 隔离专项 `41 + 1 + 1 + 1 + 20 + 21` 全绿）
+  - `debug`: success（离线门禁 + 全量 `904/904` JVM 单元测试含 `HerrinBatch7FixesTest` + `lintDebug` + Debug APK + R8 `assemblePerf` 性能 APK + Samba SMB2/SMB3 专项 + Playwright 手机 HTTP 中心回归测试）
+  - `emulator`: success（Android TV API 30 主套件 `339/339` + 隔离专项 `41 + 1 + 1 + 1 + 20 + 21` 共 `424/424` 全绿）
   - `diagnostic-api28`: success
   - `diagnostic-api34`: success
-  - `startup-api31`: success（`force-stop` 首帧 `112 ms`/主屏 `6330 ms`，`configured-offline` 首帧 `110 ms`/主屏 `5544 ms`）
-  - `tmdb-abba`: success（同 AVD 基线 `70c7ec36` 对照候选 `b8a59607`：`activity_to_first_draw_ms` `-111.0 ms`，`activity_to_home_ms` `-296.5 ms`，`cached_navigation_11_transitions_ms` `-10.0 ms`）
-- **上一基线 CI**（历史对照）：`https://github.com/shawnhhh/aura-tv/actions/runs/48200601437`（`7c0725af`，`0.4.69-alpha`）
+  - `startup-api31`: success（`force-stop` 首帧 `101 ms`/字标完成 `3196 ms`/主屏初始化 `3202 ms`/主屏 `6134 ms`；`configured-offline` 首帧 `86 ms`/字标完成 `2822 ms`/主屏初始化 `2834 ms`/主屏 `4928 ms`）
+  - `tmdb-abba`: success（同 AVD 基线 `70c7ec36` 对照候选 `a503fc30`：`activity_to_home_ms` `-28.5 ms`，6 项测试全绿）
+- **上一基线 CI**（历史对照）：`https://github.com/shawnhhh/aura-tv/actions/runs/48314730000`（`b8a59607`，`0.4.70-alpha`）
 
 ---
 
 ## 11. 最新 APK 信息
 
-- **TV 全量实测诊断 APK（推荐实机安装校验，来自 CI Run `48314730000`）**：
-  - Artifact：`HERRIN-TV-debug-diagnostic`（ID `16294557980`）
-  - 下载链接：`https://github.com/shawnhhh/aura-tv/actions/runs/48314730000/artifacts/16294557980`
-  - 文件与大小：`app-debug.apk`（`35,931,194` 字节，`versionCode = 74`，`versionName = "0.4.70-alpha"`）
-  - APK SHA-256（`SHA256SUMS.txt` 与本地 `sha256sum -c` 双重核验）：`e3dc69448126568db4e50711e281b8ec0e2e9cdada80335b403bbf5c1d825547`
-  - `SOURCE_COMMIT.txt`：`b8a59607b3727a7ef123bb92503a5fe262fb630f`
-- **Debug 作业同源码构建 APK**（ID `16289344972`，`HERRIN-personal-library-debug-diagnostic`，同源重编时间戳不同）：
-  - 下载链接：`https://github.com/shawnhhh/aura-tv/actions/runs/48314730000/artifacts/16289344972`
-  - APK SHA-256：`25810f8016a97498099339355ece27d917a1afa7c72d36d122dfe380fe3482be`
+- **R8 性能版 APK（日常流畅度与冷启动帧率首选，来自 CI Run `48576276464`）**：
+  - Artifact：`HERRIN-TV-perf-r8`（ID `16421636668`）
+  - 下载链接：`https://github.com/shawnhhh/aura-tv/actions/runs/48576276464/artifacts/16421636668`
+  - 文件与大小：`app-perf.apk`（`15 MB`，R8 混淆优化 + 资源压缩 + ART Baseline Profile，非 debuggable，使用标准 debug 密钥签名可直接覆盖升级，`versionCode = 75`，`versionName = "0.4.71-alpha"`）
+  - APK SHA-256（`SHA256SUMS.txt` 与本地 `sha256sum` 双重核验）：`92914abfd4d2f3506919ba81307dac88a83bcf53ae6505c594269188f0e96ece`
+  - `SOURCE_COMMIT.txt`：`a503fc30f81bdc97b70351ffe60c91185274a961`
+- **TV 全量实测诊断版 APK（含完整调试与手机端诊断 ZIP 导出能力，来自 CI Run `48576276464`）**：
+  - Artifact：`HERRIN-TV-debug-diagnostic`（ID `16424406665`）
+  - 下载链接：`https://github.com/shawnhhh/aura-tv/actions/runs/48576276464/artifacts/16424406665`
+  - 文件与大小：`app-debug.apk`（`35 MB`，`versionCode = 75`，`versionName = "0.4.71-alpha"`）
+  - APK SHA-256（`SHA256SUMS.txt` 与本地 `sha256sum` 双重核验）：`150904ce6c5e9be68ee6580a6f164803b190457d002a8527a7960f34e5cc60a2`
+  - `SOURCE_COMMIT.txt`：`a503fc30f81bdc97b70351ffe60c91185274a961`
 - **默认验证影视源配置地址**：`http://www.饭太硬.net/tv`（IDN `http://www.xn--sss604efuw.net/tv`，本次保持受控 HTTP/IDN/图片尾部解码与协议测试，真实在线源链路仍待真机实网确认）。
 
 ---
@@ -160,7 +163,7 @@
 
 - **V13 冷启动**：保持黑背景、居中 **HERRIN** 逐字消隐至 **H**、过渡首页，不因优化删除动画，支持跳过与减少动态效果偏好。
 - **H-078 详情页剧集区与单排线路**：白色圆角主播放按钮（黑图标黑字含真实季集与进度）、节点菜单下仅展示单排真实线路名（如 `优汐智1`、`夸父原2`，无名时兜底 `线路 N`）、横向纯文字季 Tab（选中白粗加底条、未选中灰字）、16:9 剧照卡片（中央播放图标、右下角黑底时长、`00:46/50:02` 进度、底部蓝色细进度条、`1. 碎片` 标题），不改背景/遮罩/色调/演职人员。
-- **H-088 播放器选集面板**：左侧半透明深色面板，顶部标题与线路入口，多季双列（左季右集独立滚动，OK 切换季不打断播放、OK 集即播并关闭），单季隐藏季列收窄面板，当前播放集蓝色字，遥控器焦点白色圆角高亮。
+- **H-088 播放器选集面板与增强交互**：左侧半透明深色选集面板；右侧字幕抽屉标题栏最右「在线搜索」按钮，搜得字幕紧跟内置字幕之后；观看时直接按 OK 暂停/恢复、直接按左右键 ±10s/长按加速快进（按 下键 打开底部控制栏）；首次按返回弹出底部居中浅色胶囊「再按一次退出播放」，2s 内第二次返回退出；片头窗口右下角高亮白药丸「跳过片头」，按 OK 跳过。
 - **H-085～H-087 手机与设置**：取消独立运行授权弹窗（应用即授权）；手机扫码改用纯 HTTP（经电视端确认配对的局域网会话支持直接输入个人媒体库密码与 TMDB Token，日志/状态接口严禁泄漏）；移除手机端与电视端所有 TMDB 连通性/图片服务测试按钮，保存 Token 后直接生效刮削；电视输入框焦点移动不弹键盘、仅 OK 进入编辑。
 
 ---
@@ -173,19 +176,21 @@
 4. **Batch 4**：落地 H-078 详情页剧集 UI、H-088 多季双列面板、H-085～H-087 手机 HTTP 扫码及设置优化、第 16 节诊断字段。
 5. **Batch 5（已完成）**：同步 H-085/H-086/CMS 并发边界与播放器 Back/UI 去重测试，新增 `HerrinBatchP0FixesTest`、`NativeFongMiProxyTest` 与字幕去重单测，递增至 `versionCode = 73` / `0.4.69-alpha`，完整通过 `HERRIN P0 Serial Verification` Run `48200601437`（`7c0725af`）。
 6. **Batch 6（已完成）**：恢复手机配对页直接输入个人媒体库（WebDAV/SMB）密码与 TMDB Token、彻底删除手机端与电视端 TMDB 连通性/图片服务测试按钮、合并详情页为单排真实线路名、修复玩偶哥哥（网盘 Spider）秒退竞态/代理 302 与跨协议重定向/异步二维码窗口保活，递增至 `versionCode = 74` / `0.4.70-alpha`，完整通过 `HERRIN P0 Serial Verification` Run `48314730000`（`b8a59607`）。
-7. **后续实机验收**：按第 14 节对 TCL T7L Ultra、海信 C2、真实玩偶哥哥/百度 SVIP、真实家庭 NAS 与 `http://www.饭太硬.net/tv` 开展真机复验并导出诊断 ZIP 分析（若有新反馈，可直接依据本交接文档续跑）。
+7. **Batch 7（已完成）**：落地 TCL T7L Ultra 真机诊断与 3 张参考图全部 10 项需求——冷启动 60fps 延后主屏挂载、`FocusIdTracker` 零重组焦踪与 R8 性能构建 `HERRIN-TV-perf-r8`、4 路并发温池搜索与 5.5s 软超时保活、网盘/多季匹配恢复玩偶哥哥节点、修复 `502`/`PARSER_WEB`/4K `CODE=1004` 播放错误、直接遥控器暂停/快进与等比流畅加速快进、在线字幕搜索、首返「再按一次退出播放」提示、三层「跳过片头」，递增至 `versionCode = 75` / `0.4.71-alpha`，完整通过 `HERRIN P0 Serial Verification` Run `48576276464`（`a503fc30`）。
+8. **后续实机验收**：按第 14 节对 TCL T7L Ultra、海信 C2、真实玩偶哥哥/百度 SVIP、真实家庭 NAS 与 `http://www.饭太硬.net/tv` 开展真机复验并导出诊断 ZIP 分析（若有新反馈，可直接依据本交接文档续跑）。
 
 ---
 
 ## 14. TCL T7L Ultra 与海信 C2 真机待验证事项
 
-- 手机扫码 HTTP 配对后直接输入 WebDAV/SMB 密码与 TMDB Token（保存即触发刮削，确认无任何 TMDB 连通性测试按钮、密码/Token 编辑留空保持原值）。
-- 详情页节点菜单下方仅显示单排真实线路名（如 `优汐智1`、`优汐无限1`、`夸父原2` 等），不再出现两排重复线路，遥控器焦点移动与选中状态正常。
-- 玩偶哥哥（网盘 Spider）及百度网盘 SVIP 真实点击播放：验证不再秒退回详情页提示「暂时无法播放」、扫码授权二维码窗口正常弹出与保持、扫码关闭后自动起播与 4K 原画清晰度解码。
-- 冷启动 V13 动画实机观感及首帧黑屏时长、遥控器跟手性同负载 ABBA 实机测量。
-- 饭太硬等真实多仓/单仓 30+ 站点的 Spider 温池初始化时间、首节点就绪时间、全节点搜索耗时与真实出帧成功率。
-- 个人库 WebDAV / SMB 4K HEVC Main10 + DTS / DTS-HD 首次播放、1.25x/1.5x/2.0x 真实倍速播放进度与音画同步、字幕无黑底无重复。
-- 详情页 H-078 焦点/样式、播放器 H-088 多季双列选集、手机 Safari HTTP 扫码配对及诊断 ZIP 下载。
+- 安装 R8 性能版（`HERRIN-TV-perf-r8`）实测冷启动 V13 字标动画是否顺滑无冻结，以及首页/分类/详情/选集 D-pad 切换跟手性。
+- 详情页多源并发搜索速度与全节点检出率，重点确认玩偶哥哥等网盘节点是否快速加载并能正常弹出清晰二维码扫码授权、起播高画质。
+- 此前报「暂时无法播放」的在线节点与个人库 WebDAV 4K 视频是否恢复正常播放（不再出现 `CODE=1004` 或代理误报 `502`）。
+- 播放中无需先展开底部弹窗，直接按遥控器 OK 立即暂停/恢复、直接按左右键立即 ±10s 与长按高速快进（确认长按全片快进速度充足且不因缓冲中途卡停），按 下键 展开底部控制栏。
+- 字幕抽屉标题栏最右点击「在线搜索」，确认免登录搜出字幕紧跟内置字幕显示，选中后不黑屏不重建播放器直接叠加生效。
+- 播放中首次按返回键底部居中显示「再按一次退出播放」，2s 内再按一次立即退出播放。
+- 剧集/带章节 MKV 播放片头窗口期右下角弹出「跳过片头」白药丸，按 OK 一键跳过；无章节/无社区库剧集在首集手动快进片头后，后续剧集自动记忆并弹出「跳过片头」。
+- 个人库 WebDAV / SMB 4K HEVC Main10 + DTS / DTS-HD 1.25x/1.5x/2.0x 倍速与音画同步、手机 Safari HTTP 扫码配对与诊断 ZIP 下载（需用 `HERRIN-TV-debug-diagnostic`）。
 
 ---
 
