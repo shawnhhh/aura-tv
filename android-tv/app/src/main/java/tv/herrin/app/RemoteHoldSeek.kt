@@ -7,18 +7,25 @@ internal class RemoteHoldSeek {
     companion object {
         const val INITIAL_STEP_MS = 10_000L
         const val PREVIEW_MS_PER_SECOND = 10_000L
-        private const val ACCELERATION_DELAY_SECONDS = 0.55
+        private const val SHORT_CLIP_THRESHOLD_MS = 300_000L
+        private const val SHORT_CLIP_DELAY_SECONDS = 1.5
+        private const val LONG_MEDIA_DELAY_SECONDS = 0.55
         private const val ACCELERATION_RAMP_SECONDS = 2.4
-        private const val MIN_MAX_PREVIEW_MS_PER_SECOND = 240_000L
-        private const val CAP_MAX_PREVIEW_MS_PER_SECOND = 600_000L
+        private const val DEFAULT_MAX_PREVIEW_MS_PER_SECOND = 120_000L
+        private const val MIN_MAX_PREVIEW_MS_PER_SECOND = 60_000L
+        private const val CAP_MAX_PREVIEW_MS_PER_SECOND = 480_000L
+
+        internal fun accelerationDelaySeconds(durationMs: Long): Double =
+            if (durationMs <= SHORT_CLIP_THRESHOLD_MS) SHORT_CLIP_DELAY_SECONDS
+            else LONG_MEDIA_DELAY_SECONDS
 
         internal fun baseRateMsPerSecond(durationMs: Long): Long =
-            if (durationMs <= 300_000L) PREVIEW_MS_PER_SECOND
-            else (durationMs / 200L).coerceIn(PREVIEW_MS_PER_SECOND, 28_000L)
+            if (durationMs <= SHORT_CLIP_THRESHOLD_MS) PREVIEW_MS_PER_SECOND
+            else (durationMs / 180L).coerceIn(PREVIEW_MS_PER_SECOND, 28_000L)
 
         internal fun maxRateMsPerSecond(durationMs: Long): Long =
-            if (durationMs <= 0L) MIN_MAX_PREVIEW_MS_PER_SECOND
-            else (durationMs / 15L).coerceIn(MIN_MAX_PREVIEW_MS_PER_SECOND, CAP_MAX_PREVIEW_MS_PER_SECOND)
+            if (durationMs <= 0L) DEFAULT_MAX_PREVIEW_MS_PER_SECOND
+            else (durationMs / 18L).coerceIn(MIN_MAX_PREVIEW_MS_PER_SECOND, CAP_MAX_PREVIEW_MS_PER_SECOND)
     }
     private var direction = 0
     private var downTime = 0L
@@ -54,7 +61,8 @@ internal class RemoteHoldSeek {
         val seconds = (now - began).coerceAtLeast(0) / 1000.0
         val baseRate = baseRateMsPerSecond(duration)
         val maxRate = maxRateMsPerSecond(duration)
-        val accelerating = (seconds - ACCELERATION_DELAY_SECONDS).coerceAtLeast(0.0)
+        val delaySeconds = accelerationDelaySeconds(duration)
+        val accelerating = (seconds - delaySeconds).coerceAtLeast(0.0)
         val t = (accelerating / ACCELERATION_RAMP_SECONDS).coerceAtMost(1.0)
         // Integral of smoothstep speed. Speed and acceleration join smoothly
         // at both ends of the ramp and never depend on network buffering or repeat jitter.
