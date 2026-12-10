@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -270,8 +271,12 @@ class TvBoxSpiderService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
+    private val searchExecutor = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "herrin-spider-search").apply { isDaemon = true }
+    }
     private val worker by lazy { TvBoxSpiderWorker(applicationContext) }
     private val operations = java.util.concurrent.ConcurrentHashMap<Int, Job>()
+    private val concurrentCallers = java.util.concurrent.ConcurrentHashMap<Int, Messenger>()
     @Volatile private var activeOperation = -1
     @Volatile private var retiring = false
     // Debug-only smoke fixture, never registered as a user-configurable source.
@@ -290,7 +295,8 @@ class TvBoxSpiderService : Service() {
     }
     private val incoming: Messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what == SpiderIpc.CANCEL_REQUEST) {
-            val mustRetire=activeOperation == message.arg1 &&authCaller?.first==message.replyTo
+            val mustRetire = (activeOperation == message.arg1 && authCaller?.first == message.replyTo) ||
+                concurrentCallers[message.arg1] == message.replyTo
             if (mustRetire) {
                 retiring = true
                 SpiderStartupTrace.mark(applicationContext,SpiderStartupTrace.Stage.WATCHDOG)
@@ -323,6 +329,70 @@ class TvBoxSpiderService : Service() {
         val foregroundAuthorization = operation == SpiderIpc.PLAY && message.data.getBoolean("foregroundAuthorization")
         if (reply != null) {
             val operationBudget = message.data.getLong("operationBudgetMs", 150_000L).coerceIn(200,150_000)
+            // Warmed SEARCH calls run concurrently on searchExecutor with a soft timeout so one slow
+            // provider site never blocks other sites or triggers a process-wide watchdog kill.
+            if (operation == SpiderIpc.SEARCH && payload.length <= SpiderIpc.MAX_REQUEST_CHARS) {
+                val parsed = runCatching {
+                    val req = JSONObject(payload)
+                    SpiderIpc.readSite(req.getJSONObject("site")) to req.optString("query").trim().take(120)
+                }.getOrNull()
+                if (parsed != null && worker.hasWarmSite(parsed.first.key)) {
+                    val (site, keyword) = parsed
+                    val softLimitMs = if (operationBudget in 3_000L..30_000L) minOf(operationBudget - 1_500L, 5_500L) else operationBudget
+                    val task = scope.launch(PlaybackDiagnosticSession.context(message.data.getString("diagnosticSession").orEmpty()), start = CoroutineStart.LAZY) {
+                        concurrentCallers[id] = reply
+                        val response = try {
+                            if (retiring) SpiderIpc.error("Spider 会话正在回收")
+                            else {
+                                SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.SEARCH)
+                                val future = searchExecutor.submit<SpiderResult<TvBoxSpiderWorker.SearchExecutionResult>> {
+                                    worker.searchWarmSiteBlocking(site, keyword)
+                                }
+                                try {
+                                    when (val result = future.get(softLimitMs, TimeUnit.MILLISECONDS)) {
+                                        is SpiderResult.Ready -> JSONObject().put("ok", true)
+                                            .put("queryIdentity", SourceHealthIndex.digest(keyword))
+                                            .put("rawCount", result.value.rawCount)
+                                            .put("parsedCount", result.value.films.size)
+                                            .put("quick", result.value.quick)
+                                            .put("films", JSONArray().apply {
+                                                result.value.films.take(60).forEach { put(SpiderIpc.film(it)) }
+                                            })
+                                        is SpiderResult.Failure -> SpiderIpc.error(result.message)
+                                    }
+                                } catch (_: java.util.concurrent.TimeoutException) {
+                                    future.cancel(true)
+                                    SpiderIpc.error("站点搜索超时")
+                                } catch (e: java.util.concurrent.ExecutionException) {
+                                    SpiderIpc.error(SpiderFailureDetails.message(e.cause ?: e))
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            SpiderFailureTrace.record(applicationContext, e)
+                            SpiderIpc.error(SpiderFailureDetails.message(e))
+                        } finally {
+                            concurrentCallers.remove(id, reply)
+                        }
+                        val bounded = if (retiring) SpiderIpc.error("授权已取消，请重试。")
+                            else if (response.toString().length <= SpiderIpc.MAX_RESPONSE_CHARS) response
+                            else SpiderIpc.error("Spider 返回内容超过进程通信限制")
+                        val responseMessage = Message.obtain(null, operation).apply {
+                            arg1 = id
+                            data = Bundle().apply { putString("payload", bounded.toString()) }
+                        }
+                        try { reply.send(responseMessage) }
+                        catch (e: android.os.RemoteException) {
+                            Log.w("HerrinSpiderWorker", "Caller went away")
+                        }
+                    }
+                    operations[id] = task
+                    task.invokeOnCompletion { operations.remove(id, task) }
+                    task.start()
+                    return@Handler true
+                }
+            }
             val task = scope.launch(PlaybackDiagnosticSession.context(message.data.getString("diagnosticSession").orEmpty()), start = CoroutineStart.LAZY) {
                 val response = lock.withLock {
                     if (retiring) return@withLock SpiderIpc.error("Spider 会话正在回收")
@@ -554,6 +624,7 @@ class TvBoxSpiderService : Service() {
         try { worker.close() }
         finally {
             terminate.cancel(false)
+            searchExecutor.shutdownNow()
             // Keep an in-flight operation's deadline alive if cancellation was
             // ignored in JNI. Normal cancellation completes and stops the timer.
             scope.coroutineContext[Job]?.invokeOnCompletion { if(!retiring)watchdog.shutdownNow() }
@@ -569,6 +640,7 @@ class TvBoxSpiderService : Service() {
  */
 internal class TvBoxSpiderBridge(context: Context) {
     private val app = context.applicationContext
+    private val concurrentSearchSlots = kotlinx.coroutines.sync.Semaphore(4)
     private val foregroundActivity = java.lang.ref.WeakReference(run {
         var candidate = context
         while (candidate is android.content.ContextWrapper && candidate !is android.app.Activity && candidate.baseContext !== candidate)
@@ -779,6 +851,28 @@ internal class TvBoxSpiderBridge(context: Context) {
     // replay. Never replay a failed browse or an authentication/provider error.
     private suspend fun request(operation: Int, payload: JSONObject,
         invocation: Long = sourceSession.snapshot()): SpiderResult<JSONObject> {
+        // Warmed SEARCH requests run concurrently across independent sites without
+        // blocking the exclusive lifecycle mutex used for browse/details/playback.
+        if (operation == SpiderIpc.SEARCH) {
+            val authority = kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]
+            if (authority != null && authority.configuration != configurationEpoch.get())
+                return SpiderResult.Failure("来源配置已改变，已取消旧检索")
+            val siteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
+            val canRunConcurrently = siteKey.isNotBlank() && withContext(Dispatchers.Main.immediate) {
+                val activeRemote = remote
+                activeRemote != null && activeRemote.binder.isBinderAlive &&
+                    hydratedGeneration == generation &&
+                    sourceSession.isCurrent(invocation) &&
+                    synchronized(warmDescriptors) { warmDescriptors.containsKey(siteKey) }
+            }
+            if (canRunConcurrently) {
+                return concurrentSearchSlots.withPermit {
+                    if (!sourceSession.isCurrent(invocation))
+                        return@withPermit SpiderResult.Failure("Spider 会话已结束或变化，已取消操作")
+                    sendRequest(operation, payload, invocation)
+                }
+            }
+        }
         // Capture the intent before waiting for another loader operation.
         // An explicit close/source change must retire queued work as well.
         return requests.withLock {
@@ -793,7 +887,8 @@ internal class TvBoxSpiderBridge(context: Context) {
             }
             if (operation == SpiderIpc.BROWSE) {
                 val requestSiteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
-                if (payload.optBoolean("searchOnly") && sourceSession.isCurrent(invocation) &&
+                val isSearchOnly = payload.optBoolean("searchOnly")
+                if (isSearchOnly && sourceSession.isCurrent(invocation) &&
                     withContext(Dispatchers.Main.immediate) {
                         val stored = if (requestSiteKey.isNotBlank()) {
                             synchronized(warmDescriptors) { warmDescriptors[requestSiteKey] } ?: lastBrowse
@@ -809,6 +904,28 @@ internal class TvBoxSpiderBridge(context: Context) {
                     }) {
                     HerrinPlaybackDiagnosticJournal.record("SPIDER", "INITIALIZE_REUSED")
                     return@withLock SpiderResult.Ready(JSONObject().put("films", JSONArray()))
+                }
+                // Warming another site for searchOnly within an already-hydrated warehouse session
+                // must not bump sourceSession.epoch, or concurrent searches on sibling sites would cancel.
+                val warmAdd = isSearchOnly && withContext(Dispatchers.Main.immediate) {
+                    (authority == null || authority.configuration == configurationEpoch.get()) &&
+                        remote != null && hydratedGeneration == generation &&
+                        lastBrowse != null && sourceSession.isCurrent(invocation)
+                }
+                if (warmAdd) {
+                    val startGen = withContext(Dispatchers.Main.immediate) { generation }
+                    val result = sendRequest(operation, payload, invocation)
+                    if (result !is SpiderResult.Ready) return@withLock result
+                    return@withLock withContext(Dispatchers.Main.immediate) {
+                        if (startGen != generation || !sourceSession.isCurrent(invocation)) {
+                            SpiderResult.Failure("Spider 会话已结束或变化，已取消应用")
+                        } else {
+                            if (requestSiteKey.isNotBlank()) synchronized(warmDescriptors) {
+                                warmDescriptors[requestSiteKey] = payload.toString()
+                            }
+                            result
+                        }
+                    }
                 }
                 val started = withContext(Dispatchers.Main.immediate) {
                     if(authority!=null &&authority.configuration!=configurationEpoch.get())return@withContext null

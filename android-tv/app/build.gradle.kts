@@ -26,7 +26,31 @@ android {
     // a JitPack-produced AAR. Preserve its public Java ABI and consumer rules.
     sourceSets.getByName("main").java.srcDir("../vendor/sardine-android/src/main/java")
     sourceSets.getByName("main").assets.srcDir("../vendor/sardine-android/assets")
-    buildTypes.getByName("release").proguardFiles("../vendor/sardine-android/proguard-rules.pro")
+    buildTypes {
+        getByName("release") {
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+        // R8-optimized, non-debuggable performance build signed with the standard
+        // Android debug key (no committed secrets) so TV users can upgrade in-place
+        // over debug builds and evaluate full release-grade Compose frame pacing.
+        create("perf") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release", "debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+    }
     // Live provider tests are opt-in, only compiled when explicitly requested.
     // The ordinary 113-case TV suite never downloads or executes remote Spider code.
     if (project.providers.gradleProperty("herrinLiveSourceTest").orNull == "true") {

@@ -265,18 +265,48 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
 }
 
 internal object HerrinFilmIdentityMatch {
+    private val trailingSeason = Regex(
+        "(?i)(?:[\\s·._-]*)(?:第[一二三四五六七八九十百\\d]+(?:[-~至][一二三四五六七八九十百\\d]+)?[季部]|全[一二三四五六七八九十百\\d]+季|\\d+[-~至]\\d+季|season\\s*\\d+(?:\\s*[-~]\\s*\\d+)?|s0?\\d+(?:\\s*[-~]\\s*s?0?\\d+)?)$"
+    )
+
+    internal fun stripTrailingSeason(raw: String): String {
+        val cleaned = ArtworkTitle.searchQuery(raw).replace(trailingSeason, "").trim()
+        return cleaned.ifBlank { raw }
+    }
+
+    internal fun hasTrailingSeason(raw: String): Boolean =
+        trailingSeason.containsMatchIn(ArtworkTitle.searchQuery(raw))
+
     fun matches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
         if (request.mediaType != offer.mediaType) return false
         if (request.season != null && offer.season != null && request.season != offer.season) return false
         if (request.episode != null && offer.episode != null && request.episode != offer.episode) return false
         val requested = request.names.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        val offered = (listOf(offer.film.title) + offer.titleAliases)
-            .map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        if (requested.intersect(offered).isEmpty()) return false
+        val rawOffered = listOf(offer.film.title) + offer.titleAliases
+        val offered = rawOffered.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
+        var matchedBySeasonStrip = false
+        if (requested.intersect(offered).isEmpty()) {
+            if (request.mediaType == "tv" && request.season == null) {
+                val strippedOffered = rawOffered
+                    .filter(::hasTrailingSeason)
+                    .map { ArtworkTitle.normalize(stripTrailingSeason(it)) }
+                    .filter(String::isNotBlank)
+                    .toSet()
+                if (requested.intersect(strippedOffered).isEmpty()) return false
+                matchedBySeasonStrip = true
+            } else return false
+        }
         val requestedYear = request.year
         val sourceYear = offer.film.year.toIntOrNull()
-        if (requestedYear != null && sourceYear != null &&
-            kotlin.math.abs(requestedYear - sourceYear) > 1) return false
+        if (requestedYear != null && sourceYear != null) {
+            val yearOk = if (request.mediaType == "tv" && request.season == null &&
+                (matchedBySeasonStrip || rawOffered.any(::hasTrailingSeason))) {
+                sourceYear in (requestedYear - 1)..(requestedYear + 15)
+            } else {
+                kotlin.math.abs(requestedYear - sourceYear) <= 1
+            }
+            if (!yearOk) return false
+        }
         return true
     }
 

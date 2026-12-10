@@ -113,8 +113,19 @@ public final class NativeFongMiRoute {
             query = tail;
             uri = null;
         } else {
-            try { uri = new URI(source); } catch (Exception ignored) { return null; }
-            if (!isLoopback(uri)) return source;
+            URI parsed = null;
+            try { parsed = new URI(source); } catch (Exception ignored) { /* fallback authority check below */ }
+            if (parsed != null) {
+                if (!isLoopback(parsed)) return source;
+                uri = parsed;
+            } else {
+                // External URLs from Spider playerContent frequently contain unencoded
+                // Unicode, pipes, or brackets in query strings. Only loopback/proxy URLs
+                // require strict URI parsing and session capability binding.
+                String host = extractExternalHost(source);
+                if (host != null && !isLoopbackHost(host)) return source;
+                return null;
+            }
             if (!"/proxy".equals(uri.getRawPath())) return null;
             query = repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy);
         }
@@ -152,8 +163,17 @@ public final class NativeFongMiRoute {
             JSONObject root = new JSONObject(json);
             Object data = root.opt("url");
             if (data instanceof String) {
-                String next = mediaUrl((String) data, siteKey, proxy);
-                if (next == null) return null;
+                String rawUrl = ((String) data).trim();
+                String playUrl = root.optString("playUrl", "").trim();
+                String next = mediaUrl(rawUrl, siteKey, proxy);
+                if (next == null) {
+                    boolean parseWithPlayUrl = root.optInt("parse", 0) == 1 && !rawUrl.isEmpty() &&
+                        !rawUrl.contains("://") && !playUrl.isEmpty() &&
+                        hasMediaScheme(playUrl.startsWith("json:") ? playUrl.substring(5) : playUrl) &&
+                        !isLoopbackHost(extractExternalHost(playUrl.startsWith("json:") ? playUrl.substring(5) : playUrl));
+                    if (!parseWithPlayUrl) return null;
+                    next = rawUrl;
+                }
                 root.put("url", next);
             } else if (data instanceof JSONArray) {
                 JSONArray all = (JSONArray) data;
@@ -216,14 +236,49 @@ public final class NativeFongMiRoute {
 
     private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
         String value = source.trim();
+        if (value.startsWith("//") && value.length() > 4) value = "https:" + value;
         return hasMediaScheme(value) ? url(value, siteKey, proxy) : null;
     }
 
     private static boolean isLoopback(URI uri) {
         if (!"http".equalsIgnoreCase(uri.getScheme())) return false;
-        String host = uri.getHost();
-        return host != null && (host.equalsIgnoreCase("localhost") ||
-            host.equals("127.0.0.1") || host.equals("::1"));
+        return isLoopbackHost(uri.getHost());
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null) return false;
+        String clean = host.trim();
+        if (clean.startsWith("[") && clean.endsWith("]")) clean = clean.substring(1, clean.length() - 1);
+        return clean.equalsIgnoreCase("localhost") || clean.equals("127.0.0.1") ||
+            clean.equals("::1") || clean.equals("0:0:0:0:0:0:0:1") || clean.startsWith("127.");
+    }
+
+    private static String extractExternalHost(String source) {
+        int schemeEnd = source.indexOf("://");
+        if (schemeEnd <= 0) return null;
+        String scheme = source.substring(0, schemeEnd).toLowerCase(java.util.Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) return null;
+        int authStart = schemeEnd + 3;
+        if (authStart >= source.length()) return null;
+        int authEnd = source.length();
+        for (int i = authStart; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+        }
+        String authority = source.substring(authStart, authEnd);
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) authority = authority.substring(at + 1);
+        if (authority.isEmpty()) return null;
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            return close > 1 ? authority.substring(0, close + 1) : null;
+        }
+        int colon = authority.indexOf(':');
+        String host = colon >= 0 ? authority.substring(0, colon) : authority;
+        return host.isEmpty() ? null : host;
     }
 
     private static Map<String, String> parse(String query) {

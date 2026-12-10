@@ -77,7 +77,6 @@ internal object FongMiExoPlayerFactory {
         }
             .setEnableDecoderFallback(settings.platformDecoderFallback)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .experimentalSetEnableMediaCodecVideoRendererPrewarming(true)
         val selector = DefaultTrackSelector(appContext)
         selector.setParameters(selector.buildUponParameters().apply {
             setTunnelingEnabled(settings.tunneling)
@@ -112,7 +111,7 @@ internal object FongMiExoPlayerFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
         return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media))).apply {
-            setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+            setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(4) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                     val status = PlaybackFailureHints.causes(info.exception)
                         .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
@@ -134,8 +133,8 @@ internal object FongMiExoPlayerFactory {
         DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(media.allowHttpRedirects ||
                 tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(12_000)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
             .setDefaultRequestProperties(FongMiPlaybackItemSupport.extractHeaders(mediaItem(media)))
 
     fun mediaItem(media: PlaybackMedia, uri: String = media.uri,

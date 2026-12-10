@@ -1,0 +1,42 @@
+# Keep source file and line numbers for readable diagnostic crash traces.
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# CatVod / FongMi Spider runtime ABI: dynamically loaded DEX/JAR plugins invoke these classes directly.
+-keep class com.github.catvod.** { *; }
+-keep class com.fongmi.** { *; }
+-keep class tv.herrin.kernel.** { *; }
+-keep class tv.herrin.app.nativeplayback.** { *; }
+-keep class fi.iki.elonen.** { *; }
+
+# Keep HTTP, JSON, logging, Glide, and charset libraries that Spider JARs may resolve against host classpath.
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class com.orhanobut.logger.** { *; }
+-keep class org.mozilla.universalchardet.** { *; }
+-keep class com.google.zxing.** { *; }
+
+# Keep Media3 + Jellyfin FFmpeg native JNI bridges and extension renderers.
+-keep class org.jellyfin.media3.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keep class androidx.media3.exoplayer.** { *; }
+
+# Keep SMBJ / BouncyCastle / ASN.1 reflection classes.
+-keep class com.hierynomus.** { *; }
+-keep class net.engio.** { *; }
+-dontwarn com.hierynomus.**
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**
+-dontwarn java.lang.management.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.codehaus.mojo.**
+-dontwarn com.sun.jna.**
+-dontwarn okio.**
+-dontwarn com.google.errorprone.**
+-dontwarn com.google.j2objc.**
+-dontwarn org.checkerframework.**
+-dontwarn org.slf4j.**
+-dontwarn kotlin.annotations.**

@@ -653,6 +653,11 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         a.key == b.key && a.spiderApi == b.spiderApi && a.scriptApi == b.scriptApi &&
             a.jar == b.jar && a.extension == b.extension && a.headers == b.headers && a.click == b.click
 
+    fun hasWarmSite(siteKey: String): Boolean = synchronized(lifecycle) {
+        val grant = activeGrant ?: localOriginSecret
+        warmPool.findBySite(siteKey, grant) != null
+    }
+
     fun activateWarmSiteForIpc(siteKey: String): Boolean = synchronized(lifecycle) {
         val grant = activeGrant ?: localOriginSecret
         val slot = warmPool.findBySite(siteKey, grant) ?: return@synchronized false
@@ -660,6 +665,47 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = siteKey,
             evidence = JSONObject().put("poolSize", warmPool.size()))
         true
+    }
+
+    internal data class SearchExecutionResult(
+        val films: List<Film>,
+        val rawCount: Int,
+        val quick: Boolean
+    )
+
+    /**
+     * Executes searchContent directly against a site's warmed Spider slot without
+     * mutating the global active slot, enabling safe bounded concurrent searches.
+     */
+    fun searchWarmSiteBlocking(site: TvBoxSite, query: String): SpiderResult<SearchExecutionResult> {
+        val keyword = query.trim().take(120)
+        if (keyword.length < 2) return SpiderResult.Failure("搜索关键词太短")
+        val slot = synchronized(lifecycle) {
+            val grant = activeGrant ?: localOriginSecret
+            warmPool.findBySite(site.key, grant)
+        } ?: return SpiderResult.Failure("Spider 站点尚未就绪")
+        return try {
+            val invocation = SpiderSearchInvocation.execute(site.quickSearch == 1 && site.searchable != 0) { quick ->
+                slot.spider.searchContent(keyword, quick)
+            }
+            val response = invocation.body
+            SpiderSearchTrace.record(context, slot.spider, site, keyword.length, invocation)
+            val root = SpiderVodCodec.searchRoot(response)
+            val films = SpiderVodCodec.listing(response, site).map(slot.authority::sign)
+            val rawCount = root.getJSONArray("list").length()
+            DiscoveryProtocolTrace.record(
+                site.key,
+                if (invocation.quick) "SPIDER_SEARCH_QUICK" else "SPIDER_SEARCH_FALSE",
+                rawCount,
+                films.size,
+                keyword
+            )
+            SpiderResult.Ready(SearchExecutionResult(films, rawCount, invocation.quick))
+        } catch (exception: Exception) {
+            SpiderResult.Failure("Spider 站点执行失败：" + SpiderFailureDetails.message(exception))
+        } catch (error: LinkageError) {
+            SpiderResult.Failure("Spider 插件不兼容：" + SpiderFailureDetails.message(error))
+        }
     }
 
     /** A late factory owns its locals, never a newer session's global bridge. */

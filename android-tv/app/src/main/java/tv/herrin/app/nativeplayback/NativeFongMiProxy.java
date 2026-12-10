@@ -208,7 +208,14 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         }
         try {
             String requestSite = selectedSite != null ? selectedSite : siteKey;
-            Object[] response = rewriteHls(callback.proxy(params), session.getHeaders(), supplied,
+            Object[] upstream;
+            try {
+                upstream = callback.proxy(params);
+            } catch (IOException transientFailure) {
+                // Retry once on stale pooled upstream socket / transient reset for idempotent GET/HEAD.
+                upstream = callback.proxy(new LinkedHashMap<>(params));
+            }
+            Object[] response = rewriteHls(upstream, session.getHeaders(), supplied,
                 session.getMethod() == Method.HEAD, requestSite);
             if (!validToken(supplied)) {
                 // An in-flight callback must not return a playlist signed for the new player.
@@ -326,20 +333,25 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         boolean identifiedHls = preview.startsWith("#EXTM3U");
         String previewLower = preview.toLowerCase(java.util.Locale.ROOT);
         if (!declared && !identifiedHls) {
-            boolean html = previewLower.startsWith("<!doctype") || previewLower.startsWith("<html");
-            boolean json = preview.startsWith("{") || preview.startsWith("[");
-            boolean xmlError = (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
+            // Encrypted HLS segments or raw 16-byte AES keys can begin with '{' or '[' by chance.
+            // Only classify the response as a disguised text/JSON/HTML error if the peeked bytes
+            // actually look like printable text (no NUL or binary control bytes).
+            boolean printableText = looksLikePrintableText(first, offset, count);
+            boolean html = printableText && (previewLower.startsWith("<!doctype") || previewLower.startsWith("<html"));
+            boolean json = printableText && (preview.startsWith("{") || preview.startsWith("[")) &&
+                (preview.contains("\"") || preview.contains(":"));
+            boolean xmlError = printableText && (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
                 !preview.contains("<MPD");
-            boolean textError = previewLower.startsWith("forbidden") ||
+            boolean textError = printableText && (previewLower.startsWith("forbidden") ||
                 previewLower.startsWith("access denied") ||
-                (previewLower.startsWith("error") && preview.length() < 256);
+                (previewLower.startsWith("error") && preview.length() < 256));
             if (html || json || xmlError || textError) {
                 probe.close();
                 diagnosticFailure(html ? "PROXY_BODY_HTML" : json ? "PROXY_BODY_JSON"
                     : xmlError ? "PROXY_BODY_XML_ERROR" : "PROXY_BODY_TEXT_ERROR");
                 throw new IOException("Proxy upstream returned non-media error payload");
             }
-            String singleRef = NativeFongMiHls.singleReference(preview);
+            String singleRef = printableText ? NativeFongMiHls.singleReference(preview) : null;
             if (singleRef == null || manifestResolver == null) {
                 Object[] copy = response.clone();
                 copy[2] = probe;
@@ -380,6 +392,17 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         copy[1] = "application/vnd.apple.mpegurl";
         copy[2] = new ByteArrayInputStream(rewritten.getBytes(StandardCharsets.UTF_8));
         return copy;
+    }
+
+    private static boolean looksLikePrintableText(byte[] bytes, int offset, int size) {
+        if (offset >= size) return false;
+        int checked = Math.min(size, offset + 256);
+        for (int i = offset; i < checked; i++) {
+            int b = bytes[i] & 0xFF;
+            if (b == 0) return false;
+            if (b < 0x20 && b != '\t' && b != '\r' && b != '\n') return false;
+        }
+        return true;
     }
 
     private static boolean looksLikeBinaryContainer(byte[] bytes, int size) {

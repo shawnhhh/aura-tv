@@ -26,10 +26,13 @@ internal class HerrinTvBoxSpiderSource(
         val found = linkedMapOf<String, HerrinSourceMovie>()
         var completedQueries = 0
         var failedQueries = false
-        for (name in identity.names.map(ArtworkTitle::searchQuery).filter { it.trim().length >= 2 }
-            .distinctBy(ArtworkTitle::normalize)) {
+        val queries = identity.names.map(ArtworkTitle::searchQuery).filter { it.trim().length >= 2 }
+            .distinctBy(ArtworkTitle::normalize).take(2)
+        for (name in queries) {
             SpiderDiscoveryTurn.beforeRequest()
-            val search = bridge.search(site, name)
+            val search = kotlinx.coroutines.withContext(SpiderRequestBudget(8_000L)) {
+                bridge.search(site, name)
+            }
             if (search is SpiderResult.Failure) {
                 failedQueries = true
                 continue

@@ -31,12 +31,11 @@ internal object WordmarkMotion {
     // Before this point the feathered mask is still crossing the gap between
     // the central glyphs. Schedule the Compose handoff after that draw.
     const val FIRST_GLYPHS_MS = 320f
-    // Protect the most sensitive opening part of the reveal from constructing
-    // the large home composition. Lightweight preference/text IO still starts
-    // independently; the home remains prepared behind the startup curtain.
-    // Keep preparation inside the established early-reveal (850ms) contract.
-    // This is a scheduling bound, not a measured physical-TV optimum.
-    const val HOME_PREPARE_MS = 600f
+    // Protect the entire opening reveal (0..2250ms) from constructing the large
+    // home composition on the main thread. Lightweight preference/cache IO runs
+    // in parallel on Dispatchers.IO; home still mounts behind the splash curtain
+    // during the brightening/breathing window before MIN_READY_MS (3400ms).
+    const val HOME_PREPARE_MS = REVEAL_MS
     // V13 revised: the *entire* wordmark first feathers in at a comfortable
     // brightness; only after 2250ms may any letter begin to grow brighter.
     // Smoothly brighten to white, then keep the 2400ms breathing wave alive.

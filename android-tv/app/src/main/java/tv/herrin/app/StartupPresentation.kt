@@ -74,10 +74,14 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
                 val preferences = async { stage("PREFERENCES_PREPARED") {
                     Preferences(context).apply { tmdbReadToken }
                 } }
+                val cacheWarm = async {
+                    runCatching { HerrinDiscoveryCache.shared(context) }
+                }
                 val prefs = preferences.await()
                 val reduced = prefs.reducedMotion
                 val allowSkip = context.getSharedPreferences("herrin", 0).getBoolean("startup_v13_completed", false)
                 val systemReduced = android.provider.Settings.Global.getFloat(motionResolver, animationScale, 1f) == 0f
+                cacheWarm.await()
                 Triple(profiles.await(), prefs, Triple(reduced, allowSkip, systemReduced))
             }
         }
@@ -112,9 +116,9 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
     }
     LaunchedEffect(state.prepareHome, state.preferences) {
         if (state.prepareHome && state.preferences != null) {
-            // onVisible admits home construction after the branding layer is
-            // mounted. Yield a frame before releasing its network effects;
-            // waiting for showing=false would serialize all I/O after splash.
+            // Let the newly mounted Home commit two clean frames before releasing
+            // background network/catalog effects so the curtain stays smooth.
+            withFrameNanos { }
             withFrameNanos { }
             state.networkReady = true
             StartupTiming.networkStart()

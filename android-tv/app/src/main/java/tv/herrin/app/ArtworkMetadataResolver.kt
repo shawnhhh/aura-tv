@@ -35,7 +35,7 @@ internal data class ArtworkIdentity(val title: String, val year: String?, val me
 
 internal object ArtworkTitle {
     private val punctuation = Regex("[^\\p{L}\\p{N}]+")
-    private val technical = "(?:2160[Pp]|1080[Pp]|720[Pp]|[48][Kk]|[Hh][Dd][Rr](?:10\\+?)?|[Dd]olby[ ._-]?[Vv]ision|[Dd][Vv]|杜比视界|杜比|蓝光|超清|高清|国语中字|国语|国配|粤语|双语|中文字幕|中字|字幕|无字幕|简繁|内嵌字幕|[Ww][Ee][Bb][- ]?[Dd][Ll]|[Bb][Dd][Rr]ip|[Bb][Dd]|[Hh][Dd]|[Hh]\\.?26[45]|[Xx]26[45]|[Hh][Ee][Vv][Cc]|[Aa][Aa][Cc]|[Dd][Tt][Ss]|[Aa][Tt][Mm][Oo][Ss]|完整版|完结|全集|更新至?\\d+集)"
+    private val technical = "(?:2160[Pp]|1080[Pp]|720[Pp]|[48][Kk]|[Hh][Dd][Rr](?:10\\+?)?|[Dd]olby[ ._-]?[Vv]ision|[Dd][Vv]|杜比视界|杜比|蓝光|超清|高清|高码|原盘|臻彩|60帧|60[Ff][Pp][Ss]|高帧率|无删减|未删减|导演剪辑版|加长版|典藏版|修复版|中英双字|中英字幕|双语字幕|简繁中字|简中|繁中|特效字幕|国语中字|国语|国配|粤语|双语|中文字幕|中字|字幕|无字幕|内嵌字幕|[Ww][Ee][Bb][- ]?[Dd][Ll]|[Bb][Dd][Rr]ip|[Rr][Ee][Mm][Uu][Xx]|[Bb][Dd]|[Hh][Dd]|[Hh]\\.?26[45]|[Xx]26[45]|[Hh][Ee][Vv][Cc]|[Aa][Aa][Cc]|[Dd][Tt][Ss]|[Aa][Tt][Mm][Oo][Ss]|阿里云盘|百度网盘|夸克网盘|夸克|阿里|百度|迅雷|天翼|网盘|合集|完整版|完结|全集|更新至?\\d+集)"
     private val brackets = Regex("[\\[【(（]([^\\]】)）]{1,100})[\\]】)）]")
     private val tag = Regex("(?i)(?<![\\p{L}\\p{N}])$technical(?![\\p{L}\\p{N}])")
     // Source filenames often concatenate flags without separators:
@@ -43,8 +43,9 @@ internal object ArtworkTitle {
     // Strip only known complete technical suffix tokens, never arbitrary words.
     private val bareTechnical = Regex(technical)
     private val trailingTechnical = Regex("(?:$technical)$")
-    private val trailingChineseTag = Regex("(?:国语中字|国语|粤语|国配|中文字幕|中字|无字幕|内嵌字幕|杜比视界|超清|高清|蓝光|完整版|全集|完结)$")
+    private val trailingChineseTag = Regex("(?:国语中字|国语|粤语|国配|中英双字|中英字幕|双语字幕|简繁中字|中文字幕|中字|无字幕|内嵌字幕|特效字幕|杜比视界|超清|高清|高码|原盘|蓝光|无删减|未删减|完整版|导演剪辑版|加长版|典藏版|修复版|合集|全集|完结|夸克|阿里|百度|迅雷|网盘)$")
     private val separatedYear = Regex("(?<![\\p{L}\\p{N}])((?:19|20)\\d{2})(?![\\p{L}\\p{N}])")
+    private val genericCloudBucket = Regex("(?:夸克|阿里|百度|迅雷|天翼|网盘|玩偶|资源|合集|推荐|首页|4[Kk]|原盘|高码)")
 
     fun identify(film: Film): ArtworkIdentity {
         val raw = Normalizer.normalize(film.title.trim(), Normalizer.Form.NFKC)
@@ -56,9 +57,10 @@ internal object ArtworkTitle {
         val type = when {
             film.category in listOf("电影", "纪录片") -> "movie"
             film.category in listOf("剧集", "电视剧", "动漫", "动画", "综艺") -> "tv"
+            film.category.contains("剧") || film.category.equals("tv", true) || film.episodes > 1 -> "tv"
+            genericCloudBucket.containsMatchIn(film.category) -> null
             film.category.contains("电影") || film.category.equals("movie", true) ||
                 film.category.endsWith("片") -> "movie"
-            film.category.contains("剧") || film.category.equals("tv", true) || film.episodes > 1 -> "tv"
             else -> null
         }
         return ArtworkIdentity(searchQuery(raw), year, type)

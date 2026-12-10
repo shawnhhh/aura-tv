@@ -53,27 +53,38 @@ import java.security.MessageDigest
 private fun Film.isOriginalDemo() = id in setOf("orbit", "tide", "dawn", "night", "return", "blue") &&
     artworkUrl == null && backdropUrl == null
 
+private val HeroFallbackGradient = Brush.linearGradient(
+    listOf(Color(0xFF1D2B40), Color(0xFF060910), Color(0xFF111827))
+)
+private val HeroPortraitScrim = Brush.horizontalGradient(
+    0.0f to Color(0xE9080C13), 0.7f to Color(0x4D080C13),
+    1.0f to Color(0x50080C13)
+)
+private val PosterPlaceholderGradient = Brush.linearGradient(
+    listOf(Color(0xFF192637), Color(0xFF0A1019))
+)
+
 @Composable
 fun FilmArtwork(film: Film, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val poster = rememberAuthorizedPoster(film, hero = true)
+    val initiallyReady = remember(film.id) { poster != null }
     val posterAlpha by animateFloatAsState(if (poster == null) 0f else 1f,
-        animationSpec = tween(280), label = "poster-fade-in")
+        animationSpec = if (initiallyReady) snap() else tween(220), label = "poster-fade-in")
     // External titles without an image show a neutral backdrop, not a
     // misleading demo movie photo. No preferences I/O during every frame.
     val hasExternalImage = !film.isOriginalDemo() ||
         film.artworkUrl != null || film.backdropUrl != null
-    val bundled=if(!hasExternalImage)rememberBundledArtwork(film.artwork) else null
+    val bundled = if (!hasExternalImage) rememberBundledArtwork(film.artwork) else null
+    val bundledImage = remember(bundled) { bundled?.asImageBitmap() }
+    val posterImage = remember(poster) { poster?.asImageBitmap() }
     Box(modifier, contentAlignment = Alignment.CenterEnd) {
-        if (bundled!=null) Image(bundled.asImageBitmap(), film.title,
+        if (bundledImage != null) Image(bundledImage, film.title,
             Modifier.fillMaxSize(), contentScale = contentScale)
-        else Box(Modifier.fillMaxSize().background(Brush.linearGradient(
-            listOf(Color(0xFF1D2B40), Color(0xFF060910), Color(0xFF111827)))))
-        if (poster != null) {
-            val bitmap = poster.asImageBitmap()
+        else Box(Modifier.fillMaxSize().background(HeroFallbackGradient))
+        if (poster != null && posterImage != null) {
             if (poster.width >= 960 && poster.width.toFloat() / poster.height >= 1.28f) {
                 // A real wide backdrop can safely fill the television viewport.
-                Image(bitmap, film.title, Modifier.fillMaxSize().graphicsLayer {
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                Image(posterImage, film.title, Modifier.fillMaxSize().graphicsLayer {
                     alpha = posterAlpha
                 },
                     contentScale = ContentScale.Crop)
@@ -82,12 +93,10 @@ fun FilmArtwork(film: Film, modifier: Modifier, contentScale: ContentScale = Con
                 // offscreen GPU pass (especially at 4K). Dim the same source
                 // instead: retain image-specific ambience without blocking
                 // remote-focus feedback or stretching the portrait foreground.
-                Image(bitmap, null, Modifier.fillMaxSize(),
+                Image(posterImage, null, Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop, alpha = 0.16f * posterAlpha)
-                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                    0.0f to Color(0xE9080C13), 0.7f to Color(0x4D080C13),
-                    1.0f to Color(0x50080C13))))
-                Image(bitmap, film.title, Modifier.fillMaxWidth(0.58f).fillMaxHeight(0.90f),
+                Box(Modifier.fillMaxSize().background(HeroPortraitScrim))
+                Image(posterImage, film.title, Modifier.fillMaxWidth(0.58f).fillMaxHeight(0.90f),
                     contentScale = ContentScale.Fit, alpha = 0.72f * posterAlpha)
             }
         }
@@ -105,15 +114,18 @@ fun PosterArtwork(film: Film, modifier: Modifier, reduced: Boolean = false) {
     // Constant-time presentation identity. Avoid SharedPreferences lookups
     // during focus/scroll recompositions across dozens of poster cards.
     val remoteArtwork = !film.isOriginalDemo() || !film.artworkUrl.isNullOrBlank()
-    val bundled=if(!remoteArtwork)rememberBundledArtwork(film.artwork) else null
+    val bundled = if (!remoteArtwork) rememberBundledArtwork(film.artwork) else null
+    val bundledImage = remember(bundled) { bundled?.asImageBitmap() }
+    val posterImage = remember(poster) { poster?.asImageBitmap() }
+    val initiallyReady = remember(film.id) { poster != null }
     val posterAlpha by animateFloatAsState(if (poster == null) 0f else 1f,
-        animationSpec = if (reduced) snap() else tween(120), label = "card-poster-fade")
+        animationSpec = if (reduced || initiallyReady) snap() else tween(120), label = "card-poster-fade")
     Box(modifier, contentAlignment = Alignment.Center) {
         if (remoteArtwork) {
             // Source images load asynchronously. Never impersonate a real title
             // with one of HERRIN's unrelated original demo-film photographs.
             Box(Modifier.fillMaxSize().testTag("poster-source-placeholder")
-                .background(Brush.linearGradient(listOf(Color(0xFF192637), Color(0xFF0A1019)))),
+                .background(PosterPlaceholderGradient),
                 contentAlignment = Alignment.Center) {
                 Text("H", fontSize = 22.sp, fontWeight = FontWeight.Light,
                     color = Color(0x708BA0B8))
@@ -121,17 +133,16 @@ fun PosterArtwork(film: Film, modifier: Modifier, reduced: Boolean = false) {
         } else {
             // Every small-card artwork viewport is edge-to-edge, including
             // bundled offline demo images. No fit/margin/dimmed letterbox.
-            if(bundled!=null)Image(bundled.asImageBitmap(), film.title,
+            if (bundledImage != null) Image(bundledImage, film.title,
                 Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        if (poster != null) {
+        if (posterImage != null) {
             // Fill the entire 217 x 116 dp card; title and release date
             // now overlay its bottom gradient in Poster(), with no opaque footer.
             // Crop from the centre rather than distorting image proportions.
-            val drawReported = remember(poster) { booleanArrayOf(false) }
-            Image(poster.asImageBitmap(), film.title,
+            val drawReported = remember(posterImage) { booleanArrayOf(false) }
+            Image(posterImage, film.title,
                 Modifier.fillMaxSize().graphicsLayer {
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
                     alpha = posterAlpha
                 }.drawWithContent {
                     drawContent()

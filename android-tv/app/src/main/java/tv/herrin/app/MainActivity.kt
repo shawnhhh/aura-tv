@@ -459,7 +459,6 @@ private fun TvHeaderIconButton(
 private fun TvNavTabs(
     category: String,
     isSearch: Boolean,
-    focusId: String,
     reducedMotion: Boolean,
     downTarget: FocusRequester?,
     requester: (String) -> FocusRequester,
@@ -1301,6 +1300,9 @@ private fun Herrin(startup: StartupPresentation) {
         if (startup.diagnostics) { settingsTvBoxOnly = false; screen = "settings" }
     }
     val playbackScene = screen == "player" || screen == "live-player"
+    LaunchedEffect(playbackScene) {
+        tmdbState.sourceDiscoveries.values.forEach { it.spiderPaused = playbackScene }
+    }
     LaunchedEffect(playbackScene, startup.showing) {
         val activity = context as? ComponentActivity ?: return@LaunchedEffect
         // Only scene boundaries change hints; episode/line changes never toggle the display mode.
@@ -1342,7 +1344,7 @@ private fun Herrin(startup: StartupPresentation) {
             }
         }
     }
-    var focusId by rememberSaveable { mutableStateOf("nav-首页") }
+    var focusId by rememberFocusIdTracker("nav-首页", { screen }, { category })
     var pendingToolbarFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var returnScreen by rememberSaveable { mutableStateOf("browse") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -2070,7 +2072,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 warehouseNodes(origin, owner, owner.sites.filter { it.apiUrl != null && it.searchable != 0 }
                                     .map { Triple(origin, it, owner) })
                             }, emit = emit)
-                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot)) { snapshot ->
+                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot), spiderConcurrency = 4) { snapshot ->
                     withContext(Dispatchers.Main.immediate) {
                         if(searchTicket == tmdbState.tmdbSearchGeneration.get() && filmId == targetId && tmdbState.tmdbLookupEpoch == lookupEpoch && personalSourceConfigEpoch == configEpoch && tvBoxSingle === currentTvbox && snapshot.revision == planRevision) {
                             val previous = tmdbState.discoveredSources[targetId]
@@ -3853,7 +3855,7 @@ private fun Herrin(startup: StartupPresentation) {
             else -> back()
         }
     }
-    LaunchedEffect(screen, category, focusId) {
+    LaunchedEffect(screen, category) {
         RuntimeDiagnostics.record("FOCUS", "VISIBLE_TARGET", identity = "$screen:$category:$focusId")
     }
     LaunchedEffect(screen, splash, category) {
@@ -3922,14 +3924,8 @@ private fun Herrin(startup: StartupPresentation) {
                     reduced = reduceMotion, modifier = Modifier.fillMaxSize())
             }
             // Cinematic image stays full-bleed. Scrims protect legibility without flattening the artwork.
-            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                0.0f to Color(0xEA05080D), 0.36f to Color(0xBD060A11),
-                0.68f to Color(0x32060911), 1.0f to Color(0x10060911)
-            )))
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                0.0f to Color(0x7C05070B), 0.17f to Color.Transparent,
-                0.54f to Color(0x2105070B), 1.0f to Color(0xF606080B)
-            )))
+            Box(Modifier.fillMaxSize().background(HeroHorizontalScrimBrush))
+            Box(Modifier.fillMaxSize().background(HeroVerticalScrimBrush))
         }
         // Standalone Compose method: keep Herrin() below JVM 64-KiB limit.
         @Composable fun renderFacetScreen() {
@@ -4175,7 +4171,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 color = Color(0xE4F0F2F6))
                         }
                         Box(Modifier.align(Alignment.Center)) {
-                            TvNavTabs(category, isSearch, focusId, reduceMotion, headerDownTarget,
+                            TvNavTabs(category, isSearch, reduceMotion, headerDownTarget,
                             { id -> requester(id) },
                             onFocus = { tmdbBrowseState.focus(null); focusId = it },
                             onSelect = { selected ->
@@ -6630,10 +6626,7 @@ internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: (
             PosterArtwork(film, Modifier.fillMaxSize(), reduced)
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(75.dp)
-            .background(Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.40f to Color(0x66070C14),
-                1.0f to Color(0xF0080D16))))
+            .background(PosterBottomScrimBrush))
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             .padding(start = 10.dp, end = 10.dp,
                 bottom = if (progress != null) 9.dp else 7.dp),
@@ -6666,6 +6659,20 @@ internal fun Poster(film: Film, modifier: Modifier, reduced: Boolean, onFocus: (
             fontWeight = FontWeight.SemiBold, color = Color.White)
     }
 }
+
+private val HeroHorizontalScrimBrush = Brush.horizontalGradient(
+    0.0f to Color(0xEA05080D), 0.36f to Color(0xBD060A11),
+    0.68f to Color(0x32060911), 1.0f to Color(0x10060911)
+)
+private val HeroVerticalScrimBrush = Brush.verticalGradient(
+    0.0f to Color(0x7C05070B), 0.17f to Color.Transparent,
+    0.54f to Color(0x2105070B), 1.0f to Color(0xF606080B)
+)
+private val PosterBottomScrimBrush = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.40f to Color(0x66070C14),
+    1.0f to Color(0xF0080D16)
+)
 
 @Composable
 private fun posterFocusLift(focused: State<Boolean>, reduced: Boolean): State<Float> =

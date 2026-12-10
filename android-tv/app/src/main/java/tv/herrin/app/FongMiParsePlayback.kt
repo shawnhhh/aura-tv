@@ -100,7 +100,10 @@ internal object FongMiParsePlayback {
             val direct = SpiderVodCodec.player(playerContent, allowHttp, siteHeaders)
             if (direct is PlaybackResult.Ready) return direct
         }
-        if (TvBoxUrl.normalize(result.url.v(), allowHttp) == null)
+        val combinedTarget = if (result.playUrl.isNotBlank())
+            result.playUrl.removePrefix("json:") + result.url.v() else result.url.v()
+        if (TvBoxUrl.normalize(result.url.v(), allowHttp) == null &&
+            TvBoxUrl.normalize(combinedTarget, allowHttp) == null)
             return PlaybackResult.Unavailable("PARSE_INVALID_URL：待解析地址无效")
         return coroutineScope {
             val browserScope = CoroutineScope(SupervisorJob(coroutineContext[Job]) + Dispatchers.Main.immediate)

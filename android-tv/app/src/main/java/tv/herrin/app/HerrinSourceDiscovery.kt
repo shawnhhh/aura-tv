@@ -253,7 +253,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
     suspend fun search(revision: String, nodes: List<Node>, preferred: String?,
         spiderLock: Mutex, diagnose: (SourceSearchEvent) -> Unit = {},
         expand: (suspend (suspend (List<Node>) -> Unit) -> Int)? = null,
-        work: String? = null, publish: suspend (Snapshot) -> Unit) {
+        work: String? = null, spiderConcurrency: Int = 1, publish: suspend (Snapshot) -> Unit) {
         val ticket = version.incrementAndGet()
         val startedAt = System.nanoTime()
         runs.withLock {
@@ -290,18 +290,34 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         deliver()
         val cmsSlots = Semaphore(6)
         val detailSlots = Semaphore(4)
+        val spiderSlots = Semaphore(spiderConcurrency.coerceIn(1, 4))
         val attempted = java.util.concurrent.atomic.AtomicInteger()
         val cacheReused = java.util.concurrent.atomic.AtomicInteger()
         suspend fun spiderOperation(block: suspend () -> Unit) {
             while (true) {
                 spiderPause.first { !it }
-                val executed = spiderLock.withLock {
-                    if (spiderPaused) false else try {
-                        withContext(SpiderDiscoveryTurn { spiderPaused }) { block() }
-                        true
-                    } catch (_: SpiderDiscoveryTurn.Yield) {
-                        RuntimeDiagnostics.record("DETAIL", "NODE_BACKGROUND_YIELDED")
-                        false
+                val executed = if (spiderConcurrency <= 1) {
+                    spiderLock.withLock {
+                        if (spiderPaused) false else try {
+                            withContext(SpiderDiscoveryTurn { spiderPaused }) { block() }
+                            true
+                        } catch (_: SpiderDiscoveryTurn.Yield) {
+                            RuntimeDiagnostics.record("DETAIL", "NODE_BACKGROUND_YIELDED")
+                            false
+                        }
+                    }
+                } else {
+                    // Verify playback does not currently hold spiderLock, then run up to
+                    // spiderConcurrency independent Spider sites concurrently.
+                    spiderLock.withLock { }
+                    if (spiderPaused) false else spiderSlots.withPermit {
+                        if (spiderPaused) false else try {
+                            withContext(SpiderDiscoveryTurn { spiderPaused }) { block() }
+                            true
+                        } catch (_: SpiderDiscoveryTurn.Yield) {
+                            RuntimeDiagnostics.record("DETAIL", "NODE_BACKGROUND_YIELDED")
+                            false
+                        }
                     }
                 }
                 if (executed) return
