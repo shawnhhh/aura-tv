@@ -1,65 +1,48 @@
 package tv.herrin.app
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.platform.testTag
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.focusable
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import android.view.KeyEvent
-import androidx.media3.session.MediaSession
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.key
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
-import androidx.media3.common.Tracks
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * M2: real Android TV playback for an explicitly configured, licensed HTTPS test stream.
@@ -101,42 +84,29 @@ fun AuthorizedPlaybackPanel(
     // effects, focus nodes and native surfaces. No outgoing resource can be
     // retained in a slot that now represents another episode or line.
     key(media.kernelPlayback?.session ?: media) {
-        AuthorizedPlaybackSession(media, onPlayer, startPositionMs, onPlaybackProgress,
-            onMediaSpecDetected, isLive, onLiveMenu, focusRestoreEpoch,
-            onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource, onFailure, onBack,
-            testDiagnostics, recoverySession, onNextEpisode, onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack,
-            skipIntroMetadata, subtitleOriginalTitle, showBackExitHint)
+        AuthorizedPlaybackSession(
+            AuthorizedPlaybackParams(
+                media, onPlayer, startPositionMs, onPlaybackProgress,
+                onMediaSpecDetected, isLive, onLiveMenu, focusRestoreEpoch,
+                onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource,
+                onFailure, onBack, testDiagnostics, recoverySession, onNextEpisode,
+                onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack,
+                skipIntroMetadata, subtitleOriginalTitle, showBackExitHint
+            )
+        )
     }
 }
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 @Composable
-private fun AuthorizedPlaybackSession(
-    media: PlaybackMedia,
-    onPlayer: (ExoPlayer) -> Unit,
-    startPositionMs: Long,
-    onPlaybackProgress: (Long, Long, Boolean) -> Unit,
-    onMediaSpecDetected: (VerifiedStreamSpec) -> Unit,
-    isLive: Boolean,
-    onLiveMenu: () -> Unit,
-    focusRestoreEpoch: Int,
-    onLineSelection: (() -> Unit)?,
-    onEpisodeSelection: (() -> Unit)?,
-    onRefreshSource: (() -> Unit)?,
-    onTryOtherSource: (() -> Unit)?,
-    onFailure: (() -> Unit)?,
-    onBack: () -> Unit,
-    testDiagnostics: Boolean,
-    recoverySession: FongMiPlaybackRecovery.Session,
-    onNextEpisode: (() -> Unit)?,
-    onPreviousEpisode: (() -> Unit)?,
-    externalPanelOpen: Boolean,
-    onRetryMedia: (() -> Unit)?,
-    onRemoteBack: ((Long?, () -> Unit) -> Unit)?,
-    skipIntroMetadata: SkipIntroMetadata?,
-    subtitleOriginalTitle: String,
-    showBackExitHint: Boolean
-) {
+private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
+    val media = params.media
+    val isLive = params.isLive
+    val testDiagnostics = params.testDiagnostics
+    val startPositionMs = params.startPositionMs
+    val focusRestoreEpoch = params.focusRestoreEpoch
+    val externalPanelOpen = params.externalPanelOpen
+    val skipIntroMetadata = params.skipIntroMetadata
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val viewportMode = PlaybackViewportMode.FIT
@@ -212,12 +182,12 @@ private fun AuthorizedPlaybackSession(
     // Keep updates within one media session, while retaining the old session's
     // callbacks until its DisposableEffect has persisted and released its player.
     // A single shared State would route old onDispose progress into the new episode.
-    val latestFailure by rememberUpdatedState(onFailure)
+    val latestFailure by rememberUpdatedState(params.onFailure)
     LaunchedEffect(errorMessage != null) {
         if (errorMessage != null) latestFailure?.invoke()
     }
-    val latestProgressCallback by rememberUpdatedState(onPlaybackProgress)
-    val latestMediaSpecCallback by rememberUpdatedState(onMediaSpecDetected)
+    val latestProgressCallback by rememberUpdatedState(params.onPlaybackProgress)
+    val latestMediaSpecCallback by rememberUpdatedState(params.onMediaSpecDetected)
     val declaredInitialMime = remember(media) { PlaybackFormatRetry.candidateMime(media.uri, 0, media.declaredMime) }
     var initialMime by remember(media) { mutableStateOf(declaredInitialMime) }
     var formatRetryAttempted by remember(media) { mutableStateOf(false) }
@@ -367,7 +337,7 @@ private fun AuthorizedPlaybackSession(
         latestProgressCallback(player.currentPosition.coerceAtLeast(0L), duration,
             player.playbackState == Player.STATE_ENDED)
     }
-    val latestNextEpisode by rememberUpdatedState(onNextEpisode)
+    val latestNextEpisode by rememberUpdatedState(params.onNextEpisode)
     var endHandled by remember(player) { mutableStateOf(false) }
     LaunchedEffect(player, playbackState) {
         if (playbackState == Player.STATE_ENDED && !endHandled) {
@@ -377,8 +347,9 @@ private fun AuthorizedPlaybackSession(
         }
     }
     fun retryPlayback() {
-        if (onRetryMedia != null) {
-            onRetryMedia()
+        val retryMedia = params.onRetryMedia
+        if (retryMedia != null) {
+            retryMedia()
             return
         }
         val resumePosition = player.currentPosition.coerceAtLeast(0L)
@@ -554,7 +525,7 @@ private fun AuthorizedPlaybackSession(
     // callbacks. A transition must never leave an observer holding a player
     // created by an outgoing or abandoned composition.
     SideEffect {
-        (player as? ExoPlayer)?.let(onPlayer)
+        (player as? ExoPlayer)?.let(params.onPlayer)
         if (playback.whole) currentMediaSession?.setPlayer(player)
     }
     LaunchedEffect(playback, media.kernelPlayback, if (playback.whole) media.diagnosticSessionId else null) {
@@ -601,7 +572,8 @@ private fun AuthorizedPlaybackSession(
     fun requestBack(source: String, physicalKey: Long? = null, closePanel: (() -> Unit)? = null) {
         if (playback.isClosed) return
         if (skipIntroVisible) introDismissed = true
-        if (onRemoteBack != null) {
+        val remoteBack = params.onRemoteBack
+        if (remoteBack != null) {
             resetHoldSeek()
             val modalClose: (() -> Unit)? = when {
                 closePanel != null -> closePanel
@@ -611,7 +583,7 @@ private fun AuthorizedPlaybackSession(
             if (modalClose != null) {
                 if (backGate.accept(physicalKey, android.os.SystemClock.uptimeMillis())) modalClose()
             } else {
-                onRemoteBack(physicalKey) {
+                remoteBack(physicalKey) {
                     if (controlsVisible) {
                         controlsVisible = false
                         transportFocused = false
@@ -626,7 +598,7 @@ private fun AuthorizedPlaybackSession(
         if (closePanel != null) { closePanel(); return }
         android.util.Log.i("HerrinPlayerBack",
             "source=$source focus=${context.javaClass.simpleName} released=${playback.isClosed}")
-        onBack()
+        params.onBack()
     }
     fun applyRemoteSeek(deltaMs: Long) {
         // Reflect the actual committed target immediately in the seek bar.
@@ -709,7 +681,7 @@ private fun AuthorizedPlaybackSession(
         }
         if (key.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT || key.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
-                if (key.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) onNextEpisode?.invoke() else onPreviousEpisode?.invoke()
+                if (key.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) params.onNextEpisode?.invoke() else params.onPreviousEpisode?.invoke()
             }
             return@onPreviewKeyEvent true
         }
@@ -769,7 +741,7 @@ private fun AuthorizedPlaybackSession(
             true
         } else if (isLive && key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) onLiveMenu()
+            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) params.onLiveMenu()
             true
         } else if (key.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
             key.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
@@ -800,285 +772,81 @@ private fun AuthorizedPlaybackSession(
             }
             playerRootFocused = it.isFocused
         }.focusable()) {
-        // A PlayerView owns its native video surface and key handlers for one
-        // player. Replacing media must replace that surface too: the outgoing
-        // decoder can still be detaching while Compose installs the new player.
-        key(player) {
-        // Track changes invalidate this subtree; the subtitle view retains authored cue geometry.
-        val subtitleTracks = remember(player, uiEpoch) { player.currentTracks }
-        AndroidView(
-            factory = { ctx -> object : PlayerView(ctx) {
-                // Native PlayerView otherwise consumes the first Back to hide its controller.
-                // The shared handler closes Compose controls before leaving playback.
-                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                    if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) requestBack("native-player-view", event.downTime)
-                        return true
-                    }
-                    if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
-                        event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
-                        return holdSeek(if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) 1 else -1, event)
-                    }
-                    return super.dispatchKeyEvent(event)
-                }
-            }.apply {
-                // One TV focus system: native view renders video and subtitles only;
-                // the Compose row below provides seek, play, tracks and a progress timeline.
-                useController = false
-                resizeMode = viewportMode.resizeMode
-                isFocusable = false
-                descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                keepScreenOn = true
-                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                setPadding(0, 0, 0, 0)
-                PlaybackSubtitlePresentation.configure(this)
-                activePlayerView[0] = this
-            } },
-            update = {
-                it.resizeMode = viewportMode.resizeMode
-                if (playback.whole) playback.bind(it) else it.player = player
-                PlaybackSubtitlePresentation.avoidControls(it, subtitleTracks, controlsVisible && !isLive)
-            },
-            onRelease = { if (activePlayerView[0] === it) activePlayerView[0] = null; playback.unbind(it); it.subtitleView?.setCues(emptyList()) },
-            modifier = Modifier.fillMaxSize()
+        PlaybackVideoSurface(
+            player = player,
+            playback = playback,
+            viewportMode = viewportMode,
+            uiEpoch = uiEpoch,
+            controlsVisible = controlsVisible,
+            isLive = isLive,
+            activePlayerView = activePlayerView,
+            onBackKey = { downTime -> requestBack("native-player-view", downTime) },
+            onHoldSeek = ::holdSeek
         )
-        }
         if (testDiagnostics && !isLive && !playback.whole) Media3DanmakuOverlay(player, media.uri, media.danmakuSources,
             danmaku.value, Modifier.fillMaxSize())
-        val hasDecodedVideo = if (playback.whole) kernelFirstFrame else (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
-        if (isLive) {
-            // A tiny focus anchor lets DPAD_LEFT/OK open the channel drawer while
-            // the video remains edge-to-edge. No visible transport controls.
-            Box(Modifier.size(1.dp).focusRequester(initialControl).focusable()
-                .testTag("live-player-focus"))
-            if (errorMessage != null) {
-                Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp)
-                    .background(Color(0xD9161B25), RoundedCornerShape(14.dp)).padding(16.dp)) {
-                    Text(if (testDiagnostics) errorMessage!! else "暂时无法播放，请重试",
-                        color = Color(0xFFFFD0D0),
-                        modifier = Modifier.testTag("player-error"))
-                    Button(onClick = { retryPlayback() }, modifier = Modifier.testTag("player-retry")) {
-                        Text("重试")
-                    }
-                }
-            }
-        } else if ((testDiagnostics && showVerification) || errorMessage != null ||
-            (controlsVisible && playbackState == Player.STATE_ENDED))
-            // No permanent top-left text or buttons over the video.
-            // Diagnostics appear only when deliberately opened from the
-            // bottom control row; genuine playback errors remain actionable.
-            Column(Modifier.align(Alignment.Center).fillMaxWidth(0.72f)
-                .background(Color(0xDD101722), RoundedCornerShape(14.dp))
-                .padding(22.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (testDiagnostics && showVerification) {
-                val _observeVerification = verificationTick + uiEpoch
-                val counters = player.videoDecoderCounters
-                Text(PlaybackAcceptance.summary(player.playbackState,
-                    counters?.renderedOutputBufferCount ?: 0,
-                    counters?.droppedBufferCount ?: 0,
-                    player.videoSize.width, player.videoSize.height,
-                    PlaybackTransport.options(player, C.TRACK_TYPE_AUDIO).size,
-                    PlaybackTransport.options(player, C.TRACK_TYPE_TEXT).size,
-                    errorMessage), color = Color(0xFFDBE8F9),
-                    modifier = Modifier.testTag("player-verification-status"))
-                Text(journey.summary(android.os.SystemClock.elapsedRealtime()),
-                    color = Color(0xFFDCE7FC),
-                    modifier = Modifier.testTag("player-journey-status"))
-                Text("阶段状态仅反映 Media3 的运行证据；不等同于 TCL 面板 HDR 或杜比音效实际输出。",
-                    color = Color(0xFFADBBD0))
-                Text("这是解码器出帧与丢帧计数，不代表电视面板刷新率或界面帧率。",
-                    color = Color(0xFFADBBD0))
-            }
-            if (errorMessage != null) {
-                Text(if (testDiagnostics) errorMessage!! else "暂时无法播放，请重试或选择其他线路",
-                    color = Color(0xFFFFD0D0), modifier = Modifier.testTag("player-error"))
-                if (testDiagnostics) Button(onClick = {
-                    val clipboard = context.getSystemService(
-                        android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(
-                        "Herrin 播放诊断", errorMessage!! + "\n" +
-                            HerrinPlaybackDiagnosticJournal.export()))
-                }, modifier = Modifier.testTag("player-copy-diagnostics")) {
-                    Text("复制详细诊断日志")
-                }
-                Button(onClick = { retryPlayback() },
-                    modifier = Modifier.focusRequester(retryControl)
-                        .testTag("player-retry")) { Text("重试播放") }
-                // A stale signed CDN URL or a dead Spider session cannot be
-                // repaired by Media3 retrying that *same* URI. Invoke the
-                // source's original playerContent again only on explicit tap.
-                onRefreshSource?.let { refresh ->
-                    Button(onClick = { recoverySession.userRetry(); refresh() },
-                        modifier = Modifier.testTag("player-refresh-source")) {
-                        Text("重新解析播放地址")
-                    }
-                }
-                onTryOtherSource?.let { tryAnother ->
-                    Button(onClick = tryAnother,
-                        modifier = Modifier.testTag("player-try-other-source")) {
-                        Text("查找其他片源")
-                    }
-                }
-                // Network errors are often source-specific, not decoder bugs.
-                // Offer the original user's actual lines/episodes without
-                // forcing another failed retry on the same URL.
-                if (onLineSelection != null || onEpisodeSelection != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (onLineSelection != null) Button(onClick = onLineSelection,
-                            modifier = Modifier.testTag("player-error-change-line")) {
-                            Text("切换线路")
-                        }
-                        if (onEpisodeSelection != null) Button(onClick = onEpisodeSelection,
-                            modifier = Modifier.testTag("player-error-change-episode")) {
-                            Text("选集")
-                        }
-                    }
-                }
-            } else if (playbackState == Player.STATE_ENDED) {
-                Text("播放结束 · 可返回详情选择其他集数", color = Color(0xFFCFD7E4))
-            }
-        }
+        PlaybackStatusAndErrorOverlay(
+            params = params,
+            player = player,
+            journey = journey,
+            errorMessage = errorMessage,
+            playbackState = playbackState,
+            controlsVisible = controlsVisible,
+            showVerification = showVerification,
+            verificationTick = verificationTick,
+            uiEpoch = uiEpoch,
+            initialControl = initialControl,
+            retryControl = retryControl,
+            onRetry = ::retryPlayback
+        )
         // One visible, original HERRIN transport surface; no competing native overlay.
         val controlState = remember(player, uiEpoch) { PlayerControlState.read(player) }
-        val audios = controlState.audio
-        val captions = controlState.subtitles
-        val percent = if (shownDuration > 0L)
-            (shownPosition.toDouble() / shownDuration.toDouble()).toFloat().coerceIn(0f, 1f)
-            else 0f
-        fun elapsed(ms: Long): String {
-            val seconds = (ms / 1000L).coerceAtLeast(0L)
-            return "%02d:%02d".format(seconds / 60L, seconds % 60L)
-        }
         if (!isLive && !testDiagnostics && controlsVisible && errorMessage == null) KernelMinimalControls(
             playback, controlState, media.kernelPlayback?.title ?: media.displayTitle, seekPreview ?: shownPosition, shownDuration,
             initialControl, moreControl, ::applyRemoteSeek,
             { controlsInteractionEpoch++ }, { kernelPanelOpen = it; if (it) resetHoldSeek() },
-            { transportFocused = it; mainTransportRowFocused = it }, onEpisodeSelection ?: onLineSelection,
+            { transportFocused = it; mainTransportRowFocused = it }, params.onEpisodeSelection ?: params.onLineSelection,
             onHoldSeek = ::holdSeek, resetHoldSeek = ::resetHoldSeek,
             onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) },
             specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection,
-            subtitleOriginalTitle = subtitleOriginalTitle,
+            subtitleOriginalTitle = params.subtitleOriginalTitle,
             subtitleSeason = skipIntroMetadata?.season,
             subtitleEpisode = skipIntroMetadata?.episode)
         if (testDiagnostics && !playback.whole && PlayerRemoteFocusPolicy.showTransport(
                 live = isLive, controlsVisible = controlsVisible,
-                errorVisible = errorMessage != null)) Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.78f).padding(bottom = 24.dp)
-                .onFocusChanged { transportFocused = it.hasFocus }
-                .background(Color(0xDE151820), RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(elapsed(shownPosition), color = Color.White, modifier = Modifier.testTag("player-position-label"))
-                val format = player.videoFormat
-                if (advancedControlsVisible) {
-                    Text("画质：" + PlayerQualityLabel.fromDecoded(
-                        player.videoSize.width, player.videoSize.height,
-                        format?.frameRate ?: -1f, format?.sampleMimeType,
-                        format?.colorInfo?.colorTransfer ?: -1,
-                        player.videoDecoderCounters?.renderedOutputBufferCount ?: 0),
-                        color = Color(0xFFD3E6F7), modifier = Modifier.testTag("player-quality-label"))
-                }
-                Text(elapsed(shownDuration), color = Color(0xFFD2D5DE), modifier = Modifier.testTag("player-duration-label"))
-            }
-            Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0xFF434857))) {
-                Box(Modifier.fillMaxWidth(percent).fillMaxHeight().background(Color.White))
-            }
-            Row(Modifier.fillMaxWidth().onFocusChanged {
-                    mainTransportRowFocused = it.hasFocus
-                }, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { applyRemoteSeek(-10_000L) },
-                    modifier = Modifier.testTag("transport-rewind")) { Text("−10s") }
-                Button(onClick = { if (player.playWhenReady) playback.pause() else playback.play() },
-                    modifier = Modifier.focusRequester(initialControl).focusProperties {
-                        down = if (advancedControlsVisible &&
-                            (onLineSelection != null || onEpisodeSelection != null))
-                            selectionControl else moreControl
-                    }.testTag("transport-toggle")) {
-                    Text(if (player.playWhenReady) "暂停" else "播放")
-                }
-                Button(onClick = { applyRemoteSeek(10_000L) },
-                    modifier = Modifier.testTag("transport-forward")) { Text("+10s") }
-                if (advancedControlsVisible) {
-                    Button(onClick = {
-                        playback.manager.setSpeed(PlaybackTransport.nextSpeed(player.playbackParameters.speed))
-                        uiEpoch++
-                    }, modifier = Modifier.testTag("transport-speed")) {
-                        Text("倍速: ${player.playbackParameters.speed}×")
-                    }
-                    Button(
-                        onClick = { if (playback.manager.cycleTrack(C.TRACK_TYPE_AUDIO)) uiEpoch++ },
-                        enabled = audios.size > 1, modifier = Modifier.testTag("transport-audio")
-                    ) { Text("音轨: " + PlaybackTransport.currentLabel(player, C.TRACK_TYPE_AUDIO)) }
-                    Button(
-                        onClick = { if (playback.manager.cycleTrack(C.TRACK_TYPE_TEXT)) uiEpoch++ },
-                        enabled = captions.isNotEmpty(), modifier = Modifier.testTag("transport-subtitle")
-                    ) { Text("字幕: " + PlaybackTransport.currentLabel(player, C.TRACK_TYPE_TEXT)) }
-                }
-                Button(onClick = {
+                errorVisible = errorMessage != null)) {
+            PlaybackDiagnosticsTransportOverlay(
+                params = params,
+                playback = playback,
+                player = player,
+                controlState = controlState,
+                viewportMode = viewportMode,
+                danmaku = danmaku,
+                shownPosition = shownPosition,
+                shownDuration = shownDuration,
+                advancedControlsVisible = advancedControlsVisible,
+                showVerification = showVerification,
+                initialControl = initialControl,
+                selectionControl = selectionControl,
+                moreControl = moreControl,
+                onTransportFocused = { transportFocused = it },
+                onMainRowFocused = { mainTransportRowFocused = it },
+                onApplySeek = ::applyRemoteSeek,
+                onToggleAdvanced = {
                     advancedControlsVisible = !advancedControlsVisible
                     controlsInteractionEpoch++
-                }, modifier = Modifier.focusRequester(moreControl)
-                    .testTag("transport-more")) {
-                    Text(if (advancedControlsVisible) "收起" else "更多")
-                }
-            }
-            if (advancedControlsVisible && (onNextEpisode != null || onPreviousEpisode != null)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onPreviousEpisode?.invoke() }, enabled = onPreviousEpisode != null,
-                        modifier = Modifier.testTag("transport-previous-episode")) { Text("上一集") }
-                    Button(onClick = { onNextEpisode?.invoke() }, enabled = onNextEpisode != null,
-                        modifier = Modifier.testTag("transport-next-episode")) { Text("下一集") }
-                }
-            }
-            if (advancedControlsVisible && (onLineSelection != null || onEpisodeSelection != null)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    onLineSelection?.let { select ->
-                        Button(onClick = select, modifier = Modifier.focusRequester(selectionControl).testTag("transport-lines")) { Text("线路") }
-                    }
-                    onEpisodeSelection?.let { select ->
-                        Button(onClick = select, modifier = Modifier.then(
-                            if (onLineSelection == null) Modifier.focusRequester(selectionControl) else Modifier
-                        ).testTag("transport-episodes")) { Text("选集") }
-                    }
-                }
-            }
-            if (advancedControlsVisible) {
-                DanmakuControls(danmaku.value, { danmaku.value = it }, sourceCount = media.danmakuSources.size)
-                // Playback options are intentionally collapsed until requested.
-                // Removed upper-left Back/Verification text never returns here.
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("画面：" + viewportMode.label,
-                        modifier = Modifier.testTag("transport-viewport-mode"))
-                    if (!isLive) Button(onClick = {
-                        playback.manager.setRepeatOne(player.repeatMode != Player.REPEAT_MODE_ONE)
-                        uiEpoch++
-                    }, modifier = Modifier.testTag("transport-repeat")) {
-                        Text("单集循环：" + if (player.repeatMode == Player.REPEAT_MODE_ONE) "开" else "关")
-                    }
-                    Button(onClick = {
-                        playback.manager.setSkipSilenceEnabled(!playback.skipSilenceEnabled)
-                        uiEpoch++
-                    }, modifier = Modifier.testTag("transport-skip-silence")) {
-                        Text("跳过静音：" + if (playback.skipSilenceEnabled) "开" else "关")
-                    }
-                    if (testDiagnostics) {
-                        Button(onClick = { showVerification = !showVerification
-                            controlsInteractionEpoch++ },
-                            modifier = Modifier.testTag("player-verification-toggle")) {
-                            Text(if (showVerification) "收起播放信息" else "播放信息")
-                        }
-                    }
-                }
-            }
+                },
+                onToggleVerification = {
+                    showVerification = !showVerification
+                    controlsInteractionEpoch++
+                },
+                onUiChanged = { uiEpoch++ }
+            )
         }
         SkipIntroAndExitOverlays(
             showSkipIntro = skipIntroVisible,
             controlsVisible = controlsVisible && !testDiagnostics && errorMessage == null,
-            showExitHint = showBackExitHint && !testDiagnostics,
+            showExitHint = params.showBackExitHint && !testDiagnostics,
             onSkipIntro = ::performSkipIntro
         )
     }
