@@ -9,8 +9,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- **当前已验证 APK 交付 Commit**：`a503fc30f81bdc97b70351ffe60c91185274a961`（对应 CI Run `48576276464`）
-- **当前构建版本**：`versionCode = 75`，`versionName = "0.4.71-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
+- **当前已验证 APK 交付 Commit**：待本轮 CI 验证完成回填（上一全绿基线：`a503fc30f81bdc97b70351ffe60c91185274a961`，CI Run `48576276464`）
+- **当前构建版本**：`versionCode = 76`，`versionName = "0.4.72-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
 
 ---
 
@@ -19,29 +19,26 @@
 | 模块 | 关键源码路径 |
 | --- | --- |
 | 入口与主路由状态 | [MainActivity.kt](android-tv/app/src/main/java/tv/herrin/app/MainActivity.kt)、[TmdbScreenState.kt](android-tv/app/src/main/java/tv/herrin/app/TmdbScreenState.kt)、[FocusIdTracker.kt](android-tv/app/src/main/java/tv/herrin/app/FocusIdTracker.kt) |
-| 单播放器与 Exo/Media3 工厂 | [HerrinPlayerSession.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPlayerSession.kt)、[HerrinPlaybackAdapter.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPlaybackAdapter.kt)、[FongMiExoPlayerFactory.kt](android-tv/app/src/main/java/tv/herrin/app/FongMiExoPlayerFactory.kt)、[PlayerManager.kt](android-tv/app/src/main/java/com/fongmi/android/tv/player/PlayerManager.kt)、[ExoMediaSourceFactory.java](android-tv/app/src/main/java/com/fongmi/android/tv/player/exo/ExoMediaSourceFactory.java)、[MediaItemFactory.kt](android-tv/app/src/main/java/com/fongmi/android/tv/player/media/MediaItemFactory.kt) |
+| 单播放器与 Exo/Media3 工厂 | [HerrinPlayerSession.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPlayerSession.kt)、[HerrinPlaybackAdapter.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPlaybackAdapter.kt)、[FongMiExoPlayerFactory.kt](android-tv/app/src/main/java/tv/herrin/app/FongMiExoPlayerFactory.kt)、[SwitchableAudioSink.kt](android-tv/app/src/main/java/tv/herrin/app/SwitchableAudioSink.kt)、[PlayerManager.kt](android-tv/app/src/main/java/com/fongmi/android/tv/player/PlayerManager.kt)、[ExoMediaSourceFactory.java](android-tv/app/src/main/java/com/fongmi/android/tv/player/exo/ExoMediaSourceFactory.java)、[MediaItemFactory.kt](android-tv/app/src/main/java/com/fongmi/android/tv/player/media/MediaItemFactory.kt) |
 | 播放器界面、在线字幕与跳过片头 | [AuthorizedPlaybackPanel.kt](android-tv/app/src/main/java/tv/herrin/app/AuthorizedPlaybackPanel.kt)、[KernelMinimalControls.kt](android-tv/app/src/main/java/tv/herrin/app/KernelMinimalControls.kt)、[PlayerControlBar.kt](android-tv/app/src/main/java/tv/herrin/app/PlayerControlBar.kt)、[PlayerControlMenu.kt](android-tv/app/src/main/java/tv/herrin/app/PlayerControlMenu.kt)、[OnlineSubtitleSearch.kt](android-tv/app/src/main/java/tv/herrin/app/OnlineSubtitleSearch.kt)、[SkipIntroDetector.kt](android-tv/app/src/main/java/tv/herrin/app/SkipIntroDetector.kt)、[SkipIntroStore.kt](android-tv/app/src/main/java/tv/herrin/app/SkipIntroStore.kt)、[SkipIntroOverlay.kt](android-tv/app/src/main/java/tv/herrin/app/SkipIntroOverlay.kt)、[PlaybackSelectionDialog.kt](android-tv/app/src/main/java/tv/herrin/app/PlaybackSelectionDialog.kt)、[RemoteHoldSeek.kt](android-tv/app/src/main/java/tv/herrin/app/RemoteHoldSeek.kt)、[PlaybackBackGate.kt](android-tv/app/src/main/java/tv/herrin/app/PlaybackBackGate.kt)、[PlaybackSubtitlePresentation.kt](android-tv/app/src/main/java/tv/herrin/app/PlaybackSubtitlePresentation.kt) |
 | 代理、路由与媒体探针 | [NativeFongMiProxy.java](android-tv/app/src/main/java/tv/herrin/app/nativeplayback/NativeFongMiProxy.java)、[NativeFongMiRoute.java](android-tv/app/src/main/java/tv/herrin/app/nativeplayback/NativeFongMiRoute.java)、[NativeFongMiHls.java](android-tv/app/src/main/java/tv/herrin/app/nativeplayback/NativeFongMiHls.java)、[HerrinRemoteMediaProbe.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinRemoteMediaProbe.kt)、[PlaybackFormatRetry.kt](android-tv/app/src/main/java/tv/herrin/app/PlaybackFormatRetry.kt)、[MediaProbePrefix.kt](android-tv/app/src/main/java/tv/herrin/app/MediaProbePrefix.kt)、[MediaLoopbackProxy.kt](android-tv/app/src/main/java/tv/herrin/app/MediaLoopbackProxy.kt) |
 | Spider 进程、会话与授权弹窗 | [TvBoxSpiderBridge.kt](android-tv/app/src/main/java/tv/herrin/app/TvBoxSpiderBridge.kt)、[TvBoxSpiderRemote.kt](android-tv/app/src/main/java/tv/herrin/app/TvBoxSpiderRemote.kt)、[SpiderSourceSession.kt](android-tv/app/src/main/java/tv/herrin/app/SpiderSourceSession.kt)、[SpiderRuntimeActivity.kt](android-tv/app/src/main/java/tv/herrin/app/SpiderRuntimeActivity.kt)、[SpiderAuthorizationHost.kt](android-tv/app/src/main/java/tv/herrin/app/SpiderAuthorizationHost.kt)、[SpiderAuthorizationProtocol.kt](android-tv/app/src/main/java/tv/herrin/app/SpiderAuthorizationProtocol.kt)、[FongMiParsePlayback.kt](android-tv/app/src/main/java/tv/herrin/app/FongMiParsePlayback.kt) |
 | 多站点搜索调度与缓存 | [HerrinSourceDiscovery.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinSourceDiscovery.kt)、[HerrinDiscoveryNodes.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinDiscoveryNodes.kt)、[HerrinDiscoveryCache.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinDiscoveryCache.kt)、[HerrinTvBoxSpiderSource.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinTvBoxSpiderSource.kt)、[SelectedSpiderPlayback.kt](android-tv/app/src/main/java/tv/herrin/app/SelectedSpiderPlayback.kt) |
 | 个人媒体库、SMB/WebDAV 与刮削 | [PersonalLibrary.kt](android-tv/app/src/main/java/tv/herrin/app/PersonalLibrary.kt)、[PersonalMediaIndex.kt](android-tv/app/src/main/java/tv/herrin/app/PersonalMediaIndex.kt)、[PersonalFilename.kt](android-tv/app/src/main/java/tv/herrin/app/PersonalFilename.kt)、[PersonalMediaMatching.kt](android-tv/app/src/main/java/tv/herrin/app/PersonalMediaMatching.kt)、[HerrinPersonalPlaylistBuilder.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPersonalPlaylistBuilder.kt)、[HerrinPersonalPlaybackGate.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinPersonalPlaybackGate.kt)、[HerrinSmbSessions.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinSmbSessions.kt) |
-| 详情 UI 与浏览性能 | [DetailPlayLabel.kt](android-tv/app/src/main/java/tv/herrin/app/DetailPlayLabel.kt)、[SeasonEpisodeCard.kt](android-tv/app/src/main/java/tv/herrin/app/SeasonEpisodeCard.kt)、[SeasonEpisodes.kt](android-tv/app/src/main/java/tv/herrin/app/SeasonEpisodes.kt)、[TmdbBrowseRails.kt](android-tv/app/src/main/java/tv/herrin/app/TmdbBrowseRails.kt)、[FilmMetadataEnrichment.kt](android-tv/app/src/main/java/tv/herrin/app/FilmMetadataEnrichment.kt)、[StartupPresentation.kt](android-tv/app/src/main/java/tv/herrin/app/StartupPresentation.kt)、[HerrinWordmarkSplash.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinWordmarkSplash.kt) |
+| 详情 UI 与浏览性能 | [DetailPlayLabel.kt](android-tv/app/src/main/java/tv/herrin/app/DetailPlayLabel.kt)、[SeasonEpisodeCard.kt](android-tv/app/src/main/java/tv/herrin/app/SeasonEpisodeCard.kt)、[SeasonEpisodes.kt](android-tv/app/src/main/java/tv/herrin/app/SeasonEpisodes.kt)、[TmdbBrowseRails.kt](android-tv/app/src/main/java/tv/herrin/app/TmdbBrowseRails.kt)、[FilmMetadataEnrichment.kt](android-tv/app/src/main/java/tv/herrin/app/FilmMetadataEnrichment.kt)、[StartupWordmarkView.kt](android-tv/app/src/main/java/tv/herrin/app/StartupWordmarkView.kt)、[StartupPresentation.kt](android-tv/app/src/main/java/tv/herrin/app/StartupPresentation.kt)、[HerrinWordmarkSplash.kt](android-tv/app/src/main/java/tv/herrin/app/HerrinWordmarkSplash.kt) |
 | 手机扫码配置与诊断导出 | [LanConfigServer.kt](android-tv/app/src/main/java/tv/herrin/app/LanConfigServer.kt)、[LanConfigDialog.kt](android-tv/app/src/main/java/tv/herrin/app/LanConfigDialog.kt)、[ConfigPairingSession.kt](android-tv/app/src/main/java/tv/herrin/app/ConfigPairingSession.kt)、[LanSourceImport.kt](android-tv/app/src/main/java/tv/herrin/app/LanSourceImport.kt)、[center.html](android-tv/app/src/main/assets/config/center.html)、[center.js](android-tv/app/src/main/assets/config/center.js)、[DiagnosticExport.kt](android-tv/app/src/main/java/tv/herrin/app/DiagnosticExport.kt)、[PlaybackTermination.kt](android-tv/app/src/main/java/tv/herrin/app/PlaybackTermination.kt) |
 | 完整 FongMi 内核门禁与 R8 性能构建 | [fongmi-kernel/README.md](android-tv/fongmi-kernel/README.md)、[dependencies.json](android-tv/fongmi-kernel/dependencies.json)、[verify_dependencies.py](android-tv/fongmi-kernel/verify_dependencies.py)、[stage_dependencies.py](android-tv/fongmi-kernel/stage_dependencies.py)、[proguard-rules.pro](android-tv/app/proguard-rules.pro) |
 
 ---
 
-## 3. 已完成事项及实际证据（交付 Commit `a503fc30` / CI Run `48576276464`）
+## 3. 已完成事项及实际证据（待回填 0.4.72-alpha CI / 上一全绿基线 `a503fc30` / CI Run `48576276464`）
 
-- **受控测试全部通过（CI Run `48576276464`，`https://github.com/shawnhhh/aura-tv/actions/runs/48576276464`）**：
-  - `verification-scope`：通过。
-  - `debug`（全量 `904/904` JVM 单元测试含 `HerrinBatch7FixesTest`、`lintDebug`、Debug APK 与 R8 性能 APK `HERRIN-TV-perf-r8` 组装、`SmbProtocolIntegrationTest` 真实 Samba SMB2/SMB3 协议专项、手机端 HTTP Playwright 浏览回归测试）：全部通过。
-  - `emulator`（Android TV API 30 模拟器全量主套件 `339/339` 通过 + 隔离专项批 `41 + 1 + 1 + 1 + 20 + 21` 共 `424/424` 全部通过；产出 `HERRIN-TV-debug-diagnostic`）：全部通过。
-  - `diagnostic-api28` & `diagnostic-api34`：API 28 / API 34 手机 HTTP 诊断 ZIP 导出、脱敏及 SHA-256 校验通过。
-  - `startup-api31`：Android 12+ 启动 V13 字标动画与焦点落点验证通过（`force-stop` 首帧 `101 ms`/字标完成 `3196 ms`/主屏初始化 `3202 ms`/可交互主屏 `6134 ms`；`configured-offline` 首帧 `86 ms`/字标完成 `2822 ms`/主屏初始化 `2834 ms`/可交互主屏 `4928 ms`）。
-  - `tmdb-abba`：同 AVD 基线 `70c7ec36` 对照候选 `a503fc30` 通过（`activity_to_home_ms` `-28.5 ms`，6 项测试全绿）。
-- **离线静态门禁通过**：`check_static.py`、边界回归 `4/4`、原生边界校验器 `14/14`、`fongmi-kernel/tests` `9/9`、JS 语法检查、`git diff --check` 全绿；根目录 GitHub Pages（`index.html`、`icon.svg`、`manifest.webmanifest`、`apple-touch-icon.png`）保持零改动。
-- **真机验证通过**：暂无。TCL T7L Ultra、海信 C2、R8 `perf` APK 实际帧率与冷启动观感、真实玩偶哥哥/百度网盘 SVIP 扫码授权与并发搜源速度、在线字幕搜索、跳过片头、直接遥控器快进/暂停与家庭 NAS / `http://www.饭太硬.net/tv` 全链路播放仍待真机逐项复验（受控环境结果不冒充真机）。
+- **本地已通过验证（`0.4.72-alpha` Batch 8）**：
+  - 6 项强制离线门禁全绿：`check_static.py`、边界回归 `4/4`、原生边界校验器 `14/14`、`fongmi-kernel/tests` `9/9`、JS 语法检查、`git diff --check`；根目录 GitHub Pages 资产保持零改动。
+  - JVM 单元测试 `904/904` 通过（含新增 5 项 `HerrinBatch8FixesTest` 覆盖 `SwitchableAudioSink` `CODE=1004`、`OnlineSubtitleSearch` BOM/HTML 拦截/格式探测与轨道 ID、`SpiderSourceSession` 顺序刷新与 `WordmarkFrameClock` 交接；仅 5 项需 Samba `smbd` 的 `SmbProtocolIntegrationTest` 交由 CI `debug` 执行）。
+  - `:app:compileDebugAndroidTestKotlin`、`:app:compilePerfKotlin`、`:app:lintVitalPerf`、`:app:lintDebug` 全绿。
+- **上一完整 CI 基线（`a503fc30` / Run `48576276464`）**：`verification-scope`、`debug`、`emulator`（`424/424`）、`diagnostic-api28`、`diagnostic-api34`、`startup-api31`、`tmdb-abba` 全绿。
+- **真机验证通过**：暂无。TCL T7L Ultra 对 `0.4.72-alpha` 4 项定向根因修复（详情搜节点、在线字幕防崩溃与秒切、播放直接左右快进、独立线程 SurfaceView 60fps 冷启动）仍待实机复验（受控环境结果不冒充真机）。
 
 ---
 
@@ -50,32 +47,36 @@
 | 优先级 | 问题编号 / 主题 | 状态 |
 | --- | --- | --- |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），已采用可编译增强方案 `media3-ffmpeg-decoder:1.9.0+1` 并保留严格依赖门禁 |
-| **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过（CI `48576276464`），真机待验证 |
-| **P0** | 问题 C（H-073、H-079）：Spider 重复初始化、节点搜索慢与玩偶哥哥检出率低 | 0.4.71-alpha 补齐 4 路并发温池搜索、5.5s 软超时不杀进程、网盘/多季命中匹配，CI `48576276464` 全绿，真机待验证 |
-| **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | 代码已完成 + 受控测试通过（画质排序 + 原画保留 + 协同授权窗口），真实百度 SVIP 账号待实机验证 |
-| **P0** | 问题 E（H-084）：个人库首次播放失败、4K `CODE=1004`、HEVC/DTS-HD 及 1.25x 倍速 | 0.4.71-alpha 移除导致 4K `CODE=1004` 的实验性 prewarming 并暂停全部后台多源发现，CI `48576276464` 全绿，TCL/海信真机待验证 |
+| **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过，真机待验证 |
+| **P0** | 问题 C（H-073、H-079）：详情页搜不出节点（`:spider` 协作取消误杀进程 + 并发 `BROWSE`/`SEARCH` 竞争 + 锁外快照 `epoch` 失效） | `0.4.72-alpha` 已根因修复（公平读写锁 `runtimeRwLock` + 协作取消 200ms/350ms + 锁内刷新 `effectiveInvocation` + 2 路稳定并发 + 脱敏 `DETAIL` 进程退出诊断），本地全绿，待 CI 与真机复验 |
+| **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | 代码已完成 + 受控测试通过，真实百度 SVIP 账号待实机验证 |
+| **P0** | 问题 E（H-084）：4K MKV + 6ch FLAC `CODE=1004` 崩溃与在线字幕加载/切换异常 | `0.4.72-alpha` 字节码实证定位 Media3 1.9.4 `DefaultAudioSink.handleBuffer` L897 `ByteBuffer` 身份断言崩溃，在 `SwitchableAudioSink` 引入复用直接暂存缓冲根治；同步修复 `PlayerManager` 外部字幕优先选中、`OnlineSubtitleSearch` BOM/HTML 拦截/格式探测与 `file:///` 规范化、已挂字幕零重载瞬切与去重，本地全绿，待 CI 与真机复验 |
 | **P0** | 播放加载流程与首帧（H-080～H-083）：取消详情页播放旁转圈、点击集数立即进播放器 | 代码已完成 + 受控测试通过，真机待验证 |
-| **P1** | H-074：遥控器跟手性、Compose 重组性能、冷启动卡顿与 R8 性能包 | 0.4.71-alpha 完成冷启动主屏延后至 `onRevealComplete` 挂载、`FocusIdTracker` 零重组焦踪、R8 `HERRIN-TV-perf-r8`（15 MB），CI `48576276464` 全绿，TCL 真机待验证 |
+| **P1** | H-074：冷启动 V13 动画掉帧卡顿与 R8 性能包 | `0.4.72-alpha` 将 `StartupWordmarkView` 升级为独立 `HandlerThread`（`THREAD_PRIORITY_DISPLAY`）+ `Choreographer` 驱动的硬件加速 `SurfaceView`（`setZOrderOnTop(true)`），全程覆盖 `ComposeView` 初始化（1.1s）与 `Herrin()` 首帧构建（2.8s）零卡顿，待 `SplashExitCurtain` 同步两帧后无缝衔接淡出，本地全绿，待 CI 与真机复验 |
+| **P1** | 播放器遥控器直接左右快进/后退无响应 | `0.4.72-alpha` 在 `AuthorizedPlaybackPanel` 改用 `PlacedFocusRequester` + 焦点保活 `LaunchedEffect`、将 `.onPreviewKeyEvent` 移至 `.focusable()` 前、优先分发活跃 `remoteHoldSeek` 重复/抬起事件并禁止 `SkipIntroOverlay` 抢占 D-pad 焦点，本地全绿，待 CI 与真机复验 |
 | **P1** | H-075～H-077：刮削能力、末路兼职 8 集 16 版本、恶搞之家多季映射、最近播放 TMDB 缺失 | 代码已完成 + 受控测试通过，真机待验证 |
-| **P1** | 播放器体验增强（在线字幕搜索、三层跳过片头、首返提示、直接遥控器暂停/快进与不卡顿加速快进） | 0.4.71-alpha 完成并全绿通过 CI `48576276464`，TCL 真机待验证 |
 | **P1** | H-078 & H-088：详情页剧集区 UI 改版与播放器多季双列选集面板 | 代码已完成 + 受控测试通过，真机复验待补 |
 | **P1** | H-085～H-087：取消独立运行授权弹窗、手机扫码改 HTTP、设置输入优化 | 代码已完成 + 受控测试通过（API 28/30/34 + Playwright 浏览器回归），Safari 实机扫码待验证 |
-| **P1** | 第 16 节诊断监控体系字段补齐 | 代码已完成 + 受控导出校验通过（严格脱敏） |
+| **P1** | 第 16 节诊断监控体系字段补齐 | 代码已完成 + `0.4.72-alpha` 补齐 `DETAIL`（Spider 进程退出/绑定断开原因）与 `SUBTITLES` 在线字幕脱敏诊断 |
 
 ---
 
 ## 5. 当前开发位置
 
-- **当前位置**：已完成 **0.4.71-alpha（versionCode 75）** 基于 TCL T7L Ultra 真机诊断 ZIP 与 3 张参考图反馈的 10 项全量修复，并通过完整 `HERRIN P0 Serial Verification` CI 回归（交付 Commit `a503fc30f81bdc97b70351ffe60c91185274a961`，CI Run `48576276464` 全绿，双 APK 均已完成来源与 SHA-256 校验）：
-  1. **冷启动 60fps 与界面跟手性 + R8 性能构建**：`HerrinWordmarkSplash.kt` / `StartupPresentation.kt` / `MainActivity.kt` 通过 `deferHomeUntilReveal` + `onRevealComplete` 将主线程 `Herrin()` 挂载延后至字标展开完成（`2250ms`），同时在后台 `Dispatchers.IO` 并发预热偏好、缓存与封面；新增 `FocusIdTracker.kt` 使 D-pad 焦点移动零 Compose 快照失效；`FilmArtwork.kt` / `MainActivity.kt` 预分配渐变 Brush、记忆 `asImageBitmap()` 并在任意播放场景暂停后台发现；新增 `perf` R8 性能构建变体（`proguard-rules.pro` 保留 Spider/Glide/Sardine/Media3 ABI，标准 debug 签名可直接覆盖升级），产出 15 MB `HERRIN-TV-perf-r8`。
-  2. **详情多源高速并发搜索与玩偶哥哥匹配恢复**：`TvBoxSpiderRemote.kt` / `TvBoxSpiderBridge.kt` 新增 4 线程并发搜索温池与 5.5s 软超时中断（不再因慢站反复杀 `:spider` 进程清空 `SpiderWarmPool`）；`HerrinSourceDiscovery.kt` 开启 `spiderConcurrency = 4`；`ArtworkMetadataResolver.kt` / `HerrinSourceRouter.kt` / `HerrinSourceRelevance.kt` 剥离网盘/高码标签（`【夸克】`、`原盘`、`60帧` 等）、容忍未知网盘分类及整部剧集末尾季号（`第一季`、`S02`、`全2季`），提升玩偶哥哥等节点检出率与命中率。
-  3. **真实节点「暂时无法播放」与 4K `CODE=1004` 修复**：`NativeFongMiRoute.java` / `FongMiParsePlayback.kt` 支持含未转义中文/特殊字符的外链 URL、`//` 协议相对 URL 与 `parse=1 + playUrl` 前缀路由；`NativeFongMiProxy.java` 增加单次瞬时 IO 重试并以可打印文本检测保护 `{` 开头的二进制 AES 密钥/加密分片不再误返 `502`；`FongMiExoPlayerFactory.kt` 移除导致 Media3 1.9.4 4K 报错 `CODE=1004` 的实验性 prewarming 并增大网络超时与重试。
-  4. **播放器直接遥控器控制、流畅高速快进、首返提示、在线字幕搜索、三层跳过片头**：
-     - `AuthorizedPlaybackPanel.kt` & `RemoteHoldSeek.kt`：观看时直接按 OK 立即暂停/恢复、直接按左右键立即 ±10s/长按加速快进（无需先展开底部弹窗，按 下键 仍可展开控制栏）；长按快进按影片时长等比自适应加速（2h 电影可达 400s/s），缓冲期间保留已知时长与持续手势不再受网速卡停。
-     - `PlaybackBackGate.kt` / `MainActivity.kt` / `SkipIntroOverlay.kt`：保留 2s 内双击返回退出播放，首次按返回时底部居中弹出浅色胶囊「再按一次退出播放」。
-     - `OnlineSubtitleSearch.kt` / `KernelMinimalControls.kt` / `PlayerControlMenu.kt` / `HerrinPlaybackAdapter.kt`：右侧字幕抽屉标题栏最右新增「在线搜索」按钮，聚合免登录迅雷/SubtitleCat 字幕（ZIP 解压 + GBK/UTF-16 自动转 UTF-8 + SSRF 防护），结果紧跟内置字幕显示，选中后在同一单 Media3 播放器原位挂载生效。
-     - `SkipIntroDetector.kt` / `SkipIntroStore.kt` / `SkipIntroOverlay.kt`：三层跳过片头识别（Tier 1 MKV EBML / Media3 ID3 内嵌章节 -> Tier 2 IntroDB 公开社区库 -> Tier 3 同剧记忆与手动快进自动学习），片头窗口期右下角弹出高亮白药丸「跳过片头」，按 OK 一键跳过。
-  - **下一轮精准续跑位置**：进入 TCL T7L Ultra / 海信 C2 真机安装 `0.4.71-alpha`（日常流畅体验推荐安装 R8 性能包 `HERRIN-TV-perf-r8`，Artifact `16421636668`；如需抓包/导出详细诊断 ZIP 可安装 `HERRIN-TV-debug-diagnostic`，Artifact `16424406665`）按第 14 节逐项复验。
+- **当前位置**：已完成 **0.4.72-alpha（versionCode 76）** 基于 TCL T7L Ultra `0.4.71-alpha` 实机诊断 ZIP（`9325d64a`）的 4 项根因修复与单元测试 `HerrinBatch8FixesTest`：
+  1. **详情页搜不出节点根治（`TvBoxSpiderRemote.kt`、`MainActivity.kt`）**：
+     - 诊断证据：首轮详情页 `:spider`（`pid=9576`）成功搜索 11 站（`PLAYABLE: 4`），随后并发搜索取消触发 `TvBoxSpiderService` 强杀进程、`searchExecutor`（4 线程）与 `BROWSE`/`Init.init`（`libftyguard_v8.so`）并发竞争；重建 `:spider` 后 `TvBoxSpiderBridge.browse()` 在 `requests.withLock` 外提前捕获 `sourceSession.snapshot()`，导致 1 号协程 `beginBrowse()` 递增 `epoch` 后 2～4 号协程在 3ms 内全数报 `NODE_ACTIVATE_ACTIVATE_FAILED`；且 `RuntimeDiagnostics.modules` 丢弃了 `"SPIDER"` 模块事件。
+     - 修复：`TvBoxSpiderService` 引入公平读写锁 `ReentrantReadWriteLock(true)` 隔离 `BROWSE`（写锁）与 `SEARCH`（读锁、2 线程），并发搜索取消改为 200ms 协作检查仅对真卡死请求杀进程（兼容 `P0SpiderDeadlineRecoveryTest`）；`TvBoxSpiderBridge` 并发度调稳为 2、350ms 协作取消回收、`searchOnly=true` 在 `requests.withLock` 锁内刷新 `effectiveInvocation`/`originSecret`（受 `SpiderSearchAuthority` 保护），并向 `DETAIL` 模块上报脱敏进程退出诊断。
+  2. **在线字幕加载/切换异常与 4K FLAC `CODE=1004` 播放崩溃根治（`SwitchableAudioSink.kt`、`OnlineSubtitleSearch.kt`、`PlayerManager.kt`、`HerrinPlaybackAdapter.kt`、`PlaybackTransport.kt`、`KernelMinimalControls.kt`、`PlayerControlMenu.kt`）**：
+     - 诊断与字节码实证：反编译 Media3 1.9.4 `DefaultAudioSink.handleBuffer`（L897）证实 `checkArgument(inputBuffer == null || buffer == inputBuffer)` 在 Android 14 TCL T7L Ultra 播放 4K MKV + 6ch 48kHz FLAC（`c2.android.flac.decoder`）部分排空重试时，因 `MediaCodec.getOutputBuffer()` 返回新 `ByteBuffer` 包装实例而触发 `IllegalArgumentException`（`CODE=1004`），切字幕重载时高频复现；同时 `PlayerManager.restoreTrackSelection()` 会用旧偏好覆盖刚挂载的在线字幕，`OnlineSubtitleSearch` 未剥离 UTF-8 BOM/HTML 错误页且未做内容格式探测。
+     - 修复：`SwitchableAudioSink` 新增可复用直接 `LITTLE_ENDIAN` 暂存缓冲（跨重试/异常保持完全一致的 `ByteBuffer` 引用，`flush`/`reset`/`release` 清理）；`OnlineSubtitleSearch` 剥离 UTF-8 BOM、拦截 HTML/JSON 错误页、按内容识别 VTT/ASS/SRT、规范 `file:///` URI、补充 SubtitleCat `Referer` 与 `SUBTITLES` 诊断；`PlayerManager` 新增 `pendingExternalSubtitleId`/`expectExternalSubtitleId`/`selectExternalSubtitleById` 确保外挂字幕优先选中；`HerrinPlaybackAdapter` & `KernelMinimalControls` 支持已挂字幕零重载瞬切、去重内置列表、区分搜索态与单项应用态并同步真实勾选状态。
+  3. **播放时遥控器左右键直接快进/后退失效根治（`AuthorizedPlaybackPanel.kt`、`SkipIntroOverlay.kt`）**：
+     - 诊断证据：`focus.jsonl` 显示 13/18 次播放中 `DPAD_LEFT`/`DPAD_RIGHT` 返回 `HANDLED=0`，主因 `playerRootFocus` 使用裸 `FocusRequester` 未做布局后附着保护、`.onPreviewKeyEvent` 置于 `.focusable()` 之后、活跃长按快进未在 `directRemoteReady` 前优先分发、`SkipIntroOverlay` 可被 D-pad 误抢焦点。
+     - 修复：切换为 `PlacedFocusRequester` 并新增无弹窗时的焦点保活 `LaunchedEffect`；将 `.onPreviewKeyEvent` 提前至 `.focusable()` 之前；在检查 `directRemoteReady` 前优先处理活跃 `remoteHoldSeek` 的重复与抬起事件；为 `SkipIntroOverlay` 增加 `.focusProperties { canFocus = false }`（按 OK 仍可直接跳过片头）。
+  4. **冷启动 V13 字标动画卡顿根治（`StartupWordmarkView.kt`、`StartupPresentation.kt`、`HerrinWordmarkSplash.kt`、`MainActivity.kt`）**：
+     - 诊断证据：`startup.jsonl` 显示主线程存在两处长冻结——`+884ms..+2097ms`（1.13s `ComposeView.setContent` 初始化）与 `+3987ms..+6870ms`（2.88s `Herrin()` 首帧构建），导致主线程 `View` 与 Compose `Canvas` 字标两度彻底定格。
+     - 修复：`StartupWordmarkView` 重写为独立 `HandlerThread("herrin-wordmark-render", THREAD_PRIORITY_DISPLAY)` + `Choreographer` 驱动的硬件加速 `SurfaceView`（`setZOrderOnTop(true)`、`lockHardwareCanvas` + `lockCanvas` 兜底、`surfaceLock` 同步），并将 `StartupTiming` 加 `@Synchronized`；`ComposeView` 以 index `0` 挂载于其下，直到 `Herrin()` 首帧就绪且达到 V13 展示时长后，由 `SplashExitCurtain` 等待 2 帧同步相同进度再卸载 `SurfaceView` 执行平滑淡出。
+  - **下一轮精准续跑位置**：推送 `0.4.72-alpha` 交付 commit 触发 `HERRIN P0 Serial Verification` 全量 CI，待全部作业全绿后下载核验 `HERRIN-TV-perf-r8` 与 `HERRIN-TV-debug-diagnostic` 双 APK 并交付。
 
 ---
 

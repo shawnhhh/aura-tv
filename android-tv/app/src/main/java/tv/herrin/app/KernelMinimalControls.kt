@@ -78,8 +78,10 @@ internal fun KernelMinimalControls(
     var closing by remember { mutableStateOf<String?>(null) }
     var restoreTarget by remember { mutableStateOf<String?>(null) }
     var onlineSubtitles by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<List<OnlineSubtitleCandidate>>(emptyList()) }
+    val downloadedOnlineSubs = remember(title, subtitleSeason, subtitleEpisode) { mutableStateMapOf<String, AuthorizedSubtitle>() }
     var selectedOnlineSubtitleId by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
     var onlineSubtitleLoading by remember { mutableStateOf(false) }
+    var onlineSubtitleApplyingId by remember { mutableStateOf<String?>(null) }
     var onlineSubtitleMessage by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
     val subtitleSearchFocus = remember { FocusRequester() }
     val controlsWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -230,37 +232,69 @@ internal fun KernelMinimalControls(
                         }
                     }
                     val type = if (name == "音轨") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+                    val knownExternalIds = remember(downloadedOnlineSubs.size, onlineSubtitles) {
+                        onlineSubtitles.mapNotNull { candidate ->
+                            downloadedOnlineSubs[candidate.id]?.let { sub ->
+                                HerrinPlaybackAdapter.externalSubtitleTrackId(sub.uri) to candidate.id
+                            }
+                        }.toMap()
+                    }
+                    val activeExternalCandidateId = if (name == "字幕") {
+                        ui.subtitles.firstOrNull { it.selected }?.trackId?.let { knownExternalIds[it] }
+                            ?: selectedOnlineSubtitleId
+                    } else null
+                    val menuOptions = when (name) {
+                        "音轨" -> ui.audio
+                        "字幕" -> ui.subtitles.filterNot { it.trackId != null && it.trackId in knownExternalIds }
+                        else -> emptyList()
+                    }
                     PlayerControlMenu(
                         name = name,
                         speed = ui.speed,
-                        options = when (name) { "音轨" -> ui.audio; "字幕" -> ui.subtitles; else -> emptyList() },
+                        options = menuOptions,
                         focusEnabled = visibility.targetState && closing == null,
                         onSpeed = { session.manager.setSpeed(it); close() },
                         onTrack = { group, track ->
-                            if (name == "字幕") selectedOnlineSubtitleId = null
+                            if (name == "字幕") {
+                                selectedOnlineSubtitleId = null
+                                onlineSubtitleMessage = null
+                            }
                             session.manager.selectTrack(type, group, track)
                             close()
                         },
                         headerActionFocus = if (name == "字幕" && !session.whole) subtitleSearchFocus else null,
                         onlineSubtitles = onlineSubtitles,
-                        selectedOnlineSubtitleId = selectedOnlineSubtitleId,
+                        selectedOnlineSubtitleId = activeExternalCandidateId,
                         onlineSubtitleLoading = onlineSubtitleLoading,
+                        onlineSubtitleApplyingId = onlineSubtitleApplyingId,
                         onlineSubtitleMessage = onlineSubtitleMessage,
                         onSelectOnlineSubtitle = if (name == "字幕" && !session.whole) { candidate: OnlineSubtitleCandidate ->
-                            if (!onlineSubtitleLoading) {
-                                onlineSubtitleLoading = true
+                            if (onlineSubtitleApplyingId == null && !session.isClosed) {
                                 onlineSubtitleMessage = null
                                 onInteraction()
-                                scope.launch {
-                                    val downloaded = runCatching {
-                                        OnlineSubtitleSearch.downloadToCache(context, candidate)
-                                    }.getOrNull()
-                                    onlineSubtitleLoading = false
-                                    if (downloaded != null && session.attachSubtitle(downloaded)) {
+                                val cached = downloadedOnlineSubs[candidate.id]
+                                if (cached != null) {
+                                    if (session.attachSubtitle(cached)) {
                                         selectedOnlineSubtitleId = candidate.id
                                         close()
                                     } else {
-                                        onlineSubtitleMessage = "该字幕下载失败，请换一条重试"
+                                        onlineSubtitleMessage = "字幕切换失败，请重试"
+                                    }
+                                } else {
+                                    onlineSubtitleApplyingId = candidate.id
+                                    scope.launch {
+                                        val downloaded = runCatching {
+                                            OnlineSubtitleSearch.downloadToCache(context, candidate)
+                                        }.getOrNull()
+                                        onlineSubtitleApplyingId = null
+                                        if (session.isClosed) return@launch
+                                        if (downloaded != null && session.attachSubtitle(downloaded)) {
+                                            downloadedOnlineSubs[candidate.id] = downloaded
+                                            selectedOnlineSubtitleId = candidate.id
+                                            close()
+                                        } else {
+                                            onlineSubtitleMessage = "该字幕无效或下载失败，请换一条重试"
+                                        }
                                     }
                                 }
                             }

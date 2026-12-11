@@ -49,6 +49,7 @@ class PlayerManager(
     var onTrackPreference: ((Track) -> Unit)? = null
     fun restorePreferredTracks(values: List<Track>) { check(!released); values.forEach { selectedTracks[it.type] = it } }
     private val selectedTracks = mutableMapOf<Int, Track>()
+    private var pendingExternalSubtitleId: String? = null
     private var restoringTracks = false
     private var speedBeforePress: Float? = null
     var requestedSpeed: Float = 1.0f; private set
@@ -282,10 +283,50 @@ class PlayerManager(
         check(!released)
         return PlaybackTransport.cycle(player, type, ::setTrack)
     }
+    fun expectExternalSubtitleId(trackId: String) {
+        check(!released)
+        selectedTracks.remove(C.TRACK_TYPE_TEXT)
+        pendingExternalSubtitleId = trackId
+        if (player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+        }
+    }
+
+    fun selectExternalSubtitleById(trackId: String): Boolean {
+        check(!released)
+        if (!player.isCommandAvailable(Player.COMMAND_GET_TRACKS) ||
+            !player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) return false
+        val override = findExternalSubtitleOverride(trackId) ?: return false
+        selectedTracks.remove(C.TRACK_TYPE_TEXT)
+        pendingExternalSubtitleId = trackId
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setOverrideForType(override)
+            .build()
+        return true
+    }
+
+    private fun findExternalSubtitleOverride(trackId: String): androidx.media3.common.TrackSelectionOverride? {
+        for (group in player.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            for (index in 0 until group.length) {
+                if (group.isTrackSupported(index) && group.getTrackFormat(index).id == trackId) {
+                    return androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, index)
+                }
+            }
+        }
+        return null
+    }
+
     fun setTrack(track: Track): Boolean {
         check(!released)
         if (track.isSecondary || track.type !in setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)) return false
         if (track.isSelected && TrackUtil.findSelection(player, track) == null) return false
+        if (track.type == C.TRACK_TYPE_TEXT) pendingExternalSubtitleId = null
         // Snapshot the mutable upstream value; never keep a UI-owned Track.
         selectedTracks[track.type] = Track(track.type, track.name, track.format).apply {
             label = track.label; language = track.language; mimeType = track.mimeType
@@ -295,19 +336,28 @@ class PlayerManager(
         onTrackPreference?.invoke(selectedTracks.getValue(track.type))
         return true
     }
-    fun resetTrack() { check(!released); selectedTracks.clear(); TrackUtil.reset(player) }
+    fun resetTrack() { check(!released); pendingExternalSubtitleId = null; selectedTracks.clear(); TrackUtil.reset(player) }
 
     private fun restoreTrackSelection() {
-        if (restoringTracks || selectedTracks.isEmpty()) return
+        if (restoringTracks) return
+        val externalId = pendingExternalSubtitleId
+        if (selectedTracks.isEmpty() && externalId == null) return
         restoringTracks = true
         try {
             val current = player.trackSelectionParameters
             val builder = current.buildUpon()
             for ((type, track) in selectedTracks) {
+                if (type == C.TRACK_TYPE_TEXT && externalId != null) continue
                 builder.clearOverridesOfType(type).setTrackTypeDisabled(type, !track.isSelected)
                 if (track.isSelected) TrackUtil.findSelection(player, track)?.let(builder::setOverrideForType)
                 // Missing tracks remain pending for the next manifest update;
                 // never substitute an unrelated language by ordinal.
+            }
+            if (externalId != null) {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                findExternalSubtitleOverride(externalId)?.let { override ->
+                    builder.clearOverridesOfType(C.TRACK_TYPE_TEXT).setOverrideForType(override)
+                }
             }
             val next = builder.build()
             if (next != current) player.trackSelectionParameters = next
@@ -322,6 +372,7 @@ class PlayerManager(
         onTimeout = null
         onDiagnostic?.invoke("PLAYBACK_RELEASED", "")
         onDiagnostic = null
+        pendingExternalSubtitleId = null
         selectedTracks.clear()
         onTrackPreference = null
         player.removeListener(listener)

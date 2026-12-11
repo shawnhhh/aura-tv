@@ -41,19 +41,23 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
         manager.start(PlaySpec(mediaId, media, uri, mime), position)
     }
     fun attachSubtitle(subtitle: AuthorizedSubtitle) {
+        val expectedId = externalSubtitleTrackId(subtitle.uri)
+        val alreadyAttached = media.subtitles.any { it.uri == subtitle.uri }
+        if (alreadyAttached && manager.selectExternalSubtitleById(expectedId)) {
+            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_SWITCHED", "RELOAD" to 0L)
+            return
+        }
         val currentPosition = player.currentPosition.coerceAtLeast(0L)
         val shouldPlay = player.playWhenReady
         val existing = media.subtitles
             .filterNot { it.uri == subtitle.uri }
             .map { it.copy(rawFlag = 0) }
         media = media.copy(subtitles = existing + subtitle.copy(rawFlag = C.SELECTION_FLAG_DEFAULT))
-        // Ensure text tracks are enabled when the user explicitly selects an online subtitle.
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .build()
+        manager.expectExternalSubtitleId(expectedId)
         manager.start(PlaySpec(mediaId, media, activeUri, activeMime), currentPosition)
         player.playWhenReady = shouldPlay
+        RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_ATTACHED", "RELOAD" to 1L,
+            "TRACK_COUNT" to media.subtitles.size.toLong())
     }
     fun play() = manager.play()
     fun pause() = manager.pause()
@@ -67,6 +71,9 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     override fun close() = manager.close()
 
     companion object {
+        internal fun externalSubtitleTrackId(uri: String): String =
+            "external:" + java.util.UUID.nameUUIDFromBytes(uri.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+
         @JvmStatic fun createRemote(context: Context, mediaId: String, url: String,
                 headers: Map<String, String>, mime: String?): HerrinPlaybackAdapter {
             tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)

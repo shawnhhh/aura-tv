@@ -125,12 +125,12 @@ internal object StartupTiming {
         Log.i("HerrinStartupPhase", "phase=$name activity_to_phase_ms=$value")
         RuntimeDiagnostics.record("STARTUP", name.uppercase(java.util.Locale.ROOT), "MS" to value, session = session)
     }
-    fun homeStart(){if(homeStarted<0){homeStarted=SystemClock.uptimeMillis()-startedAt;phase("home_init",homeStarted)}}
-    fun artworkStart(){if(artworkStarted<0){artworkStarted=SystemClock.uptimeMillis()-startedAt;phase("artwork",artworkStarted)}}
-    fun networkStart(){if(networkStarted<0){networkStarted=SystemClock.uptimeMillis()-startedAt;phase("network",networkStarted)}}
-    fun brandExit(){if(brandHandoff<0){brandHandoff=SystemClock.uptimeMillis()-startedAt;phase("system_brand_exit",brandHandoff)}}
+    @Synchronized fun homeStart(){if(homeStarted<0){homeStarted=SystemClock.uptimeMillis()-startedAt;phase("home_init",homeStarted)}}
+    @Synchronized fun artworkStart(){if(artworkStarted<0){artworkStarted=SystemClock.uptimeMillis()-startedAt;phase("artwork",artworkStarted)}}
+    @Synchronized fun networkStart(){if(networkStarted<0){networkStarted=SystemClock.uptimeMillis()-startedAt;phase("network",networkStarted)}}
+    @Synchronized fun brandExit(){if(brandHandoff<0){brandHandoff=SystemClock.uptimeMillis()-startedAt;phase("system_brand_exit",brandHandoff)}}
     fun wordmarkIsComplete()=complete>=0
-    fun start(restored: Boolean) {
+    @Synchronized fun start(restored: Boolean) {
         startedAt = SystemClock.uptimeMillis()
         activityCount++
         session = PlaybackDiagnosticSession.newId()
@@ -148,10 +148,10 @@ internal object StartupTiming {
         first = -1; visible = -1; complete = -1; lastComposeReadyMs = -1
         homeStarted=-1;artworkStarted=-1;networkStarted=-1;brandHandoff=-1
     }
-    fun firstDraw() { if (first < 0) {first = SystemClock.uptimeMillis() - startedAt;phase("first_cpu_draw",first)} }
-    fun wordmarkVisible() { if (visible < 0) {visible = SystemClock.uptimeMillis() - startedAt;phase("wordmark_visible",visible)} }
-    fun wordmarkComplete() { if (complete < 0) {complete = SystemClock.uptimeMillis() - startedAt;phase("wordmark_complete",complete)} }
-    fun finish() {
+    @Synchronized fun firstDraw() { if (first < 0) {first = SystemClock.uptimeMillis() - startedAt;phase("first_cpu_draw",first)} }
+    @Synchronized fun wordmarkVisible() { if (visible < 0) {visible = SystemClock.uptimeMillis() - startedAt;phase("wordmark_visible",visible)} }
+    @Synchronized fun wordmarkComplete() { if (complete < 0) {complete = SystemClock.uptimeMillis() - startedAt;phase("wordmark_complete",complete)} }
+    @Synchronized fun finish() {
         if (lastComposeReadyMs >= 0) return
         lastComposeReadyMs = SystemClock.uptimeMillis() - startedAt
         Log.i("HerrinStartup", summary())
@@ -208,8 +208,10 @@ class MainActivity : ComponentActivity() {
         releaseStartupWork()
         frameDiagnostics?.close()
         frameDiagnostics = null
+        startupWordmark?.handOff()
         startupWordmark = null
         super.onDestroy()
+        presentation?.onNativeBeforeFade = null
         presentation?.restoreBrowseFocus=null
         presentation=null
     }
@@ -228,34 +230,46 @@ class MainActivity : ComponentActivity() {
         presentation=startup
         val startupRoot = android.widget.FrameLayout(this)
         lateinit var nativeWordmark: StartupWordmarkView
-        nativeWordmark = StartupWordmarkView(this) {
-            if (isDestroyed || isFinishing) return@StartupWordmarkView
-            startup.nativeAnimationTime = { nativeWordmark.elapsedMs }
-            startup.nativeElapsedMs = nativeWordmark.elapsedMs
-            startup.onComposeWordmarkDrawn = {
-                startup.onComposeWordmarkDrawn = null
-                startupRoot.post {
-                    nativeWordmark.handOff()
-                    RuntimeDiagnostics.record("STARTUP", "NATIVE_COMPOSE_HANDOFF",
-                        "ANIMATION_MS" to nativeWordmark.elapsedMs.toLong(), session = StartupTiming.session)
-                    startup.nativeAnimationTime = null
-                    startupRoot.removeView(nativeWordmark)
-                    startupWordmark = null
-                }
+        val detachNativeWordmark: () -> Unit = {
+            startup.onNativeBeforeFade = null
+            if (startupWordmark === nativeWordmark) {
+                nativeWordmark.handOff()
+                RuntimeDiagnostics.record("STARTUP", "NATIVE_COMPOSE_HANDOFF",
+                    "ANIMATION_MS" to nativeWordmark.elapsedMs.toLong(), session = StartupTiming.session)
+                startup.nativeAnimationTime = null
+                startupRoot.removeView(nativeWordmark)
+                startupWordmark = null
             }
-            val compose = androidx.compose.ui.platform.ComposeView(this).apply {
-                setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                setContent {
-                    MaterialTheme(colorScheme = darkColorScheme()) {
-                        Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = MaterialTheme.colorScheme.onBackground) {
-                            StartupHost(startup) { state -> Herrin(state) }
+        }
+        nativeWordmark = StartupWordmarkView(
+            context = this,
+            afterVisibleFrame = {
+                if (isDestroyed || isFinishing) return@StartupWordmarkView
+                startup.nativeAnimationTime = { nativeWordmark.elapsedMs }
+                startup.nativeElapsedMs = nativeWordmark.elapsedMs
+                // Keep the off-main-thread SurfaceView running at 60fps across both
+                // ComposeView initialization and Home composition; detach right before
+                // SplashExitCurtain fades the identical Compose wordmark out.
+                startup.onNativeBeforeFade = detachNativeWordmark
+                val compose = androidx.compose.ui.platform.ComposeView(this).apply {
+                    setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                    setContent {
+                        MaterialTheme(colorScheme = darkColorScheme()) {
+                            Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = MaterialTheme.colorScheme.onBackground) {
+                                StartupHost(startup) { state -> Herrin(state) }
+                            }
+                            SpiderAuthorizationHost()
                         }
-                        SpiderAuthorizationHost()
                     }
                 }
+                startupRoot.addView(compose, 0, android.widget.FrameLayout.LayoutParams(-1, -1))
+            },
+            onRevealComplete = {
+                if (!isDestroyed && !isFinishing) {
+                    startup.revealComplete = true
+                }
             }
-            startupRoot.addView(compose, android.widget.FrameLayout.LayoutParams(-1, -1))
-        }.also { startupWordmark = it }
+        ).also { startupWordmark = it }
         if(android.os.Build.VERSION.SDK_INT>=31) {
             splashScreen.setOnExitAnimationListener { native ->
                 // Do not leave an opaque native layer over an already-running
@@ -2073,7 +2087,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 warehouseNodes(origin, owner, owner.sites.filter { it.apiUrl != null && it.searchable != 0 }
                                     .map { Triple(origin, it, owner) })
                             }, emit = emit)
-                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot), spiderConcurrency = 4) { snapshot ->
+                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot), spiderConcurrency = 2) { snapshot ->
                     withContext(Dispatchers.Main.immediate) {
                         if(searchTicket == tmdbState.tmdbSearchGeneration.get() && filmId == targetId && tmdbState.tmdbLookupEpoch == lookupEpoch && personalSourceConfigEpoch == configEpoch && tvBoxSingle === currentTvbox && snapshot.revision == planRevision) {
                             val previous = tmdbState.discoveredSources[targetId]

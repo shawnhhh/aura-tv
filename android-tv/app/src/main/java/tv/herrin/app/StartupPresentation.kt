@@ -18,6 +18,7 @@ internal class StartupPresentation {
     var nativeAnimationTime: (() -> Float)? = null
     var releaseLowPriorityWork: (() -> Unit)? = null
     var onComposeWordmarkDrawn: (() -> Unit)? = null
+    var onNativeBeforeFade: (() -> Unit)? = null
     // Activity owns this transient callback; no cache/network work on window focus.
     var restoreBrowseFocus:(()->Boolean)?=null
     var showing by mutableStateOf(true)
@@ -112,8 +113,14 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
         withContext(Dispatchers.IO) { CrashJournal.loadPrevious(context) }
         while (true) { withContext(Dispatchers.IO) { CrashJournal.sampleMemory(); CrashJournal.checkpoint(context) }; delay(5000) }
     }
+    val effectiveReduced = state.reduced || state.systemReduced
+    LaunchedEffect(effectiveReduced) {
+        if (effectiveReduced) {
+            state.onNativeBeforeFade?.invoke()
+        }
+    }
     val shouldMountHome = state.preferences != null &&
-        if (state.deferHomeUntilReveal && !state.reduced && !state.exiting) state.revealComplete
+        if (state.deferHomeUntilReveal && !effectiveReduced && !state.exiting) state.revealComplete
         else state.prepareHome
     LaunchedEffect(shouldMountHome) {
         if (shouldMountHome) {
@@ -144,9 +151,11 @@ internal fun StartupHost(initial: StartupPresentation? = null, home: @Composable
             StartupTiming.homeStart()
             CompositionLocalProvider(LocalArtworkReady provides state.artworkReady) { home(state) }
         }
-        if (state.showing) SplashExitCurtain(state.reduced, state.exiting,
+        if (state.showing) SplashExitCurtain(effectiveReduced, state.exiting,
             onReady = { state.exiting = true },
+            onBeforeFade = state.onNativeBeforeFade,
             onFinished = {
+                state.onNativeBeforeFade?.invoke()
                 state.showing = false
                 state.releaseLowPriorityWork?.invoke()
                 context.getSharedPreferences("herrin", 0).edit().putBoolean("startup_v13_completed", true).apply()

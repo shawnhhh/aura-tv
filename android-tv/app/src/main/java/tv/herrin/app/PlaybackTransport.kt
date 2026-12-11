@@ -15,7 +15,7 @@ object PlaybackTransport {
     }
     data class Option(
         val groupIndex: Int, val trackIndex: Int, val label: String,
-        val selected: Boolean
+        val selected: Boolean, val trackId: String? = null
     )
 
     fun seekBy(player: Player, deltaMs: Long): Long {
@@ -42,7 +42,7 @@ object PlaybackTransport {
                         val format = group.getTrackFormat(trackIndex)
                         Option(groupIndex, trackIndex,
                             PlaybackTrackLabel.from(format, trackType, trackIndex),
-                            group.isTrackSelected(trackIndex))
+                            group.isTrackSelected(trackIndex), format.id)
                     }
                 }
             }

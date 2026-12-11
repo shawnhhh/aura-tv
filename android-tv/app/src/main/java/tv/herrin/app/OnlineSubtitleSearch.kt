@@ -105,6 +105,8 @@ internal object OnlineSubtitleSearch {
     ): List<OnlineSubtitleCandidate> = withContext(Dispatchers.IO) {
         val queries = buildQueries(title, originalTitle, season, episode)
         if (queries.isEmpty()) return@withContext emptyList()
+        val started = System.nanoTime()
+        RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SEARCH_STARTED", "QUERIES" to queries.size.toLong())
         coroutineScope {
             val xunleiJobs = queries.take(2).map { q ->
                 async { runCatching { queryXunlei(q, xunleiEndpoint) }.getOrDefault(emptyList()) }
@@ -114,7 +116,14 @@ internal object OnlineSubtitleSearch {
             }
             val merged = (xunleiJobs.flatMap { it.await() } + catJob.await())
                 .distinctBy { it.downloadUrl }
-            rankCandidates(merged, season, episode).take(16)
+            val ranked = rankCandidates(merged, season, episode).take(16)
+            RuntimeDiagnostics.record(
+                "SUBTITLES",
+                "ONLINE_SEARCH_DONE",
+                "COUNT" to ranked.size.toLong(),
+                "MS" to ((System.nanoTime() - started) / 1_000_000L).coerceAtMost(99_999L)
+            )
+            ranked
         }
     }
 
@@ -205,7 +214,10 @@ internal object OnlineSubtitleSearch {
         val out = mutableListOf<OnlineSubtitleCandidate>()
         for ((pageUrl, pageTitle) in pages.take(3)) {
             if (!isSafePublicUrl(pageUrl)) continue
-            val detailReq = Request.Builder().url(pageUrl).header("User-Agent", USER_AGENT).build()
+            val detailReq = Request.Builder().url(pageUrl)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "${baseUrl.trimEnd('/')}/")
+                .build()
             runCatching {
                 client.newCall(detailReq).execute().use { resp ->
                     if (resp.isSuccessful) {
@@ -240,24 +252,70 @@ internal object OnlineSubtitleSearch {
         return items.sortedByDescending(::score)
     }
 
+    internal fun detectContentFormat(utf8Bytes: ByteArray, fallbackExt: String): String? {
+        if (utf8Bytes.isEmpty()) return null
+        val sample = String(utf8Bytes, 0, minOf(utf8Bytes.size, 4096), StandardCharsets.UTF_8)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (sample.isEmpty()) return null
+        val lower = sample.lowercase(Locale.ROOT)
+        if (lower.startsWith("<!doctype") || lower.startsWith("<html") ||
+            lower.startsWith("<head") || lower.contains("<body") ||
+            (lower.startsWith("{") && lower.contains("\"error\""))) {
+            return null
+        }
+        return when {
+            lower.startsWith("webvtt") -> "vtt"
+            lower.contains("[script info]") || lower.contains("dialogue:") -> "ass"
+            sample.contains("-->") -> if (fallbackExt.equals("vtt", true)) "vtt" else "srt"
+            fallbackExt.lowercase(Locale.ROOT) in setOf("srt", "ass", "ssa", "vtt") &&
+                sample.count { it == '\u0000' } == 0 -> fallbackExt.lowercase(Locale.ROOT)
+            else -> null
+        }
+    }
+
+    internal fun canonicalFileUri(file: File): String {
+        val raw = file.toURI().toString()
+        return if (raw.startsWith("file:/") && !raw.startsWith("file:///")) {
+            "file:///" + raw.removePrefix("file:/")
+        } else raw
+    }
+
     suspend fun downloadToCache(
         context: Context,
         candidate: OnlineSubtitleCandidate,
         allowLoopbackForTest: Boolean = false
     ): AuthorizedSubtitle? = withContext(Dispatchers.IO) {
-        if (!allowLoopbackForTest && !isSafePublicUrl(candidate.downloadUrl)) return@withContext null
-        val req = Request.Builder().url(candidate.downloadUrl).header("User-Agent", USER_AGENT).build()
-        val rawBytes = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext null
+        if (!allowLoopbackForTest && !isSafePublicUrl(candidate.downloadUrl)) {
+            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 1L)
+            return@withContext null
+        }
+        val reqBuilder = Request.Builder().url(candidate.downloadUrl).header("User-Agent", USER_AGENT)
+        if (candidate.downloadUrl.contains("subtitlecat.com", ignoreCase = true)) {
+            reqBuilder.header("Referer", "https://www.subtitlecat.com/")
+        }
+        val rawBytes = client.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "HTTP" to resp.code.toLong())
+                return@withContext null
+            }
             val stream = resp.body?.byteStream() ?: return@withContext null
             readBounded(stream, MAX_SUBTITLE_BYTES) ?: return@withContext null
         }
-        if (rawBytes.isEmpty()) return@withContext null
-        val (contentBytes, resolvedExt) = extractIfZip(rawBytes, candidate.format) ?: return@withContext null
+        if (rawBytes.isEmpty()) {
+            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 2L)
+            return@withContext null
+        }
+        val (contentBytes, resolvedExt) = extractIfZip(rawBytes, candidate.format) ?: run {
+            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 3L)
+            return@withContext null
+        }
         val utf8Bytes = normalizeToUtf8(contentBytes)
+        val ext = detectContentFormat(utf8Bytes, resolvedExt) ?: run {
+            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 4L)
+            return@withContext null
+        }
         val dir = File(context.cacheDir, "online-subtitles").apply { mkdirs() }
         pruneCache(dir)
-        val ext = resolvedExt.lowercase(Locale.ROOT).takeIf { it in setOf("srt", "ass", "ssa", "vtt") } ?: "srt"
         val outFile = File(dir, "${sha256Hex(candidate.downloadUrl).take(20)}.$ext")
         outFile.writeBytes(utf8Bytes)
         val mime = when (ext) {
@@ -265,10 +323,16 @@ internal object OnlineSubtitleSearch {
             "vtt" -> "text/vtt"
             else -> "application/x-subrip"
         }
+        RuntimeDiagnostics.record(
+            "SUBTITLES",
+            "ONLINE_DOWNLOAD_OK",
+            "BYTES" to utf8Bytes.size.toLong(),
+            evidence = JSONObject().put("format", ext)
+        )
         AuthorizedSubtitle(
             language = candidate.language.ifBlank { "zh" },
             title = candidate.displayLabel,
-            uri = outFile.toURI().toString(),
+            uri = canonicalFileUri(outFile),
             rawFlag = C.SELECTION_FLAG_DEFAULT,
             mimeType = mime
         )
@@ -310,7 +374,7 @@ internal object OnlineSubtitleSearch {
 
     internal fun normalizeToUtf8(bytes: ByteArray): ByteArray {
         if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            return bytes
+            return bytes.copyOfRange(3, bytes.size)
         }
         if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
             return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE).toByteArray(StandardCharsets.UTF_8)

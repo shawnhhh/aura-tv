@@ -31,6 +31,7 @@ internal fun PlayerControlMenu(
     onlineSubtitles: List<OnlineSubtitleCandidate> = emptyList(),
     selectedOnlineSubtitleId: String? = null,
     onlineSubtitleLoading: Boolean = false,
+    onlineSubtitleApplyingId: String? = null,
     onlineSubtitleMessage: String? = null,
     onSelectOnlineSubtitle: ((OnlineSubtitleCandidate) -> Unit)? = null
 ) {
@@ -92,12 +93,17 @@ internal fun PlayerControlMenu(
                 if (text && onlineSubtitles.isNotEmpty() && onSelectOnlineSubtitle != null) {
                     itemsIndexed(onlineSubtitles, key = { _, item -> "online:${item.id}" }) { row, candidate ->
                         val active = candidate.id == selectedOnlineSubtitleId
+                        val applying = candidate.id == onlineSubtitleApplyingId
                         PlayerTextButton(
                             onClick = { onSelectOnlineSubtitle(candidate) },
                             modifier = Modifier.testTag("online-subtitle-$row")
                         ) {
                             Text(
-                                (if (active) "✓ " else "") + candidate.displayLabel,
+                                when {
+                                    applying -> "加载中… ${candidate.displayLabel}"
+                                    active -> "✓ ${candidate.displayLabel}"
+                                    else -> candidate.displayLabel
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -110,6 +116,16 @@ internal fun PlayerControlMenu(
                             color = Color(0xFFB8C4D4),
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).testTag("subtitle-online-status")
+                        )
+                    }
+                }
+                if (text && onlineSubtitles.isNotEmpty() && !onlineSubtitleMessage.isNullOrBlank()) {
+                    item(key = "online-sub-error") {
+                        Text(
+                            onlineSubtitleMessage,
+                            color = Color(0xFFFFC9C9),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).testTag("subtitle-online-status")
                         )
                     }
                 }

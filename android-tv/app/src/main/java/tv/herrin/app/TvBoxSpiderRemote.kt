@@ -270,13 +270,19 @@ internal object SpiderIpc {
 class TvBoxSpiderService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
+    private val runtimeRwLock = java.util.concurrent.locks.ReentrantReadWriteLock(true)
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
-    private val searchExecutor = Executors.newFixedThreadPool(4) { runnable ->
+    private val searchExecutor = Executors.newFixedThreadPool(2) { runnable ->
         Thread(runnable, "herrin-spider-search").apply { isDaemon = true }
     }
     private val worker by lazy { TvBoxSpiderWorker(applicationContext) }
     private val operations = java.util.concurrent.ConcurrentHashMap<Int, Job>()
-    private val concurrentCallers = java.util.concurrent.ConcurrentHashMap<Int, Messenger>()
+    private data class ConcurrentSearchJob(
+        val reply: Messenger,
+        val future: java.util.concurrent.Future<*>,
+        val finished: java.util.concurrent.atomic.AtomicBoolean
+    )
+    private val concurrentJobs = java.util.concurrent.ConcurrentHashMap<Int, ConcurrentSearchJob>()
     @Volatile private var activeOperation = -1
     @Volatile private var retiring = false
     // Debug-only smoke fixture, never registered as a user-configurable source.
@@ -295,8 +301,33 @@ class TvBoxSpiderService : Service() {
     }
     private val incoming: Messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what == SpiderIpc.CANCEL_REQUEST) {
-            val mustRetire = (activeOperation == message.arg1 && authCaller?.first == message.replyTo) ||
-                concurrentCallers[message.arg1] == message.replyTo
+            val concurrent = concurrentJobs[message.arg1]
+            if (concurrent != null && concurrent.reply == message.replyTo) {
+                concurrent.future.cancel(true)
+                operations[message.arg1]?.cancel()
+                val replyTarget = message.replyTo
+                val cancelId = message.arg1
+                if (concurrent.finished.get()) {
+                    runCatching { replyTarget?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                        arg1 = cancelId; arg2 = 0
+                    }) }
+                } else {
+                    watchdog.schedule({
+                        val stillHung = !concurrent.finished.get()
+                        if (stillHung) {
+                            retiring = true
+                            SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
+                            watchdog.schedule({ android.os.Process.killProcess(android.os.Process.myPid()) },
+                                150, TimeUnit.MILLISECONDS)
+                        }
+                        runCatching { replyTarget?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                            arg1 = cancelId; arg2 = if (stillHung) 1 else 0
+                        }) }
+                    }, 200, TimeUnit.MILLISECONDS)
+                }
+                return@Handler true
+            }
+            val mustRetire = activeOperation == message.arg1 && authCaller?.first == message.replyTo
             if (mustRetire) {
                 retiring = true
                 SpiderStartupTrace.mark(applicationContext,SpiderStartupTrace.Stage.WATCHDOG)
@@ -340,14 +371,25 @@ class TvBoxSpiderService : Service() {
                     val (site, keyword) = parsed
                     val softLimitMs = if (operationBudget in 3_000L..30_000L) minOf(operationBudget - 1_500L, 5_500L) else operationBudget
                     val task = scope.launch(PlaybackDiagnosticSession.context(message.data.getString("diagnosticSession").orEmpty()), start = CoroutineStart.LAZY) {
-                        concurrentCallers[id] = reply
+                        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                        var futureRef: java.util.concurrent.Future<SpiderResult<TvBoxSpiderWorker.SearchExecutionResult>>? = null
                         val response = try {
                             if (retiring) SpiderIpc.error("Spider 会话正在回收")
                             else {
                                 SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.SEARCH)
                                 val future = searchExecutor.submit<SpiderResult<TvBoxSpiderWorker.SearchExecutionResult>> {
-                                    worker.searchWarmSiteBlocking(site, keyword)
+                                    var readLocked = false
+                                    try {
+                                        runtimeRwLock.readLock().lockInterruptibly()
+                                        readLocked = true
+                                        worker.searchWarmSiteBlocking(site, keyword)
+                                    } finally {
+                                        if (readLocked) runtimeRwLock.readLock().unlock()
+                                        finished.set(true)
+                                    }
                                 }
+                                futureRef = future
+                                concurrentJobs[id] = ConcurrentSearchJob(reply, future, finished)
                                 try {
                                     when (val result = future.get(softLimitMs, TimeUnit.MILLISECONDS)) {
                                         is SpiderResult.Ready -> JSONObject().put("ok", true)
@@ -368,12 +410,14 @@ class TvBoxSpiderService : Service() {
                                 }
                             }
                         } catch (cancelled: CancellationException) {
+                            futureRef?.cancel(true)
                             throw cancelled
                         } catch (e: Exception) {
                             SpiderFailureTrace.record(applicationContext, e)
                             SpiderIpc.error(SpiderFailureDetails.message(e))
                         } finally {
-                            concurrentCallers.remove(id, reply)
+                            if (futureRef == null) finished.set(true)
+                            concurrentJobs.remove(id)
                         }
                         val bounded = if (retiring) SpiderIpc.error("授权已取消，请重试。")
                             else if (response.toString().length <= SpiderIpc.MAX_RESPONSE_CHARS) response
@@ -460,8 +504,16 @@ class TvBoxSpiderService : Service() {
                                         request.optJSONArray("playbackParsers")))
                                 val secret = request.getString("originSecret")
                                 require(secret.matches(Regex("[a-f0-9-]{36}"))) { "Spider 授权会话无效" }
-                                when (val result = worker.browse(site, warehouse, secret,
-                                    loadHome = !request.optBoolean("searchOnly"))) {
+                                var writeLocked = false
+                                val result = try {
+                                    runtimeRwLock.writeLock().lockInterruptibly()
+                                    writeLocked = true
+                                    worker.browse(site, warehouse, secret,
+                                        loadHome = !request.optBoolean("searchOnly"))
+                                } finally {
+                                    if (writeLocked) runtimeRwLock.writeLock().unlock()
+                                }
+                                when (result) {
                                     is SpiderResult.Ready -> JSONObject().put("ok", true)
                                         .put("films", JSONArray().apply {
                                             result.value.take(80).forEach { put(SpiderIpc.film(it)) }
@@ -640,7 +692,7 @@ class TvBoxSpiderService : Service() {
  */
 internal class TvBoxSpiderBridge(context: Context) {
     private val app = context.applicationContext
-    private val concurrentSearchSlots = kotlinx.coroutines.sync.Semaphore(4)
+    private val concurrentSearchSlots = kotlinx.coroutines.sync.Semaphore(2)
     private val foregroundActivity = java.lang.ref.WeakReference(run {
         var candidate = context
         while (candidate is android.content.ContextWrapper && candidate !is android.app.Activity && candidate.baseContext !== candidate)
@@ -652,6 +704,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     internal fun kernelOwns(film: Film): Boolean = kernelPages?.owns(film) == true
     internal fun kernelPlaybackLease(): String? = kernelPages?.playbackLease()
     private val pending = mutableMapOf<Int, CompletableDeferred<String>>()
+    private val cooperativeCancels = mutableMapOf<Int, CompletableDeferred<Boolean>>()
     private val searchRequests=mutableSetOf<Int>()
     private val waitingForBind = mutableListOf<CompletableDeferred<Messenger>>()
     private val nextId = SpiderIpc.requestIds
@@ -689,8 +742,31 @@ internal class TvBoxSpiderBridge(context: Context) {
     private enum class TransportFault { PROCESS_EXITED, DISCONNECTED, TIMEOUT }
     @Volatile private var lastTransportFault: TransportFault? = null
 
+    private fun recordExitDiagnosticsAsync(event: String) {
+        val observedAt = System.currentTimeMillis()
+        RuntimeDiagnostics.record("DETAIL", event, level = "WARN")
+        cleanupScope.launch(Dispatchers.IO) {
+            delay(250)
+            val meta = SpiderExitDiagnostics.recentMetadata(app, observedAt - 15_000L)
+            val stage = SpiderStartupTrace.recent(app)
+            if (meta != null || stage != null) {
+                RuntimeDiagnostics.record(
+                    "DETAIL",
+                    "SPIDER_EXIT_DIAGNOSIS",
+                    "REASON_CODE" to (meta?.get("reason_code") ?: -1L),
+                    "EXIT_STATUS" to (meta?.get("exit_status") ?: -1L),
+                    level = "WARN",
+                    evidence = JSONObject().apply {
+                        if (stage != null) put("stage", stage)
+                    }
+                )
+            }
+        }
+    }
+
     private val responses: Messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         if(message.what==SpiderIpc.CANCEL_REQUEST){
+            cooperativeCancels.remove(message.arg1)?.complete(message.arg2==1)
             if(message.arg1==retirementId)retirement?.complete(message.arg2==1)
             return@Handler true
         }
@@ -772,11 +848,13 @@ internal class TvBoxSpiderBridge(context: Context) {
             // HistoricalProcessExitReasons is a Binder query and recent()
             // reads disk. Playback enriches this diagnosis asynchronously;
             // neither belongs in the main-thread service-death callback.
+            recordExitDiagnosticsAsync("SPIDER_PROCESS_EXITED")
             invalidate("Spider 子进程异常退出；可换一条直链或重新应用站点", TransportFault.PROCESS_EXITED)
         }
 
         override fun onBindingDied(name: ComponentName?) {
             if (epoch != generation || connection !== this) return
+            recordExitDiagnosticsAsync("SPIDER_BINDING_DIED")
             invalidate("Spider 服务连接失效，请重试", TransportFault.DISCONNECTED)
         }
 
@@ -789,7 +867,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     /** Main-thread only: release dead registrations and reject every outstanding caller. */
     private fun invalidate(reason: String, fault: TransportFault? = null) {
         lastTransportFault = fault
-        if(pending.keys.any{it in searchRequests})sourceSession.revoke()
+        if(pending.keys.any{it in searchRequests} || cooperativeCancels.isNotEmpty())sourceSession.revoke()
         synchronized(warmDescriptors) { warmDescriptors.clear() }
         SpiderAuthorizationUi.clear(this)
         generation++
@@ -801,6 +879,8 @@ internal class TvBoxSpiderBridge(context: Context) {
         bound = false
         waitingForBind.forEach { it.completeExceptionally(IllegalStateException(reason)) }
         waitingForBind.clear()
+        cooperativeCancels.values.forEach { it.complete(true) }
+        cooperativeCancels.clear()
         pending.values.forEach { it.complete(SpiderIpc.error(reason).toString()) }
         pending.clear()
     }
@@ -869,7 +949,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                 return concurrentSearchSlots.withPermit {
                     if (!sourceSession.isCurrent(invocation))
                         return@withPermit SpiderResult.Failure("Spider 会话已结束或变化，已取消操作")
-                    sendRequest(operation, payload, invocation)
+                    sendRequest(operation, payload, invocation, cooperativeCancel = true)
                 }
             }
         }
@@ -888,13 +968,26 @@ internal class TvBoxSpiderBridge(context: Context) {
             if (operation == SpiderIpc.BROWSE) {
                 val requestSiteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
                 val isSearchOnly = payload.optBoolean("searchOnly")
-                if (isSearchOnly && sourceSession.isCurrent(invocation) &&
+                // Concurrent discovery coroutines wait on requests.withLock; refreshing the
+                // live session ticket & originSecret inside the lock (still fenced by
+                // SpiderSearchAuthority configurationEpoch) prevents sibling sites from failing
+                // solely because the first site bumped sourceSession.epoch during cold hydration.
+                val effectiveInvocation = if (isSearchOnly) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (authority != null && authority.configuration != configurationEpoch.get()) return@withContext null
+                        val live = sourceSession.snapshot()
+                        val secret = sourceSession.filmSecret(live) ?: return@withContext null
+                        payload.put("originSecret", secret)
+                        live
+                    } ?: return@withLock SpiderResult.Failure("来源配置已改变，已取消旧检索")
+                } else invocation
+                if (isSearchOnly && sourceSession.isCurrent(effectiveInvocation) &&
                     withContext(Dispatchers.Main.immediate) {
                         val stored = if (requestSiteKey.isNotBlank()) {
                             synchronized(warmDescriptors) { warmDescriptors[requestSiteKey] } ?: lastBrowse
                         } else lastBrowse
                         remote != null && hydratedGeneration == generation &&
-                            sourceSession.isCurrent(invocation) &&
+                            sourceSession.isCurrent(effectiveInvocation) &&
                             (authority == null || authority.configuration == configurationEpoch.get()) &&
                             stored?.let { previous ->
                                 val applied = JSONObject(previous).apply { remove("searchOnly") }
@@ -910,14 +1003,14 @@ internal class TvBoxSpiderBridge(context: Context) {
                 val warmAdd = isSearchOnly && withContext(Dispatchers.Main.immediate) {
                     (authority == null || authority.configuration == configurationEpoch.get()) &&
                         remote != null && hydratedGeneration == generation &&
-                        lastBrowse != null && sourceSession.isCurrent(invocation)
+                        lastBrowse != null && sourceSession.isCurrent(effectiveInvocation)
                 }
                 if (warmAdd) {
                     val startGen = withContext(Dispatchers.Main.immediate) { generation }
-                    val result = sendRequest(operation, payload, invocation)
+                    val result = sendRequest(operation, payload, effectiveInvocation)
                     if (result !is SpiderResult.Ready) return@withLock result
                     return@withLock withContext(Dispatchers.Main.immediate) {
-                        if (startGen != generation || !sourceSession.isCurrent(invocation)) {
+                        if (startGen != generation || !sourceSession.isCurrent(effectiveInvocation)) {
                             SpiderResult.Failure("Spider 会话已结束或变化，已取消应用")
                         } else {
                             if (requestSiteKey.isNotBlank()) synchronized(warmDescriptors) {
@@ -929,7 +1022,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                 }
                 val started = withContext(Dispatchers.Main.immediate) {
                     if(authority!=null &&authority.configuration!=configurationEpoch.get())return@withContext null
-                    sourceSession.beginBrowse(invocation)?.let { ticket ->
+                    sourceSession.beginBrowse(effectiveInvocation)?.let { ticket ->
                         hydratedGeneration = -1
                         ticket to generation
                     }
@@ -993,7 +1086,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     }
 
     private suspend fun sendRequest(operation: Int, payload: JSONObject,
-        sourceEpoch: Long? = null): SpiderResult<JSONObject> = try {
+        sourceEpoch: Long? = null, cooperativeCancel: Boolean = false): SpiderResult<JSONObject> = try {
         val diagnosticStart = System.nanoTime()
         val diagnosticEvent = when(operation) {
             SpiderIpc.BROWSE -> "INITIALIZE"; SpiderIpc.SEARCH -> "SEARCH"
@@ -1038,10 +1131,39 @@ internal class TvBoxSpiderBridge(context: Context) {
                 invalidate("Spider 操作超时，请重新应用站点", TransportFault.TIMEOUT)
                 throw timeout
             } catch (cancel: CancellationException) {
-                retire(server,id)
-                retiredUntil = android.os.SystemClock.uptimeMillis() + 450
-                if (operation != SpiderIpc.PLAY) sourceSession.revoke()
-                invalidate("Spider 旧请求已取消，正在回收执行会话")
+                if (cooperativeCancel) {
+                    val reply = CompletableDeferred<Boolean>()
+                    cooperativeCancels[id] = reply
+                    val sent = runCatching {
+                        server.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                            arg1 = id; replyTo = responses
+                        })
+                    }.isSuccess
+                    if (!sent) {
+                        cooperativeCancels.remove(id)
+                        retire(server, id)
+                        retiredUntil = android.os.SystemClock.uptimeMillis() + 450
+                        sourceSession.revoke()
+                        invalidate("Spider 旧请求已取消，正在回收执行会话")
+                    } else {
+                        val expectedGen = generation
+                        cleanupScope.launch {
+                            val mustRetire = withTimeoutOrNull(350) { reply.await() } ?: true
+                            cooperativeCancels.remove(id)
+                            if (mustRetire && expectedGen == generation && remote?.binder === server.binder) {
+                                retire(server, id)
+                                retiredUntil = android.os.SystemClock.uptimeMillis() + 450
+                                sourceSession.revoke()
+                                invalidate("Spider 旧请求未响应取消，正在回收执行会话")
+                            }
+                        }
+                    }
+                } else {
+                    retire(server,id)
+                    retiredUntil = android.os.SystemClock.uptimeMillis() + 450
+                    if (operation != SpiderIpc.PLAY) sourceSession.revoke()
+                    invalidate("Spider 旧请求已取消，正在回收执行会话")
+                }
                 throw cancel
             } catch (error: android.os.RemoteException) {
                 invalidate("Spider 服务已断开，请重试", TransportFault.DISCONNECTED)
@@ -1058,14 +1180,31 @@ internal class TvBoxSpiderBridge(context: Context) {
         val result = withContext(Dispatchers.Default){JSONObject(response)}
         if (operation == SpiderIpc.PLAY) SpiderPlaybackEvidence.replay(result.optJSONArray("playbackEvidence"))
         if (result.optBoolean("ok")) SpiderResult.Ready(result)
-        else SpiderResult.Failure(result.optString("message").ifBlank { "Spider 返回错误" },
-            authorizationEnded = result.optBoolean("authorizationEnded"))
+        else {
+            val failureMessage = result.optString("message").ifBlank { "Spider 返回错误" }
+            if (operation == SpiderIpc.BROWSE) {
+                val category = when {
+                    failureMessage.contains("异常退出") -> "PROCESS_EXITED"
+                    failureMessage.contains("超时") -> "TIMEOUT"
+                    failureMessage.contains("会话") || failureMessage.contains("配置") -> "SESSION_CHANGED"
+                    failureMessage.contains("断开") || failureMessage.contains("失效") -> "DISCONNECTED"
+                    else -> "PLUGIN_ERROR"
+                }
+                RuntimeDiagnostics.record("DETAIL", "SPIDER_BROWSE_FAILED",
+                    evidence = JSONObject().put("category", category))
+            }
+            SpiderResult.Failure(failureMessage, authorizationEnded = result.optBoolean("authorizationEnded"))
+        }
     } catch (timeout: TimeoutCancellationException) {
         kotlinx.coroutines.currentCoroutineContext().let { context -> context[Job]?.ensureActive() }
         SpiderResult.Failure("Spider 服务响应超时，请重新应用站点")
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (error: Exception) {
+        if (operation == SpiderIpc.BROWSE) {
+            RuntimeDiagnostics.record("DETAIL", "SPIDER_BROWSE_FAILED",
+                evidence = JSONObject().put("category", error.javaClass.simpleName))
+        }
         SpiderResult.Failure("Spider 服务错误：" + SpiderFailureDetails.message(error))
     }
 

@@ -106,13 +106,19 @@ internal fun HerrinWordmarkSplash(reduced: Boolean, done: () -> Unit, onVisible:
             // mounting the large home tree. This does not delay the independent
             // background preference and text preparation in StartupHost.
             if (reportedVisible && elapsed.floatValue >= WordmarkMotion.HOME_PREPARE_MS) prepareOnce()
-            elapsed.floatValue = nativeTime()?.let(clock::synchronize) ?: clock.frame(now, exposed && drawn[0])
+            val nativeNow = nativeTime()
+            elapsed.floatValue = nativeNow?.let(clock::synchronize) ?: clock.frame(now, exposed && drawn[0])
             if (!reportedVisible && elapsed.floatValue >= WordmarkMotion.FIRST_GLYPHS_MS) {
                 reportedVisible = true
                 StartupTiming.wordmarkVisible()
             }
             if(elapsed.floatValue>=WordmarkMotion.REVEAL_MS)revealOnce()
-            if (!reportedReady && WordmarkMotion.ready(elapsed.floatValue)) {
+            val readyReached = if (nativeNow != null) {
+                elapsed.floatValue >= WordmarkMotion.MIN_READY_MS + WordmarkMotion.FIRST_GLYPHS_MS
+            } else {
+                WordmarkMotion.ready(elapsed.floatValue)
+            }
+            if (!reportedReady && readyReached) {
                 reportedReady = true
                 completeOnce()
             }
@@ -156,7 +162,8 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
                                homeReady: Boolean = true, onVisible: () -> Unit = {}, wordmarkWidthDp: Float = 420f,
                                surfaceReady: Boolean = true, allowSkip: Boolean = true,
                                initialElapsedMs: Float = 0f, nativeTime: () -> Float? = { null }, firstDrawn: () -> Unit = {},
-                               onRevealComplete: () -> Unit = {}) {
+                               onRevealComplete: () -> Unit = {},
+                               onBeforeFade: (() -> Unit)? = null) {
     val opacity = remember { Animatable(1f) }
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(revealed, homeReady) {
@@ -164,6 +171,14 @@ internal fun SplashExitCurtain(reduced: Boolean, exiting: Boolean,
     }
     LaunchedEffect(exiting, reduced) {
         if (exiting) {
+            if (onBeforeFade != null) {
+                // Ensure the Compose Canvas underneath the dedicated SurfaceView has
+                // drawn and committed a frame synced to the exact same V13 phase
+                // before detaching the native overlay for the alpha crossfade.
+                withFrameNanos { }
+                withFrameNanos { }
+                onBeforeFade()
+            }
             if (reduced) opacity.snapTo(0f)
             else opacity.animateTo(0f, tween(LaunchMotion.FADE_MS))
             onFinished()

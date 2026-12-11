@@ -168,6 +168,7 @@ private fun AuthorizedPlaybackSession(
     val selectionControl = remember { FocusRequester() }
     val moreControl = remember { FocusRequester() }
     val playerRootFocus = remember { FocusRequester() }
+    val playerRootPlaced = remember(playerRootFocus) { PlacedFocusRequester(playerRootFocus) }
     var controlsVisible by remember(media) { mutableStateOf(true) }
     // Playback starts with a small, unintrusive remote-first control strip.
     // The isolated debug activity keeps full controls visible for legacy E2E.
@@ -434,7 +435,21 @@ private fun AuthorizedPlaybackSession(
     // Closing a live channel drawer removes its focused node. Restore the
     // player anchor so the very next Left/OK opens the menu without a dead press.
     LaunchedEffect(player, focusRestoreEpoch) {
-        if (isLive) initialControl.requestFocus() else playerRootFocus.requestFocus()
+        if (isLive) runCatching { initialControl.requestFocus() }
+        else playerRootPlaced.awaitAndRequest()
+    }
+    // Keep the direct-remote root anchor focused whenever no transport control,
+    // popup, or error dialog owns focus so Left/Right/OK never get swallowed by
+    // initial focus acquisition on Android TV.
+    LaunchedEffect(player, playerRootFocused, transportFocused, kernelPanelOpen, externalPanelOpen, errorMessage, windowFocused, isLive, showVerification) {
+        if (!isLive && windowFocused && !playerRootFocused && !transportFocused &&
+            !kernelPanelOpen && !externalPanelOpen && !showVerification && errorMessage == null) {
+            withFrameNanos { }
+            if (!playerRootFocused && !transportFocused && !kernelPanelOpen &&
+                !externalPanelOpen && !showVerification && errorMessage == null) {
+                playerRootPlaced.awaitAndRequest()
+            }
+        }
     }
     // Only an explicit remote request may move focus into the controls.
     // Visibility/error recomposition alone must not steal focus during seeking.
@@ -446,10 +461,18 @@ private fun AuthorizedPlaybackSession(
             live = isLive, requested = focusControlsEpoch > 0,
             controlsVisible = controlsVisible, errorVisible = errorMessage != null
         )) {
-            PlayerRemoteFocusPolicy.Destination.TRANSPORT ->
-                runCatching { initialControl.requestFocus() }
-            PlayerRemoteFocusPolicy.Destination.RETRY ->
-                runCatching { retryControl.requestFocus() }
+            PlayerRemoteFocusPolicy.Destination.TRANSPORT -> {
+                if (runCatching { initialControl.requestFocus() }.isFailure) {
+                    withFrameNanos { }
+                    runCatching { initialControl.requestFocus() }
+                }
+            }
+            PlayerRemoteFocusPolicy.Destination.RETRY -> {
+                if (runCatching { retryControl.requestFocus() }.isFailure) {
+                    withFrameNanos { }
+                    runCatching { retryControl.requestFocus() }
+                }
+            }
             PlayerRemoteFocusPolicy.Destination.NONE -> Unit
         }
     }
@@ -677,15 +700,6 @@ private fun AuthorizedPlaybackSession(
     BackHandler { requestBack("dispatcher") }
     Box(Modifier.fillMaxSize().background(Color.Black)
         .testTag("player-root-focus")
-        .focusRequester(playerRootFocus)
-        .onFocusChanged {
-            if (playerRootFocused && !it.isFocused &&
-                seekKeyCode !in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND)) {
-                resetHoldSeek()
-            }
-            playerRootFocused = it.isFocused
-        }.focusable()
         .onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
         if (!isLive && key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP,
@@ -703,11 +717,17 @@ private fun AuthorizedPlaybackSession(
         // invalidating the whole overlay on every ignored/coalesced repeat.
         if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0)
             controlsInteractionEpoch++
+        val activeHoldSeek = !isLive && !kernelPanelOpen && !externalPanelOpen && errorMessage == null &&
+            remoteHoldSeek.isHeld && key.keyCode == seekKeyCode &&
+            (key.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
         val directRemoteReady = !isLive && !transportFocused && !kernelPanelOpen &&
             !externalPanelOpen && errorMessage == null
         if (key.keyCode == KeyEvent.KEYCODE_BACK) {
             if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) requestBack("compose-preview", key.downTime)
             true
+        } else if (activeHoldSeek) {
+            val direction = if (key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+            holdSeek(direction, key)
         } else if (!isLive && !kernelPanelOpen && !externalPanelOpen &&
             key.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
             ((transportFocused && mainTransportRowFocused) || (!transportFocused && controlsVisible))) {
@@ -715,7 +735,7 @@ private fun AuthorizedPlaybackSession(
                 transportFocused = false
                 mainTransportRowFocused = false
                 controlsVisible = false
-                playerRootFocus.requestFocus()
+                runCatching { playerRootFocus.requestFocus() }
             }
             true
         } else if (directRemoteReady &&
@@ -770,7 +790,16 @@ private fun AuthorizedPlaybackSession(
             }
             true
         } else false
-    }) {
+    }
+        .then(playerRootPlaced.modifier())
+        .onFocusChanged {
+            if (playerRootFocused && !it.isFocused &&
+                seekKeyCode !in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND)) {
+                resetHoldSeek()
+            }
+            playerRootFocused = it.isFocused
+        }.focusable()) {
         // A PlayerView owns its native video surface and key handlers for one
         // player. Replacing media must replace that surface too: the outgoing
         // decoder can still be detaching while Compose installs the new player.

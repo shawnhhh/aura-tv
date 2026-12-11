@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +49,7 @@ internal fun BoxScope.SkipIntroAndExitOverlays(
                 .clip(shape)
                 .background(Color(0xF5F6F8FB))
                 .border(1.5.dp, Color.White, shape)
+                .focusProperties { canFocus = false }
                 .clickable(onClick = onSkipIntro)
                 .padding(horizontal = 22.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center

@@ -51,6 +51,89 @@ internal class SwitchableAudioSink(
     delegate: AudioSink,
     private val controller: AudioSpeedController
 ) : ForwardingAudioSink(delegate) {
+    private var stagingBuffer: java.nio.ByteBuffer? = null
+    private var pendingStaging = false
+    private var pendingPtsUs = C.TIME_UNSET
+    private var pendingAccessUnits = 1
+
+    private fun obtainStaging(needed: Int): java.nio.ByteBuffer {
+        val current = stagingBuffer
+        if (current != null && current.capacity() >= needed) {
+            current.clear()
+            current.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            return current
+        }
+        val allocated = java.nio.ByteBuffer
+            .allocateDirect(maxOf(needed, 64 * 1024))
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        stagingBuffer = allocated
+        return allocated
+    }
+
+    override fun handleBuffer(
+        buffer: java.nio.ByteBuffer,
+        presentationTimeUs: Long,
+        encodedAccessUnitCount: Int
+    ): Boolean {
+        if (pendingStaging) {
+            val staged = stagingBuffer
+            if (staged == null) {
+                pendingStaging = false
+            } else if (presentationTimeUs == pendingPtsUs) {
+                val handled = super.handleBuffer(staged, presentationTimeUs, pendingAccessUnits)
+                if (handled) {
+                    pendingStaging = false
+                    pendingPtsUs = C.TIME_UNSET
+                    buffer.position(buffer.limit())
+                }
+                return handled
+            } else {
+                val drained = super.handleBuffer(staged, pendingPtsUs, pendingAccessUnits)
+                if (!drained) return false
+                pendingStaging = false
+                pendingPtsUs = C.TIME_UNSET
+            }
+        }
+        if (!buffer.hasRemaining()) {
+            return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        }
+        val needed = buffer.remaining()
+        val staged = obtainStaging(needed)
+        staged.put(buffer.slice())
+        staged.flip()
+        pendingStaging = true
+        pendingPtsUs = presentationTimeUs
+        pendingAccessUnits = encodedAccessUnitCount
+        val handled = super.handleBuffer(staged, presentationTimeUs, encodedAccessUnitCount)
+        if (handled) {
+            pendingStaging = false
+            pendingPtsUs = C.TIME_UNSET
+            buffer.position(buffer.limit())
+        }
+        return handled
+    }
+
+    override fun flush() {
+        pendingStaging = false
+        pendingPtsUs = C.TIME_UNSET
+        stagingBuffer?.clear()
+        super.flush()
+    }
+
+    override fun reset() {
+        pendingStaging = false
+        pendingPtsUs = C.TIME_UNSET
+        stagingBuffer?.clear()
+        super.reset()
+    }
+
+    override fun release() {
+        pendingStaging = false
+        pendingPtsUs = C.TIME_UNSET
+        stagingBuffer = null
+        super.release()
+    }
+
     override fun supportsFormat(format: Format): Boolean =
         getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
 
