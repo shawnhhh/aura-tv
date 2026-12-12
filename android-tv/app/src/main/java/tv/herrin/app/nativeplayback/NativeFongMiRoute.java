@@ -120,7 +120,7 @@ public final class NativeFongMiRoute {
             if (parsed != null) {
                 if (!isLoopback(parsed)) {
                     if (isLoopbackHost(extractExternalHost(source))) return null;
-                    return escapeQuery(source);
+                    return source;
                 }
                 if (parsed.getRawUserInfo() != null || parsed.getRawFragment() != null) return null;
                 uri = parsed;
@@ -223,7 +223,7 @@ public final class NativeFongMiRoute {
 
     // Quote only illegal literal query characters. Keep existing escapes, +, and
     // signed query order intact. Authority, fragments and percent errors remain strict.
-    private static String escapeQuery(String value) {
+    public static String escapeQuery(String value) {
         int q = value.indexOf('?');
         if (q < 0) return value;
         return value.substring(0, q) + value.substring(q).replace(" ", "%20")

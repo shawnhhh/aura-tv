@@ -193,7 +193,7 @@ internal object TvBoxUrl {
     // A signed player URL may contain an entire percent-encoded upstream query.
     // Never relax the warehouse, import or config limits.
     fun media(raw: String, allowHttp: Boolean): String? =
-        normalize(raw, allowHttp, 8192)?.takeIf { it.length <= 8192 }
+        normalize(tv.herrin.app.nativeplayback.NativeFongMiRoute.escapeQuery(raw), allowHttp, 8192)?.takeIf { it.length <= 8192 }
 
     private fun normalize(raw: String, allowHttp: Boolean, limit: Int): String? {
         return try {

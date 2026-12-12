@@ -131,7 +131,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         errorMessage?.let { android.util.Log.w("HerrinPlaybackFailure", it) }
     }
     var kernelPanelOpen by remember { mutableStateOf(false) }
-    var kernelRemoteHeld by remember { mutableStateOf(false) }
+    var kernelRemoteHeld by remember(media) { mutableStateOf(false) }
     var verificationTick by remember { mutableIntStateOf(0) }
     val initialControl = remember { FocusRequester() }
     val retryControl = remember { FocusRequester() }
@@ -152,11 +152,13 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     var focusControlsEpoch by remember { mutableIntStateOf(0) }
     LaunchedEffect(media) { DetailPlaybackMetrics.timeline.mediaReady(metricToken) }
     val remoteHoldSeek = remember(media) { RemoteHoldSeek() }
+    val seekTrace = remember(media) { SeekGestureTrace(media.diagnosticSessionId) }
     var seekKeyCode by remember(media) { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
     var seekPreview by remember(media) { mutableStateOf<Long?>(null) }
     var seekGestureEpoch by remember(media) { mutableIntStateOf(0) }
     var resumeAfterSeek by remember(media) { mutableStateOf<(() -> Unit)?>(null) }
     fun discardHoldSeek() {
+        seekTrace.finish()
         remoteHoldSeek.reset(); seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
         seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
         resumeAfterSeek = null
@@ -170,8 +172,10 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         val owner = seekGestureEpoch
         while (remoteHoldSeek.isLongPress && owner == seekGestureEpoch) {
             withFrameNanos { }
-            if (remoteHoldSeek.isLongPress && owner == seekGestureEpoch)
-                seekPreview = remoteHoldSeek.preview(android.os.SystemClock.uptimeMillis())
+            if (remoteHoldSeek.isLongPress && owner == seekGestureEpoch) {
+                val now = android.os.SystemClock.uptimeMillis()
+                seekPreview = remoteHoldSeek.frame(now)?.also { seekTrace.sample(now, it) }
+            }
         }
     }
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -361,6 +365,10 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         playback.start(media.uri, initialMime,
             if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
     }
+    seekTrace.Observe(player)
+    DisposableEffect(player, remoteHoldSeek) {
+        onDispose { discardHoldSeek() }
+    }
     LaunchedEffect(player) {
         var tick = 0
         var sustained = false
@@ -370,7 +378,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             playback.snapshot()
             journey.onFrames(player.videoDecoderCounters?.renderedOutputBufferCount ?: 0,
                 android.os.SystemClock.elapsedRealtime())
-            shownPosition = player.currentPosition.coerceAtLeast(0L)
+            if (!remoteHoldSeek.isLongPress) shownPosition = player.currentPosition.coerceAtLeast(0L)
             val polledDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
             if (polledDuration != null) shownDuration = polledDuration
             tick++
@@ -572,6 +580,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     }
     fun requestBack(source: String, physicalKey: Long? = null, closePanel: (() -> Unit)? = null) {
         if (playback.isClosed) return
+        if (remoteHoldSeek.isHeld) resetHoldSeek()
         if (skipIntroVisible) introDismissed = true
         val remoteBack = params.onRemoteBack
         if (remoteBack != null) {
@@ -609,6 +618,10 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         controlsInteractionEpoch++
     }
     fun holdSeek(direction: Int, key: KeyEvent): Boolean {
+        if (isLive || playback.isClosed || player !== playback.player ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return true
+        if (key.action == KeyEvent.ACTION_DOWN && remoteHoldSeek.isLongPress &&
+            key.keyCode == seekKeyCode && remoteHoldSeek.owns(direction)) return true
         val livePosition = player.currentPosition.coerceAtLeast(0L).let { pos ->
             if (pos > 0L || shownPosition <= 0L) pos else shownPosition
         }
@@ -634,10 +647,11 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                         resumeAfterSeek = { playback.play() }
                         playback.pause()
                     }
-                    seekPreview = remoteHoldSeek.preview(key.eventTime)
+                    seekPreview = remoteHoldSeek.frame(key.eventTime)
+                    seekTrace.begin(key.eventTime, livePosition, direction, player.playbackState, key.keyCode) {
+                        playback.manager.seekCalls
+                    }
                     seekGestureEpoch++
-                } else if (remoteHoldSeek.isLongPress) {
-                    seekPreview = remoteHoldSeek.preview(key.eventTime)
                 }
                 if (!isLive) controlsVisible = true
             }
@@ -654,7 +668,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                 if (target == null) return true
                 seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
                 seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
-                shownPosition = playback.manager.seekTo(target)
+                seekTrace.finish(target) { shownPosition = playback.manager.seekTo(target) }
                 controlsInteractionEpoch++
                 val resume = resumeAfterSeek; resumeAfterSeek = null; resume?.invoke()
                 // Tier 3 Skip Intro auto-learning for series without embedded chapters or IntroDB data.
@@ -781,6 +795,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             controlsVisible = controlsVisible,
             isLive = isLive,
             activePlayerView = activePlayerView,
+            previewing = seekPreview != null,
             onBackKey = { downTime -> requestBack("native-player-view", downTime) },
             onHoldSeek = ::holdSeek
         )
@@ -807,7 +822,10 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             initialControl, moreControl, ::applyRemoteSeek,
             { controlsInteractionEpoch++ }, { kernelPanelOpen = it; if (it) resetHoldSeek() },
             { transportFocused = it; mainTransportRowFocused = it }, params.onEpisodeSelection ?: params.onLineSelection,
-            onHoldSeek = ::holdSeek, resetHoldSeek = ::resetHoldSeek,
+            onHoldSeek = ::holdSeek, resetHoldSeek = {
+                if (seekKeyCode == KeyEvent.KEYCODE_DPAD_CENTER || seekKeyCode == KeyEvent.KEYCODE_ENTER ||
+                    seekKeyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) resetHoldSeek()
+            },
             onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) },
             specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection,
             subtitleOriginalTitle = params.subtitleOriginalTitle,
@@ -823,7 +841,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                 controlState = controlState,
                 viewportMode = viewportMode,
                 danmaku = danmaku,
-                shownPosition = shownPosition,
+                shownPosition = seekPreview ?: shownPosition,
                 shownDuration = shownDuration,
                 advancedControlsVisible = advancedControlsVisible,
                 showVerification = showVerification,

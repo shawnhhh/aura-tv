@@ -116,18 +116,25 @@ internal class HerrinPlayerSession(context: Context, private var media: Playback
         var onTimeout: ((PlaybackException) -> Unit)?
             get() = legacy?.manager?.onTimeout
             set(value) { check(!whole); requireNotNull(legacy).manager.onTimeout = value }
+        var seekCalls = 0L
+            private set
         fun seekTo(position: Long): Long {
             if (closed || !player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return player.currentPosition
             val destination = tv.herrin.kernel.SeekBounds.offset(0, position.coerceAtLeast(0), player.duration)
             if (whole) {
                 if (!isActiveWhole()) return player.currentPosition
+                seekCalls++
                 requireNotNull(runtime).gateway.seek(destination)
-            } else requireNotNull(legacy).manager.seekTo(destination)
+            } else {
+                seekCalls++
+                requireNotNull(legacy).manager.seekTo(destination)
+            }
             return destination
         }
         fun seekBy(delta: Long): Long {
+            if (closed || whole && !isActiveWhole()) return player.currentPosition
+            seekCalls++
             if (!whole) return requireNotNull(legacy).manager.seekBy(delta)
-            if (!isActiveWhole()) return player.currentPosition
             val destination = tv.herrin.kernel.SeekBounds.offset(player.currentPosition, delta, player.duration)
             requireNotNull(runtime).gateway.seek(destination)
             return destination

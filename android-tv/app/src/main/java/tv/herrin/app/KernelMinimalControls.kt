@@ -67,7 +67,13 @@ internal fun KernelMinimalControls(
         playWhenReady = player.playWhenReady
         onDispose { player.removeListener(listener) }
     }
-    fun Modifier.seekButton(direction: Int) = onFocusChanged { if (!it.isFocused) resetHoldSeek() }
+    // Mounting the controls emits initial unfocused callbacks on both buttons.
+    // Only a button actually losing focus can cancel its own centre-key gesture.
+    val seekButtonFocus = remember(player) { mutableSetOf<Int>() }
+    fun Modifier.seekButton(direction: Int) = onFocusChanged {
+        if (it.isFocused) seekButtonFocus.add(direction)
+        else if (seekButtonFocus.remove(direction)) resetHoldSeek()
+    }
         .onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
             if (key.keyCode in setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER))

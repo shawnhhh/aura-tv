@@ -80,6 +80,7 @@ internal fun PlaybackVideoSurface(
     controlsVisible: Boolean,
     isLive: Boolean,
     activePlayerView: Array<PlayerView?>,
+    previewing: Boolean,
     onBackKey: (Long?) -> Unit,
     onHoldSeek: (Int, KeyEvent) -> Boolean
 ) {
@@ -120,6 +121,8 @@ internal fun PlaybackVideoSurface(
                 }
             },
             update = {
+                it.setShowBuffering(if (previewing) PlayerView.SHOW_BUFFERING_NEVER
+                    else PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 it.resizeMode = viewportMode.resizeMode
                 if (playback.whole) playback.bind(it) else it.player = player
                 PlaybackSubtitlePresentation.avoidControls(it, subtitleTracks, controlsVisible && !isLive)

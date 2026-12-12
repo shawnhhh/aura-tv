@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-12 · 0.4.73-alpha / 77 · 以[本轮台账](android-tv/docs/detail-player/H-089-H-095-20261212.md)为准。基线 f299e502，Run 48806804883 已通过。H-089/090 见 1309805d，H-091 已修改，下一批 H-095。保持首页、冷启动、搜索与 R8 优化冻结，真实网盘和电视验收待做。下方 0.4.72 及更早记录仅作历史参考。
+> 2026-12-12 · 0.4.73-alpha / 77 · 以[本轮台账](android-tv/docs/detail-player/H-089-H-095-20261212.md)为准。基线 f299e502，Run 48806804883 已通过。H-089/090 见 1309805d，H-091 见 674be70e，H-095 已修改，下一批 H-092～094。保持首页、冷启动、搜索与 R8 优化冻结，真实网盘和电视验收待做。下方 0.4.72 及更早记录仅作历史参考。
 
 > 本文件作为 Codex、Gemini 及后续 AI 接手 HERRIN Android TV 项目的唯一最新状态入口。历史台账参见 [android-tv/docs/detail-player/PROGRESS.md](android-tv/docs/detail-player/PROGRESS.md)、[android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md](android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md)、[android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md](android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md) 与 [android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md](android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md)。
 

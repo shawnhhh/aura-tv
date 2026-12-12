@@ -30,6 +30,7 @@ internal class RemoteHoldSeek {
     private var direction = 0
     private var downTime = 0L
     private var repeatAt: Long? = null
+    private var latestPreviewTime = 0L
     private var origin = 0L
     private var duration = 0L
     val isHeld get() = direction != 0
@@ -41,8 +42,9 @@ internal class RemoteHoldSeek {
              physicalDownTime: Long = eventTime): Boolean {
         require(value == -1 || value == 1)
         require(repeatCount >= 0)
+        if (isHeld && physicalDownTime < downTime) return false
         if (repeatCount == 0 && (!isHeld || downTime != physicalDownTime || direction != value)) {
-            direction = value; downTime = physicalDownTime; repeatAt = null
+            direction = value; downTime = physicalDownTime; repeatAt = null; latestPreviewTime = 0
             origin = position.coerceAtLeast(0); this.duration = duration.coerceAtLeast(0)
             return false
         }
@@ -55,6 +57,13 @@ internal class RemoteHoldSeek {
         if (duration > 0L) this.duration = duration
         repeatAt = eventTime
         return true
+    }
+    fun frame(now: Long): Long? {
+        val began = repeatAt ?: return null
+        // Input events can be delivered after a newer Compose frame. Never
+        // integrate a late repeat or UP backwards through the preview.
+        latestPreviewTime = maxOf(began, latestPreviewTime, now)
+        return preview(latestPreviewTime)
     }
     fun preview(now: Long): Long? {
         val began = repeatAt ?: return null
@@ -77,9 +86,9 @@ internal class RemoteHoldSeek {
         if (direction != value || now < downTime || physicalDownTime != null && downTime != physicalDownTime) return null
         val effectiveDuration = if (this.duration > 0L) this.duration else duration
         if (this.duration <= 0L && effectiveDuration > 0L) this.duration = effectiveDuration
-        val target = preview(now) ?: SeekBounds.offset(position, INITIAL_STEP_MS * direction, effectiveDuration)
+        val target = frame(now) ?: SeekBounds.offset(position, INITIAL_STEP_MS * direction, effectiveDuration)
         reset()
         return target
     }
-    fun reset() { direction = 0; downTime = 0; repeatAt = null; origin = 0; duration = 0 }
+    fun reset() { latestPreviewTime = 0L; direction = 0; downTime = 0; repeatAt = null; origin = 0; duration = 0 }
 }
