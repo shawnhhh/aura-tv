@@ -17,13 +17,14 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
         persistTrackPreferences: Boolean = true) : AutoCloseable {
     var media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
         private set
-    private var activeUri: String = media.uri
-    private var activeMime: String? = media.declaredMime
     private val trackPreferences = PlaybackTrackPreferences(context)
     private val createdAt = android.os.SystemClock.elapsedRealtime()
     private val audioController = AudioSpeedController()
-    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController), audioController)
+    internal val subtitleClock = SubtitleClock(context, media)
+    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController,
+        subtitles = subtitleClock), audioController)
         .apply {
+            subtitleClock.connect(player)
             if (persistTrackPreferences) {
                 restorePreferredTracks(trackPreferences.load())
                 onTrackPreference = trackPreferences::save
@@ -36,39 +37,16 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     fun item(uri: String = media.uri, mime: String? = media.declaredMime): MediaItem =
         MediaItemFactory.from(PlaySpec(mediaId, media, uri, mime))
     fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) {
-        activeUri = uri
-        activeMime = mime
         manager.start(PlaySpec(mediaId, media, uri, mime), position)
-    }
-    fun attachSubtitle(subtitle: AuthorizedSubtitle) {
-        val expectedId = externalSubtitleTrackId(subtitle.uri)
-        val alreadyAttached = media.subtitles.any { it.uri == subtitle.uri }
-        if (alreadyAttached && manager.selectExternalSubtitleById(expectedId)) {
-            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_SWITCHED", "RELOAD" to 0L)
-            return
-        }
-        val currentPosition = player.currentPosition.coerceAtLeast(0L)
-        val shouldPlay = player.playWhenReady
-        val existing = media.subtitles
-            .filterNot { it.uri == subtitle.uri }
-            .map { it.copy(rawFlag = 0) }
-        media = media.copy(subtitles = existing + subtitle.copy(rawFlag = C.SELECTION_FLAG_DEFAULT))
-        manager.expectExternalSubtitleId(expectedId)
-        manager.start(PlaySpec(mediaId, media, activeUri, activeMime), currentPosition)
-        player.playWhenReady = shouldPlay
-        RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_ATTACHED", "RELOAD" to 1L,
-            "TRACK_COUNT" to media.subtitles.size.toLong())
     }
     fun play() = manager.play()
     fun pause() = manager.pause()
     fun seekTo(position: Long) = manager.seekTo(position)
     fun prepareRemote(mediaId: String, url: String, mime: String?) {
         tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)
-        activeUri = url
-        activeMime = mime
         manager.start(PlaySpec(mediaId, media, url, mime))
     }
-    override fun close() = manager.close()
+    override fun close() { subtitleClock.close(); manager.close() }
 
     companion object {
         internal fun externalSubtitleTrackId(uri: String): String =

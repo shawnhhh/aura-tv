@@ -1,0 +1,95 @@
+package tv.herrin.app
+
+import java.util.Locale
+import kotlin.math.abs
+
+// Filenames, edition tags and identifiers are local ranking evidence, never submitted
+// as service credentials, logged as text or included in an exported matching record.
+internal fun PlaybackMedia.withSubtitleIdentity(film: Film, episode: Int, line: String, catalog: String,
+                                               hit: String?, diagnostic: String): PlaybackMedia {
+    val entry = film.playbackEpisodes.firstOrNull { it.number == episode }
+    val option = entry?.lines?.firstOrNull { it.id == line }
+    val file = runCatching { java.net.URI(uri).path?.substringAfterLast('/') }.getOrNull()
+        ?.takeIf { it.substringAfterLast('.').lowercase() in setOf("mp4","mkv","avi","m2ts","mov","webm") }
+    val edition = listOfNotNull(film.originalDisplay?.title, entry?.title, option?.episodeTitle,
+        option?.title, file).distinct().joinToString(" ").take(512)
+    val key = SubtitleKey.digest(catalog,film.id, hit.orEmpty(),episode.toString(),line,
+        option?.personalConnection.orEmpty(),entry?.title.orEmpty(),option?.episodeTitle.orEmpty())
+    val tmdb = film.tmdbTvId ?: Regex("^tmdb-(?:movie|tv)-(\\d+)$").matchEntire(film.indexedTmdbKey ?: film.id)
+        ?.groupValues?.get(1)?.toIntOrNull()
+    return copy(diagnosticSessionId = diagnostic, displayTitle = film.title, subtitleScope = key,
+        subtitleEdition = edition, subtitleYear = film.year.take(4).toIntOrNull(), subtitleTmdb = tmdb)
+}
+
+internal data class SubtitleRelease(val title: String, val original: String, val file: String, val year: Int?,
+    val tmdb: Int?, val season: Int?, val episode: Int?, val durationMs: Long?, val frameRate: Float?)
+
+internal object SubtitleMatching {
+    private val punctuation = Regex("[^\\p{L}\\p{N}]")
+    private val episodeToken = Regex("""(?i)(?:s(\d{1,3})[. _-]*e|(\d{1,3})x)(\d{1,4})(?!\d)""")
+    private val yearToken = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
+    private val tmdbToken = Regex("""(?i)tmdb[. _:=#-]*(\d+)""")
+    private val rate = Regex("""(?i)(?<!\d)(23\.976|24|25|29\.97|30|50|59\.94|60)\s*fps""")
+    private val group = Regex("""(?i)(?:x26[45]|h[.]?26[45]|hevc|avc|1080p|2160p|bluray|web-dl)-([a-z0-9]{2,20})\b""")
+    private val playTime = Regex("""(?<!\d)(\d{1,2}):(\d\d):(\d\d)(?!\d)""")
+    private fun compact(s: String) = s.lowercase(Locale.ROOT).replace(punctuation,"")
+    private fun release(s: String) = when {
+        "bluray" in s || "bdrip" in s || "蓝光" in s -> "disc"
+        "webdl" in s || "webrip" in s -> "web"
+        "hdtv" in s -> "tv"
+        else -> null
+    }
+    private fun cut(s: String) = when {
+        "directorscut" in s || "导演剪辑" in s -> "director"
+        "extended" in s || "加长" in s -> "extended"
+        "theatrical" in s || "院线" in s -> "theatrical"
+        else -> null
+    }
+
+    data class Match(val score: Int, val evidence: Int, val conflicts: Int, val precise: Boolean)
+    fun evaluate(media: SubtitleRelease, item: OnlineSubtitleCandidate): Match {
+        val name = item.title.take(512)
+        val candidate = compact(name)
+        val file = compact(media.file)
+        var basis = 0
+        var conflict = 0
+        var score = 0
+        fun compare(bit: Int, matches: Boolean?, weight: Int) {
+            if (matches == null) return
+            if (matches) { basis = basis or bit; score += weight }
+            else { conflict = conflict or bit; score -= weight * 2 }
+        }
+        val titles = listOf(media.title,media.original).map(::compact).filter { it.length >= 2 }
+        if (titles.any { it in candidate }) compare(1,true,35)
+        val id = tmdbToken.find(name)?.groupValues?.get(1)?.toIntOrNull()
+        if (id != null && media.tmdb != null) compare(2,id == media.tmdb,100)
+        val published = yearToken.find(name.replace(tmdbToken,""))?.value?.toIntOrNull()
+        if (published != null && media.year != null) compare(4,published == media.year,32)
+        val token = episodeToken.find(name)
+        val s = token?.let { it.groupValues[1].ifBlank { it.groupValues[2] }.toIntOrNull() }
+        val e = token?.groupValues?.get(3)?.toIntOrNull()
+            ?: Regex("""(?i)(?:第|\be)0*(\d{1,4})(?:集|话|\b)""").find(name)?.groupValues?.get(1)?.toIntOrNull()
+        if (s != null && media.season != null) compare(8,s == media.season,65)
+        if (e != null && media.episode != null) compare(16,e == media.episode,80)
+        fun pair(a: String?, b: String?, bit: Int, weight: Int) {
+            if (a != null && b != null) compare(bit,a.equals(b,true),weight)
+        }
+        pair(release(file),release(candidate),32,24)
+        pair(cut(file),cut(candidate),64,48)
+        pair(group.find(media.file)?.groupValues?.get(1),group.find(name)?.groupValues?.get(1),128,26)
+        val fps = rate.find(name)?.groupValues?.get(1)?.toFloatOrNull()
+        if (media.frameRate != null && fps != null) compare(256,abs(media.frameRate - fps) < 0.05f,32)
+        val length = playTime.find(name)?.destructured?.let { (h,m,sec) ->
+            ((h.toLong() * 60 + m.toLong()) * 60 + sec.toLong()) * 1000
+        }
+        if (length != null && media.durationMs != null) compare(512,abs(media.durationMs-length) <= 3000,58)
+        if (file.length > 12 && candidate.length > 12 && (file in candidate || candidate in file)) compare(1024,true,32)
+        if (item.language.startsWith("zh")) score += 18
+        if (item.language == "zh-en" || name.contains("中英") || name.contains("双语")) score += 6
+        val precise = conflict == 0 && basis and 3 != 0 && (media.episode == null || basis and 16 != 0) &&
+            (media.season == null || basis and 8 != 0) && (basis and 6 != 0 || basis and 16 != 0) &&
+            (basis and 512 != 0 || basis and 128 != 0 && basis and 32 != 0) &&
+            (cut(file) == null && cut(candidate) == null || basis and 64 != 0)
+        return Match(score,basis,conflict,precise)
+    }
+}

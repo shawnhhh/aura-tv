@@ -83,9 +83,8 @@ internal fun KernelMinimalControls(
     val visibility = remember { MutableTransitionState(false) }
     var closing by remember { mutableStateOf<String?>(null) }
     var restoreTarget by remember { mutableStateOf<String?>(null) }
-    var onlineSubtitles by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<List<OnlineSubtitleCandidate>>(emptyList()) }
-    val downloadedOnlineSubs = remember(title, subtitleSeason, subtitleEpisode) { mutableStateMapOf<String, AuthorizedSubtitle>() }
-    var selectedOnlineSubtitleId by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
+    val captionClock = session.subtitleClock
+    val onlineSubtitles = captionClock?.candidates.orEmpty()
     var onlineSubtitleLoading by remember { mutableStateOf(false) }
     var onlineSubtitleApplyingId by remember { mutableStateOf<String?>(null) }
     var onlineSubtitleMessage by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
@@ -226,10 +225,11 @@ internal fun KernelMinimalControls(
                                                 title = title,
                                                 originalTitle = subtitleOriginalTitle,
                                                 season = subtitleSeason,
-                                                episode = subtitleEpisode
+                                                episode = subtitleEpisode,
+                                                release = session.subtitleMatch(subtitleOriginalTitle, subtitleSeason, subtitleEpisode)
                                             )
                                         }.getOrDefault(emptyList())
-                                        onlineSubtitles = found
+                                        if (!session.isClosed) captionClock?.candidates = found
                                         onlineSubtitleLoading = false
                                         onlineSubtitleMessage = if (found.isEmpty()) "未搜到匹配的在线字幕" else null
                                     }
@@ -238,20 +238,15 @@ internal fun KernelMinimalControls(
                         }
                     }
                     val type = if (name == "音轨") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-                    val knownExternalIds = remember(downloadedOnlineSubs.size, onlineSubtitles) {
-                        onlineSubtitles.mapNotNull { candidate ->
-                            downloadedOnlineSubs[candidate.id]?.let { sub ->
-                                HerrinPlaybackAdapter.externalSubtitleTrackId(sub.uri) to candidate.id
-                            }
-                        }.toMap()
+                    val activeExternalCandidateId = if (name == "字幕") captionClock?.selected else null
+                    if (name == "字幕" && captionClock != null &&
+                        (captionClock.selected != null || ui.subtitles.any { it.selected })) {
+                        SubtitleAdjustment(captionClock)
                     }
-                    val activeExternalCandidateId = if (name == "字幕") {
-                        ui.subtitles.firstOrNull { it.selected }?.trackId?.let { knownExternalIds[it] }
-                            ?: selectedOnlineSubtitleId
-                    } else null
                     val menuOptions = when (name) {
                         "音轨" -> ui.audio
-                        "字幕" -> ui.subtitles.filterNot { it.trackId != null && it.trackId in knownExternalIds }
+                        "字幕" -> if (activeExternalCandidateId != null) ui.subtitles.map { it.copy(selected = false) }
+                            else ui.subtitles
                         else -> emptyList()
                     }
                     PlayerControlMenu(
@@ -262,13 +257,14 @@ internal fun KernelMinimalControls(
                         onSpeed = { session.manager.setSpeed(it); close() },
                         onTrack = { group, track ->
                             if (name == "字幕") {
-                                selectedOnlineSubtitleId = null
+                                captionClock?.useNative()
                                 onlineSubtitleMessage = null
                             }
                             session.manager.selectTrack(type, group, track)
                             close()
                         },
-                        headerActionFocus = if (name == "字幕" && !session.whole) subtitleSearchFocus else null,
+                        headerActionFocus = if (name == "字幕" && !session.whole &&
+                            activeExternalCandidateId == null && ui.subtitles.none { it.selected }) subtitleSearchFocus else null,
                         onlineSubtitles = onlineSubtitles,
                         selectedOnlineSubtitleId = activeExternalCandidateId,
                         onlineSubtitleLoading = onlineSubtitleLoading,
@@ -278,29 +274,23 @@ internal fun KernelMinimalControls(
                             if (onlineSubtitleApplyingId == null && !session.isClosed) {
                                 onlineSubtitleMessage = null
                                 onInteraction()
-                                val cached = downloadedOnlineSubs[candidate.id]
-                                if (cached != null) {
-                                    if (session.attachSubtitle(cached)) {
-                                        selectedOnlineSubtitleId = candidate.id
-                                        close()
-                                    } else {
-                                        onlineSubtitleMessage = "字幕切换失败，请重试"
-                                    }
-                                } else {
-                                    onlineSubtitleApplyingId = candidate.id
-                                    scope.launch {
-                                        val downloaded = runCatching {
-                                            OnlineSubtitleSearch.downloadToCache(context, candidate)
-                                        }.getOrNull()
-                                        onlineSubtitleApplyingId = null
-                                        if (session.isClosed) return@launch
-                                        if (downloaded != null && session.attachSubtitle(downloaded)) {
-                                            downloadedOnlineSubs[candidate.id] = downloaded
-                                            selectedOnlineSubtitleId = candidate.id
+                                onlineSubtitleApplyingId = candidate.id
+                                scope.launch {
+                                    try {
+                                        val sub = captionClock?.downloaded?.get(candidate.id)?.takeIf {
+                                            runCatching { java.io.File(java.net.URI(it.uri)).isFile }.getOrDefault(false)
+                                        } ?: OnlineSubtitleSearch.downloadToCache(context, candidate)
+                                        if (session.isClosed || captionClock == null) return@launch
+                                        if (sub != null && captionClock.attach(candidate.id, sub)) {
+                                            captionClock.downloaded[candidate.id] = sub
                                             close()
-                                        } else {
-                                            onlineSubtitleMessage = "该字幕无效或下载失败，请换一条重试"
-                                        }
+                                        } else onlineSubtitleMessage = "该字幕无效或下载失败，请换一条重试"
+                                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                        throw cancel
+                                    } catch (_: Exception) {
+                                        onlineSubtitleMessage = "字幕加载失败，请重试"
+                                    } finally {
+                                        onlineSubtitleApplyingId = null
                                     }
                                 }
                             }

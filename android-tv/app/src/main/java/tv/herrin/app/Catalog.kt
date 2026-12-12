@@ -52,7 +52,11 @@ data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emp
                          val mediaId: String? = null,
                          val diagnosticSessionId: String? = null,
                          internal val kernelPlayback: KernelPlaybackTicket? = null,
-                         val displayTitle: String = "HERRIN")
+                         val displayTitle: String = "HERRIN",
+                         internal val subtitleScope: String = "",
+                         internal val subtitleEdition: String = "",
+                         internal val subtitleYear: Int? = null,
+                         internal val subtitleTmdb: Int? = null)
 sealed interface PlaybackResult {
     data class Ready(val media: PlaybackMedia) : PlaybackResult
     data class Unavailable(val reason: String) : PlaybackResult

@@ -88,11 +88,11 @@ internal class HerrinPlayerSession(context: Context, private var media: Playback
         } else view.player = null
     }
     fun pause() { if (isActiveWhole()) requireNotNull(runtime).gateway.pause() else if (!whole && !closed) requireNotNull(legacy).pause() }
-    fun attachSubtitle(subtitle: AuthorizedSubtitle): Boolean {
-        if (closed || whole) return false
-        requireNotNull(legacy).attachSubtitle(subtitle)
-        return true
-    }
+    val subtitleClock get() = legacy?.subtitleClock
+    fun subtitleMatch(original: String, season: Int?, episode: Int?) = SubtitleRelease(
+        media.displayTitle, original, media.subtitleEdition, media.subtitleYear,
+        media.subtitleTmdb, season, episode, player.duration.takeIf { it > 0 },
+        player.videoFormat?.frameRate?.takeIf { it > 0f })
     fun snapshot() { if (isActiveWhole()) requireNotNull(runtime).gateway.snapshot() }
     override fun close() {
         if (closed) return

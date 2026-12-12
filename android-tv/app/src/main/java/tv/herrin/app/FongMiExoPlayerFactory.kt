@@ -47,7 +47,8 @@ internal object FongMiExoPlayerFactory {
         context: Context,
         media: PlaybackMedia,
         settings: Settings = Settings(),
-        audioController: AudioSpeedController? = null
+        audioController: AudioSpeedController? = null,
+        subtitles: SubtitleClock? = null
     ): ExoPlayer {
         // The existing Compose surface, MediaSession, remote controls and
         // recovery retain sole ownership of this player. Reuse the native
@@ -63,6 +64,14 @@ internal object FongMiExoPlayerFactory {
         }
         val appContext = context.applicationContext
         val renderers = object : DefaultRenderersFactory(appContext) {
+            override fun buildTextRenderers(
+                context: Context, output: androidx.media3.exoplayer.text.TextOutput, looper: android.os.Looper,
+                mode: Int, out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                val first = out.size
+                super.buildTextRenderers(context, subtitles?.route(output) ?: output, looper, mode, out)
+                if (subtitles != null) for (i in first until out.size) out[i] = subtitles.wrap(out[i])
+            }
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,

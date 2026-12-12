@@ -4976,7 +4976,10 @@ private fun Herrin(startup: StartupPresentation) {
                     key(catalogScope, film.id, historyEpisode, historyLine, playerRetryEpoch) {
                     val historyTicket = remember(chosenMedia) { watchHistory.begin(historyScope, film.id, historyEpisode, historyLine) }
                     AuthorizedPlaybackPanel(
-                        media = chosenMedia.copy(diagnosticSessionId = playbackDiagnosticId, displayTitle = film.title),
+                        media = remember(chosenMedia, playbackDiagnosticId, film.id, historyEpisode, historyLine) {
+                            chosenMedia.withSubtitleIdentity(film, historyEpisode, historyLine, catalogScope,
+                                tmdbState.requestedDiscoveryHits[film.id], playbackDiagnosticId)
+                        },
                         onNextEpisode = if (SeasonPlayback.adjacent(film, historyEpisode, historyLine, 1) != null) ({ changeEpisode(1) }) else null,
                         onPreviousEpisode = if (SeasonPlayback.adjacent(film, historyEpisode, historyLine, -1) != null) ({ changeEpisode(-1) }) else null,
                         onPlayer = {
