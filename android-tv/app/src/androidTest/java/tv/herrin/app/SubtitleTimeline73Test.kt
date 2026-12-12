@@ -46,7 +46,7 @@ class SubtitleTimeline73Test {
         compose.runOnUiThread { adapter = HerrinPlaybackAdapter(context,media,persistTrackPreferences = false) }
         val player = adapter.player
         val clock = adapter.subtitleClock
-        fun attach() = runBlocking { withContext(Dispatchers.Main) { clock.attach("controlled",sub) } }
+        fun attach(id: String = "controlled") = runBlocking { withContext(Dispatchers.Main) { clock.attach(id,sub) } }
         fun expect(label: String) {
             compose.waitUntil(5000) {
                 var displayed = false
@@ -91,7 +91,24 @@ class SubtitleTimeline73Test {
                 clock.adjust(-500)
             }
             expect("Next")
-            compose.runOnUiThread { clock.adjust(null) }
+            // Identical bytes with a different provider identifier must not share calibration.
+            assertTrue(attach("another-selection"))
+            expect("Middle")
+            compose.runOnUiThread {
+                assertEquals(0L,clock.offset)
+                clock.adjust(100)
+                assertEquals(100L,clock.offset)
+                clock.adjust(null)
+            }
+            assertTrue(attach())
+            expect("Next")
+            compose.runOnUiThread {
+                assertEquals(-1000L,clock.offset)
+                assertEquals(20000L,player.currentPosition)
+                assertFalse(player.playWhenReady)
+                assertSame(item,player.currentMediaItem)
+                clock.adjust(null)
+            }
             expect("Middle")
             compose.runOnUiThread { player.play() }
             expect("Next")

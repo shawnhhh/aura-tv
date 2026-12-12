@@ -56,7 +56,7 @@ class M467JarPlaybackEndToEndTest {
                     val session = PlaybackDiagnosticSession.newId()
                     assertTrue(sessions.add(session))
                     val resolved = kotlinx.coroutines.withContext(PlaybackDiagnosticSession.context(session)) { bridge.play(film, episode, line, true) }
-                    assertTrue("Actual JAR playerContent must resolve: $resolved", resolved is PlaybackResult.Ready)
+                    assertTrue("Actual JAR playerContent must resolve at round=$round index=$index route=$route: $resolved", resolved is PlaybackResult.Ready)
                     val media = (resolved as PlaybackResult.Ready).media
                     val request = URL(media.uri).openConnection() as HttpURLConnection
                     try {

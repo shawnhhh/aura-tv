@@ -244,6 +244,8 @@ public final class Driver extends Instrumentation {
     private void inspect(String rows) throws Exception {
         int releases=0, cancels=0, first=0;
         boolean callback400 = false;
+        boolean resumedFrame = false, pausedFrame = false;
+        Map<Long,Integer> playback = new HashMap<>();
         long gaps=0, startBuffer=0, bufferChanges=0;
         for (String row : rows.split("\n")) {
             if (row.trim().isEmpty()) continue;
@@ -254,11 +256,19 @@ public final class Driver extends Instrumentation {
                 callback400 = true;
             if (kind.equals("SEEK_FIRST_FRAME")) {
                 first++;
-                trace.append(" release-to-frame-ms=").append(e.getJSONObject("fields").getLong("MS"));
+                JSONObject frame = e.getJSONObject("fields");
+                int ready = frame.getInt("PLAY_WHEN_READY");
+                trace.append(" release-to-frame-ms=").append(frame.getLong("MS")).append(",ready=").append(ready);
+                check(Objects.equals(playback.get(frame.getLong("GESTURE")),ready));
+                if (ready==1) resumedFrame=true; else pausedFrame=true;
             }
             boolean cancel = kind.equals("SEEK_CANCEL");
             if (!cancel && !kind.equals("SEEK_RELEASE")) continue;
             JSONObject f = e.getJSONObject("fields");
+            int initial = f.getInt("WAS_PLAYING");
+            playback.put(f.getLong("GESTURE"),initial);
+            trace.append(" initial=").append(initial);
+            check(initial==(releases<2 ? 1 : 0));
             long duration = f.getLong("HELD_MS");
             long gap = f.getLong("MAX_GAP_MS");
             gaps = Math.max(gaps,gap);
@@ -281,7 +291,7 @@ public final class Driver extends Instrumentation {
         }
         trace.append(" buffering=").append(startBuffer).append('/').append(bufferChanges)
             .append(" frames=").append(first);
-        check(releases==3 && cancels==1 && first>0 && gaps>0);
+        check(releases==3 && cancels==1 && first>0 && gaps>0 && pausedFrame && resumedFrame);
         check(startBuffer + bufferChanges > 0);
         step("verify-proxy");
         check(callback400);
@@ -314,6 +324,15 @@ public final class Driver extends Instrumentation {
         check(commit.equals(new JSONObject(entries.get("device.json")).getString("sourceCommit")));
         step("verify-seeks");
         inspect(entries.get("playback.jsonl") + "\n" + entries.get("subtitles.jsonl"));
+    }
+    private long visibleSeconds() {
+        AccessibilityNodeInfo n = find("player-position-label");
+        if (n == null || !n.refresh() || n.getText()==null) return -1;
+        String[] parts = n.getText().toString().trim().split(":");
+        if (parts.length<2 || parts.length>3) return -1;
+        long value = 0;
+        for (String part : parts) value = value*60+Long.parseLong(part);
+        return value;
     }
     private void transport() throws Exception {
         step("subtitle");
@@ -355,11 +374,24 @@ public final class Driver extends Instrumentation {
         sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
         focused("transport-forward");
         hold(KEYCODE_DPAD_CENTER,10,false);
+        // The paused seek needs a rendered frame of its own before starting
+        // the separate cancellation case. The first two holds stay back to back.
+        sleep(4500);
         hold(KEYCODE_MEDIA_REWIND,2,true);
         sleep(5000);
-        check(String.valueOf(node("transport-toggle").getContentDescription()).contains("播放"));
+        // Verify actual media time and the player state recorded on rendered
+        // frames. A Compose accessibility wrapper may not carry the button text.
+        node("transport-toggle");
+        node("player-position-label");
+        step("paused-clock");
+        long position = visibleSeconds();
+        check(position>0);
+        for (int i=0;i<4;i++) {
+            sleep(500);
+            check(visibleSeconds()==position);
+        }
         press(KEYCODE_MEDIA_PLAY);
-        sleep(1500);
+        await("resumed-clock",4,() -> visibleSeconds()>position);
     }
     @Override public void onStart() {
         Bundle result = new Bundle();

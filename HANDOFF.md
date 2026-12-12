@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-12 · 0.4.73-alpha / 77 · 以[本轮台账](android-tv/docs/detail-player/H-089-H-095-20261212.md)为准。基线 f299e502，Run 48806804883 已通过。H-089/090 见 1309805d，H-091 见 674be70e，H-095 见 b61a941b，H-092～094 见 af80603c。双包独立测试见 db5c48e4，等待最终流水线。保持首页、冷启动、搜索与 R8 优化冻结，真实网盘和电视验收待做。下方 0.4.72 及更早记录仅作历史参考。
+> 2026-12-12 · 0.4.73-alpha / 77 · 以[本轮台账](android-tv/docs/detail-player/H-089-H-095-20261212.md)为准。已继承 f299e502 及同分支后续提交。H-089 至 H-095 已开发，完成双包焦点和回环健康检查的针对性修正。待集中验证。禁止用旧包证书推断可覆盖。
 
 > 本文件作为 Codex、Gemini 及后续 AI 接手 HERRIN Android TV 项目的唯一最新状态入口。历史台账参见 [android-tv/docs/detail-player/PROGRESS.md](android-tv/docs/detail-player/PROGRESS.md)、[android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md](android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md)、[android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md](android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md) 与 [android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md](android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md)。
 
@@ -11,8 +11,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- **当前已验证 APK 交付 Commit**：待本轮 CI 验证完成回填（上一全绿基线：`a503fc30f81bdc97b70351ffe60c91185274a961`，CI Run `48576276464`）
-- **当前构建版本**：`versionCode = 76`，`versionName = "0.4.72-alpha"`（见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)）
+- 上个已验收基线为 f299e502，Run 48806804883。新版交付以本轮台账中实测的同源 APK 为准。
+- 当前构建为 `versionCode = 77`，`versionName = "0.4.73-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
 

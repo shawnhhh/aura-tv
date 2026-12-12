@@ -56,23 +56,47 @@ public final class NativeFongMiRoute {
         String healthUrl = "http://127.0.0.1:" + uri.getPort() +
             "/health?session=" + URLEncoder.encode(args.get("session"), StandardCharsets.UTF_8) +
             "&siteKey=" + URLEncoder.encode(authorizedSite, StandardCharsets.UTF_8);
-        java.net.HttpURLConnection connection = null;
-        try {
-            connection = (java.net.HttpURLConnection) new URI(healthUrl).toURL().openConnection();
-            connection.setConnectTimeout(3000);
-            connection.setReadTimeout(3000);
-            connection.setInstanceFollowRedirects(false);
-            int status = connection.getResponseCode();
-            if (status == 204) return Health.READY;
-            if (status == 403) return Health.HTTP_403;
-            if (status == 404) return Health.HTTP_404;
-            if (status >= 500 && status <= 599) return Health.HTTP_5XX;
-            return Health.HTTP_OTHER;
-        } catch (Exception failure) {
-            return healthFailure(failure);
-        } finally {
-            if (connection != null) connection.disconnect();
+        // A media GET can leave a closed keep-alive socket in Android's
+        // process-wide HTTP pool. Never reuse it to authorize another session.
+        // No cookie jar, cache, redirect, system proxy or media callback here.
+        okhttp3.Request request = new okhttp3.Request.Builder().url(healthUrl)
+            .header("Connection", "close").header("Cache-Control", "no-store").build();
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return Health.TIMEOUT;
+            try {
+                okhttp3.Call call = HealthClient.INSTANCE.newCall(request);
+                call.timeout().timeout(remaining, java.util.concurrent.TimeUnit.NANOSECONDS);
+                try (okhttp3.Response response = call.execute()) {
+                    int status = response.code();
+                    if (status == 204) return Health.READY;
+                    if (status == 403) return Health.HTTP_403;
+                    if (status == 404) return Health.HTTP_404;
+                    if (status >= 500 && status <= 599) return Health.HTTP_5XX;
+                    return Health.HTTP_OTHER;
+                }
+            } catch (Exception failure) {
+                Health code = healthFailure(failure);
+                // A truncated response to this idempotent loopback health GET
+                // may be rechecked once, within the same deadline and capability.
+                // No retry on an HTTP status, authorization error or timeout.
+                if (attempt != 0 || code != Health.IO_STREAM ||
+                    !(failure instanceof java.io.EOFException || failure.getCause() instanceof java.io.EOFException))
+                    return code;
+            }
         }
+        return Health.IO_STREAM;
+    }
+
+    private static final class HealthClient {
+        private static final okhttp3.OkHttpClient INSTANCE = new okhttp3.OkHttpClient.Builder()
+            .connectionPool(new okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS))
+            .proxy(java.net.Proxy.NO_PROXY)
+            .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .build();
     }
 
     /** Fixed codes only: never expose exception messages, private URLs or credentials. */

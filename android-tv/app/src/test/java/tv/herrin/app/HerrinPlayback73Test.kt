@@ -64,6 +64,45 @@ class HerrinPlayback73Test {
         }
     }
 
+    @Test fun healthHasIndependentConnectionsAndNeverFollowsOrRetriesDenial() {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            server.start()
+            val addr = "http://127.0.0.1:${server.port}/proxy?session=" + "x".repeat(32) + "&siteKey=ok"
+            for ((code,expected) in listOf(204 to NativeFongMiRoute.Health.READY,
+                204 to NativeFongMiRoute.Health.READY,403 to NativeFongMiRoute.Health.HTTP_403,
+                302 to NativeFongMiRoute.Health.HTTP_OTHER,502 to NativeFongMiRoute.Health.HTTP_5XX)) {
+                server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(code)
+                    .setHeader("Location",server.url("/must-not-follow")))
+                assertEquals(expected,NativeFongMiRoute.probe(addr,"ok"))
+                val request = server.takeRequest()
+                assertEquals(0,request.sequenceNumber)
+                assertEquals("close",request.getHeader("Connection"))
+                assertNull(request.getHeader("Cookie"))
+                assertTrue(request.path!!.startsWith("/health?"))
+            }
+            assertEquals(5,server.requestCount)
+            assertEquals(NativeFongMiRoute.Health.HTTP_403,NativeFongMiRoute.probe(addr,"other"))
+            assertEquals(5,server.requestCount)
+        }
+    }
+
+    @Test fun truncatedLocalHealthResponseIsRecheckedWithSameCapabilityOnlyOnce() {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            server.start()
+            val addr = "http://127.0.0.1:${server.port}/proxy?session=" + "x".repeat(32) + "&siteKey=ok"
+            fun truncated() = okhttp3.mockwebserver.MockResponse()
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            server.enqueue(truncated())
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(204))
+            assertEquals(NativeFongMiRoute.Health.READY,NativeFongMiRoute.probe(addr,"ok"))
+            assertTrue(server.takeRequest().path == server.takeRequest().path)
+            server.enqueue(truncated())
+            server.enqueue(truncated())
+            assertEquals(NativeFongMiRoute.Health.IO_STREAM,NativeFongMiRoute.probe(addr,"ok"))
+            assertEquals(4,server.requestCount)
+        }
+    }
+
     @Test fun callbackStatusIsNotReplacedByGatewayFailure() {
         NativeFongMiProxy("ok", { arrayOf(403,null,null) }, null).use { proxy ->
             val c = URL(proxy.siteUrl()).openConnection() as HttpURLConnection

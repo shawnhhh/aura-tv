@@ -643,12 +643,13 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                     livePosition, liveDuration, key.downTime)
                 if (remoteHoldSeek.isHeld) kernelRemoteHeld = true
                 if (becameHold) {
-                    if (player.playWhenReady && resumeAfterSeek == null) {
+                    val wasPlaying = player.playWhenReady
+                    if (wasPlaying && resumeAfterSeek == null) {
                         resumeAfterSeek = { playback.play() }
                         playback.pause()
                     }
                     seekPreview = remoteHoldSeek.frame(key.eventTime)
-                    seekTrace.begin(key.eventTime, livePosition, direction, player.playbackState, key.keyCode) {
+                    seekTrace.begin(key.eventTime, livePosition, direction, player.playbackState, key.keyCode, wasPlaying) {
                         playback.manager.seekCalls
                     }
                     seekGestureEpoch++

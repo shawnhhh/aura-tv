@@ -39,7 +39,7 @@ if [[ "${HERRIN_TV_MODE:-full}" == playback-focused ]]; then
         2>&1 | tee build/emulator-evidence/playback-jvm.log
     test_classes=(
         SpiderRuntimeActivityTest SpiderAuthorizationPlaybackTest SpiderAuthorizationInstrumentedTest SpiderLocalStorageTest
-        M467PlaybackRecoveryTest M457PlaybackFailureRecoveryTest AuthorizedPlaybackJourneyTest
+        M467PlaybackRecoveryTest M467JarPlaybackEndToEndTest M457PlaybackFailureRecoveryTest AuthorizedPlaybackJourneyTest
         PlayerHoldPreviewTest VersionRecovery73Test SubtitleTimeline73Test PlaybackSessionIsolationTest PlaybackSubtitlePresentationTest PlaybackButtonsTest
         P0RecentPlaybackReturnTest M471WebDavRealPlaybackTest M454CmsOneTapRecoveryInstrumentedTest
     )
@@ -102,13 +102,13 @@ PYRECENTREPORT
 fi
 # Replay the failed import generation, index/intent boundary and original
 # playback assertions before the unchanged unfiltered suite.
-adb shell am instrument -w -r -e class 'tv.herrin.app.PersonalLibraryImportTest,tv.herrin.app.StartupMotionPreferenceTest,tv.herrin.app.PersonalIndexTransactionTest,tv.herrin.app.P0RecentPlaybackReturnTest,tv.herrin.app.PlayerControlsUiTest,tv.herrin.app.MinimalPlayerGeometryTest,tv.herrin.app.M453BufferingRemoteFocusInstrumentedTest,tv.herrin.app.SpiderRuntimeActivityTest,tv.herrin.app.PersonalLibraryDirectPlaybackTest,tv.herrin.app.PersonalMediaIndexTest,tv.herrin.app.BrowseScrollStatesTest,tv.herrin.app.TmdbCacheHydrationTest,tv.herrin.app.PlayerHoldPreviewTest,tv.herrin.app.SettingsModulesTest,tv.herrin.app.LanSourceImportTest' tv.herrin.app.test/androidx.test.runner.AndroidJUnitRunner | tee build/emulator-evidence/index-recent-preflight.txt
+adb shell am instrument -w -r -e class 'tv.herrin.app.PersonalLibraryImportTest,tv.herrin.app.StartupMotionPreferenceTest,tv.herrin.app.PersonalIndexTransactionTest,tv.herrin.app.P0RecentPlaybackReturnTest,tv.herrin.app.PlayerControlsUiTest,tv.herrin.app.MinimalPlayerGeometryTest,tv.herrin.app.M453BufferingRemoteFocusInstrumentedTest,tv.herrin.app.SpiderRuntimeActivityTest,tv.herrin.app.PersonalLibraryDirectPlaybackTest,tv.herrin.app.PersonalMediaIndexTest,tv.herrin.app.BrowseScrollStatesTest,tv.herrin.app.TmdbCacheHydrationTest,tv.herrin.app.PlayerHoldPreviewTest,tv.herrin.app.SettingsModulesTest,tv.herrin.app.LanSourceImportTest,tv.herrin.app.M467JarPlaybackEndToEndTest,tv.herrin.app.VersionRecovery73Test,tv.herrin.app.SubtitleTimeline73Test' tv.herrin.app.test/androidx.test.runner.AndroidJUnitRunner | tee build/emulator-evidence/index-recent-preflight.txt
 python3 - <<'PYINDEX'
 from pathlib import Path
 text=Path('build/emulator-evidence/index-recent-preflight.txt').read_text()
 # Includes the work-index upgrade and physical TV edit/Back cases.
-# Include the menu regression and version-scoped phone approval in the exact test count.
-assert 'OK (41 tests)' in text and 'INSTRUMENTATION_CODE: -1' in text,text
+# 41 existing checks + 3 NAS holds + 1 JAR reopen + 1 version return + 2 subtitle tests.
+assert 'OK (48 tests)' in text and 'INSTRUMENTATION_CODE: -1' in text,text
 assert 'test=replacedAndDismissedMenusFocusOnlyMountedTracks' in text,text
 assert 'test=runtimeReviewIsExactToSavedImportChildAndChecksum' in text,text
 assert 'FAILURES!!!' not in text and 'INSTRUMENTATION_FAILED' not in text,text

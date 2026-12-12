@@ -16,6 +16,7 @@ internal class SeekGestureTrace(private val session: String?) {
     private var buffering = false
     private var transitions = 0L
     private var bufferedAtStart = false
+    private var wasPlaying = false
     private var releasedAt = 0L
     private var before = 0L
     private var active = false
@@ -25,7 +26,7 @@ internal class SeekGestureTrace(private val session: String?) {
     private var reversals = 0L
     private var route = 0L
 
-    fun begin(at: Long, initial: Long, dir: Int, state: Int, input: Int, readCalls: () -> Long) {
+    fun begin(at: Long, initial: Long, dir: Int, state: Int, input: Int, playWhenReady: Boolean, readCalls: () -> Long) {
         id = sequence.incrementAndGet()
         start = at
         last = SystemClock.uptimeMillis()
@@ -38,6 +39,7 @@ internal class SeekGestureTrace(private val session: String?) {
         route = input.toLong()
         buffering = state == Player.STATE_BUFFERING
         bufferedAtStart = buffering
+        wasPlaying = playWhenReady
         releasedAt = 0
         active = true
         calls = readCalls
@@ -69,6 +71,7 @@ internal class SeekGestureTrace(private val session: String?) {
             "GESTURE" to id, "HELD_MS" to (now - start).coerceAtLeast(0), "INPUT" to route,
             "TICKS" to ticks, "MAX_GAP_MS" to maxOf(maxGap, now - last), "REVERSALS" to reversals,
             "BUFFERING_START" to if (bufferedAtStart) 1L else 0L, "BUFFER_CHANGES" to transitions,
+            "WAS_PLAYING" to if (wasPlaying) 1L else 0L,
             "PREVIEW_MS" to lastPosition, "TARGET_MS" to (target ?: -1L),
             "PREVIEW_SEEKS" to during, "TOTAL_SEEKS" to total, session = session)
     }
@@ -85,7 +88,8 @@ internal class SeekGestureTrace(private val session: String?) {
                 override fun onRenderedFirstFrame() {
                     if (releasedAt == 0L) return
                     RuntimeDiagnostics.record("PLAYBACK", "SEEK_FIRST_FRAME", "GESTURE" to id,
-                        "MS" to (SystemClock.uptimeMillis() - releasedAt), session = session)
+                        "MS" to (SystemClock.uptimeMillis() - releasedAt),
+                        "PLAY_WHEN_READY" to if (player.playWhenReady) 1L else 0L, session = session)
                     releasedAt = 0
                 }
             }
