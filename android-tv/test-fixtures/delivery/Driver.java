@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package tv.herrin.audit;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.*;
+import android.content.*;
+import android.content.pm.ApplicationInfo;
+import android.graphics.*;
+import android.os.*;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
+import fi.iki.elonen.NanoHTTPD;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.zip.*;
+
+import static android.os.SystemClock.*;
+import static android.view.KeyEvent.*;
+import static android.view.accessibility.AccessibilityNodeInfo.*;
+
+/**
+ * Runs against installed APK bytes, with no references to application classes.
+ * The driver may only install the original pinned fixture and control its network.
+ * UI, paired LAN configuration and exported events are the observation points.
+ * Never print a tree, screen, request body, exception message or source URL.
+ */
+public final class Driver extends Instrumentation {
+    private String stage = "launch", origin, session = "", variant, commit;
+    private Activity activity;
+    private UiAutomation ui;
+    private final StringBuilder trace = new StringBuilder();
+    private final Set<String> seen = new TreeSet<>();
+    private File scratch;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        variant = args.getString("variant");
+        commit = args.getString("commit");
+        start();
+    }
+    private void step(String name) {
+        stage = name;
+        trace.append(" ").append(name);
+    }
+    static void check(boolean value) { if (!value) throw new AssertionError(); }
+    interface Condition { boolean ready() throws Exception; }
+    void await(String name, int seconds, Condition condition) throws Exception {
+        step(name);
+        long end = uptimeMillis() + seconds * 1000L;
+        do {
+            if (condition.ready()) return;
+            sleep(180);
+        } while (uptimeMillis() < end);
+        throw new AssertionError();
+    }
+    private AccessibilityNodeInfo match(AccessibilityNodeInfo n, String id) {
+        if (n == null) return null;
+        String tag = n.getViewIdResourceName();
+        if (tag != null && (tag.equals(id) || tag.endsWith(":id/" + id))) return n;
+        for (int i=0; i<n.getChildCount(); ++i) {
+            AccessibilityNodeInfo result = match(n.getChild(i),id);
+            if (result != null) return result;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo find(String id) { return match(ui.getRootInActiveWindow(),id); }
+    private AccessibilityNodeInfo node(String id) throws Exception {
+        AccessibilityNodeInfo[] result = {null};
+        await(id,20,() -> (result[0] = find(id)) != null);
+        return result[0];
+    }
+    private void click(String id) throws Exception {
+        AccessibilityNodeInfo n = node(id);
+        for (; n != null; n = n.getParent()) {
+            if (n.performAction(ACTION_CLICK)) { sleep(360); return; }
+        }
+        throw new AssertionError();
+    }
+    private void focused(String id) throws Exception {
+        await("focus-" + id,25,() -> {
+            AccessibilityNodeInfo n = find(id);
+            return n != null && n.isFocused();
+        });
+    }
+    private void event(long t, int action, int code, int count, boolean cancel) {
+        KeyEvent event = new KeyEvent(t, uptimeMillis(), action, code, count, 0, -1, 0,
+                cancel ? FLAG_CANCELED : 0, android.view.InputDevice.SOURCE_DPAD);
+        runOnMainSync(() -> activity.dispatchKeyEvent(event));
+    }
+    private void press(int key) {
+        long down = uptimeMillis();
+        event(down,ACTION_DOWN,key,0,false);
+        event(down,ACTION_UP,key,0,false);
+        sleep(250);
+    }
+    private void hold(int code, int seconds, boolean cancel) throws Exception {
+        step("hold" + seconds);
+        long down = uptimeMillis();
+        event(down,ACTION_DOWN,code,0,false);
+        sleep(240);
+        event(down,ACTION_DOWN,code,1,false);
+        long until = uptimeMillis() + seconds * 1000L;
+        int repeats = 1;
+        while (uptimeMillis() < until) {
+            sleep(165);
+            event(down,ACTION_DOWN,code,++repeats,false);
+        }
+        event(down,ACTION_UP,code,0,cancel);
+    }
+    static byte[] read(InputStream input) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n=input.read(buf)) != -1) {
+            out.write(buf,0,n);
+            if (out.size()> 12*1024*1024) throw new IOException();
+        }
+        return out.toByteArray();
+    }
+    private byte[] asset(String name) throws Exception {
+        try (InputStream in = getContext().getAssets().open(name)) { return read(in); }
+    }
+    private String seed() throws Exception {
+        step("fixture");
+        byte[] dex = asset("probe.jar");
+        StringBuilder md5 = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("MD5").digest(dex)) md5.append(String.format(Locale.ROOT,"%02x",b));
+        File dir = new File(getTargetContext().getCodeCacheDir(),"herrin-spider");
+        check(dir.isDirectory() || dir.mkdir());
+        File jar = new File(dir,md5 + ".jar");
+        try (FileOutputStream out = new FileOutputStream(jar)) {
+            check(jar.setReadOnly());
+            out.write(dex);
+        }
+        scratch = getTargetContext().getCacheDir();
+        try (FileOutputStream out = new FileOutputStream(new File(scratch,"probe.mp4"))) {
+            out.write(asset("probe.mp4"));
+        }
+        return "{\"spider\":\"https://controlled.invalid/probe.jar;md5;" + md5 +
+            "\",\"sites\":[{\"key\":\"audit\",\"name\":\"HERRIN\",\"api\":\"csp_Probe\"}]}";
+    }
+    private HttpURLConnection request(String path) throws Exception {
+        HttpURLConnection c = (HttpURLConnection)new URL(origin+path).openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(4000);
+        c.setReadTimeout(12000);
+        return c;
+    }
+    private JSONObject post(String path, JSONObject body) throws Exception {
+        HttpURLConnection c = request(path);
+        try {
+            c.setDoOutput(true);
+            c.setRequestProperty("Origin",origin);
+            c.setRequestProperty("Content-Type","application/json; charset=utf-8");
+            c.setRequestProperty("X-Herrin-Session",session);
+            try (OutputStream out = c.getOutputStream()) { out.write(body.toString().getBytes("UTF-8")); }
+            int status = c.getResponseCode();
+            if (status < 200 || status >= 300) {
+                step("http-" + status);
+                throw new IOException();
+            }
+            try (InputStream in = c.getInputStream()) { return new JSONObject(new String(read(in),"UTF-8")); }
+        } finally { c.disconnect(); }
+    }
+    private String qr() throws Exception {
+        Rect area = new Rect();
+        node("phone-config-qr").getBoundsInScreen(area);
+        sleep(350);
+        Bitmap shot = ui.takeScreenshot();
+        Bitmap copy = shot.copy(Bitmap.Config.ARGB_8888,false);
+        shot.recycle();
+        int w = area.width(), h = area.height();
+        int[] rgb = new int[w*h];
+        copy.getPixels(rgb,0,w,area.left,area.top,w,h);
+        copy.recycle();
+        return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(
+            new RGBLuminanceSource(w,h,rgb)))).getText();
+    }
+    private void configure(int port) throws Exception {
+        click("settings");
+        click("phone-config-main");
+        String raw = qr();
+        step("pair");
+        origin = raw.substring(0, raw.indexOf("/#"));
+        JSONObject args = new JSONObject().put("pairing", raw.substring(raw.indexOf('#')+1));
+        check(post("/pair",args).getBoolean("pending"));
+        click("phone-config-approve");
+        session = post("/pair",args).getString("session");
+        step("import");
+        JSONObject job = post("/sources",new JSONObject().put("url","http://127.0.0.1:"+port+"/box.json"));
+        JSONObject status = new JSONObject().put("importId",job.getString("importId"));
+        await("active",35,() -> post("/sources/status",status).getString("state").equals("ACTIVE"));
+        sleep(650);
+        sendKeyDownUpSync(KEYCODE_BACK);
+        await("dismiss",8,() -> find("phone-config-dialog")==null && activity.hasWindowFocus());
+        sendKeyDownUpSync(KEYCODE_BACK);
+        node("browse-scroll");
+        sleep(550);
+    }
+    private void play() throws Exception {
+        click("details");
+        node("film-detail-list");
+        await("versions",25,() -> {
+            if (find("episode-1") != null) return true;
+            AccessibilityNodeInfo list = find("film-detail-list");
+            if (list != null) list.performAction(ACTION_SCROLL_FORWARD);
+            sleep(300);
+            return false;
+        });
+        click("episode-1");
+        await("callback400",25,() -> new File(scratch,"probe-failure").exists());
+        focused("episode-1");
+        sendKeyDownUpSync(KEYCODE_DPAD_UP);
+        await("line",8,() -> find("episode-1") == null || !find("episode-1").isFocused());
+        sendKeyDownUpSync(KEYCODE_DPAD_DOWN);
+        focused("episode-1");
+        sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
+        focused("episode-2");
+        sendKeyDownUpSync(KEYCODE_DPAD_CENTER);
+        node("player-root-focus");
+        await("render",45,() -> {
+            sleep(500);
+            return post("/diagnostics/view",new JSONObject()).toString().contains("FIRST_VIDEO_FRAME");
+        });
+    }
+    private void inspect(String rows) throws Exception {
+        int releases=0, cancels=0, first=0;
+        long gaps=0, startBuffer=0, bufferChanges=0;
+        for (String row : rows.split("\n")) {
+            if (row.trim().isEmpty()) continue;
+            JSONObject e = new JSONObject(row);
+            String kind = e.optString("event");
+            seen.add(kind);
+            if (kind.equals("SEEK_FIRST_FRAME")) first++;
+            boolean cancel = kind.equals("SEEK_CANCEL");
+            if (!cancel && !kind.equals("SEEK_RELEASE")) continue;
+            JSONObject f = e.getJSONObject("fields");
+            long duration = f.getLong("HELD_MS");
+            long gap = f.getLong("MAX_GAP_MS");
+            gaps = Math.max(gaps,gap);
+            startBuffer += f.optInt("BUFFERING_START");
+            bufferChanges += f.optInt("BUFFER_CHANGES");
+            trace.append(" held=").append(duration).append(",gap=").append(gap)
+                .append(",seek=").append(f.getInt("PREVIEW_SEEKS")).append('/').append(f.getInt("TOTAL_SEEKS"))
+                .append(",ticks=").append(f.getLong("TICKS")).append(",rev=").append(f.getLong("REVERSALS"))
+                .append(",target=").append(f.getLong("TARGET_MS"));
+            check(f.getInt("PREVIEW_SEEKS")==0 && f.getInt("TOTAL_SEEKS")== (cancel ? 0 : 1));
+            check(f.getLong("REVERSALS")==0 && f.getLong("TICKS")>duration/250 && gap<1000);
+            if (cancel) cancels++;
+            else {
+                check(f.getLong("TARGET_MS") > 0);
+                if (releases==0) check(duration>=19900);
+                if (releases==1) check(duration>=4900);
+                if (releases==2) check(duration>=9900);
+                releases++;
+            }
+        }
+        trace.append(" buffering=").append(startBuffer).append('/').append(bufferChanges)
+            .append(" frames=").append(first);
+        check(releases==3 && cancels==1 && first>0 && gaps>0);
+        check(startBuffer + bufferChanges > 0);
+        for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR"}) {
+            step("check-" + name);
+            check(seen.contains(name));
+        }
+    }
+    private void export() throws Exception {
+        step("export");
+        JSONObject args = new JSONObject().put("job",post("/diagnostics/export",new JSONObject()).getString("job"));
+        await("zip",32,() -> {
+            sleep(300);
+            String phase = post("/diagnostics/export/status",args).getString("phase");
+            check(!phase.equals("FAILED"));
+            return phase.equals("READY");
+        });
+        String path = post("/diagnostics/export/ticket",args).getString("download");
+        HttpURLConnection c = request(path);
+        Map<String,String> entries = new HashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(c.getInputStream())) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (Arrays.asList("device.json","manifest.json","playback.jsonl","subtitles.jsonl").contains(name))
+                    entries.put(name,new String(read(zip),"UTF-8"));
+            }
+        } finally { c.disconnect(); }
+        check(entries.size()==4);
+        check(commit.equals(new JSONObject(entries.get("device.json")).getString("sourceCommit")));
+        step("verify-seeks");
+        inspect(entries.get("playback.jsonl") + "\n" + entries.get("subtitles.jsonl"));
+    }
+    private void transport() throws Exception {
+        step("subtitle");
+        press(KEYCODE_MEDIA_PAUSE);
+        click("transport-subtitle");
+        node("player-menu-popup");
+        if (find("subtitle-offset")==null) {
+            // Only the synthetic VTT is supplied in this fixture.
+            String track = null;
+            for (int i=0; i<8; i++) if (find("player-track-"+i+"-0")!=null) track="player-track-"+i+"-0";
+            check(track!=null);
+            click(track);
+            sleep(750);
+            click("transport-subtitle");
+        }
+        click("subtitle-step-100");
+        check(String.valueOf(node("subtitle-offset").getText()).contains("+0.1"));
+        click("subtitle-default");
+        sendKeyDownUpSync(KEYCODE_BACK);
+        sleep(800);
+        press(KEYCODE_MEDIA_PLAY);
+        sleep(1000);
+        check(new File(scratch,"probe-slow").createNewFile());
+        hold(KEYCODE_MEDIA_FAST_FORWARD,20,false);
+        await("range",6,() -> new File(scratch,"probe-range").exists());
+        hold(KEYCODE_MEDIA_REWIND,5,false);
+        sleep(6000);
+        press(KEYCODE_MEDIA_PAUSE);
+        node("transport-forward").performAction(ACTION_FOCUS);
+        focused("transport-forward");
+        hold(KEYCODE_DPAD_CENTER,10,false);
+        hold(KEYCODE_MEDIA_REWIND,2,true);
+        sleep(5000);
+        check(String.valueOf(node("transport-toggle").getContentDescription()).contains("播放"));
+        press(KEYCODE_MEDIA_PLAY);
+        sleep(1500);
+    }
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        NanoHTTPD server = null;
+        int code = Activity.RESULT_CANCELED;
+        try {
+            boolean debug = (getTargetContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0;
+            check(debug==variant.equals("debug"));
+            ui = getUiAutomation();
+            AccessibilityServiceInfo info = ui.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+            ui.setServiceInfo(info);
+            String config = seed();
+            server = new NanoHTTPD("127.0.0.1",0) {
+                @Override public Response serve(IHTTPSession s) {
+                    if ("/box.json".equals(s.getUri())) return newFixedLengthResponse(Response.Status.OK,"application/json",config);
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","");
+                }
+            };
+            server.start(5000,true);
+            activity = startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName("tv.herrin.app","tv.herrin.app.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            await("home",25,() -> find("settings")!=null && find("splash-curtain")==null);
+            sleep(700);
+            configure(server.getListeningPort());
+            play();
+            transport();
+            export();
+            code = Activity.RESULT_OK;
+            result.putString("audit","PASS-" + variant);
+        } catch (Throwable error) {
+            result.putString("audit","FAIL-" + variant + "-" + stage + "-" + error.getClass().getSimpleName());
+        } finally {
+            result.putString("steps",trace.toString());
+            if (server!=null) server.stop();
+            finish(code,result);
+        }
+    }
+}

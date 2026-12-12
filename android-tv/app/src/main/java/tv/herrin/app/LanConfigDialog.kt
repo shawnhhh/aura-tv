@@ -1,5 +1,6 @@
 package tv.herrin.app
 
+
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
@@ -134,7 +135,7 @@ internal fun LanConfigDialog(onDismiss: () -> Unit, onApplied: (String) -> Unit,
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.width(800.dp).testTag("phone-config-dialog"), color = Color(0xFF171719),
+        Surface(Modifier.width(800.dp).testTag("phone-config-dialog").exposeTvControlIds(), color = Color(0xFF171719),
             shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)) {
             Column(Modifier.padding(26.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("手机扫码配置", fontSize = 26.sp, color = Color.White)

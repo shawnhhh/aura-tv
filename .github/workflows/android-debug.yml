@@ -93,6 +93,21 @@ jobs:
           path: android-tv/app/build/outputs/apk/perf/
           if-no-files-found: error
           retention-days: 14
+      - name: Build independent delivery driver with the same ephemeral signer
+        if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110'
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          bash scripts/build_delivery_audit.sh
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110'
+        with:
+          name: HERRIN-test-driver
+          path: android-tv/build/audit/driver.apk
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

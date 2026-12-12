@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package tv.herrin.app
 
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
@@ -195,7 +196,7 @@ internal fun KernelMinimalControls(
             offset = if (name == "倍速") speedOffset else IntOffset.Zero,
             onDismissRequest = ::close, properties = PopupProperties(focusable = true, dismissOnBackPress = false)) {
             BackHandler { onPanelBack(null, ::close) }
-            Box(Modifier.testTag("player-menu-popup").onPlaybackPopupBack { onPanelBack(it, ::close) }) {
+            Box(Modifier.testTag("player-menu-popup").exposeTvControlIds().onPlaybackPopupBack { onPanelBack(it, ::close) }) {
             AnimatedVisibility(visibility, enter = slideInHorizontally(tween(if (reduced) 0 else 180)) { if (name == "倍速") 0 else if (name == "选集") -it else it },
                 exit = slideOutHorizontally(tween(if (reduced) 0 else 180)) { if (name == "倍速") 0 else if (name == "选集") -it else it }) {
             Surface(color = Color(0xD9111111), tonalElevation = 0.dp) {
