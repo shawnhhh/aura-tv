@@ -1,6 +1,6 @@
 # HERRIN 详情与播放器优化：开发与交接进度
 
-> 2026-12-12 [0.4.73-alpha / 77 · H-089～095](H-089-H-095-20261212.md) 从 f299e502 开始。四批代码及同源双包测试已推送，集中验证中。以本轮台账为准，区分源码、JVM、实际 APK、真实影视源和电视验收。
+> 2026-12-12 [0.4.73-alpha / 77 · H-089～095](H-089-H-095-20261212.md) 从 f299e502 开始。交付源码 685db7ea，[Run 48936301958](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958)。全量 CI 通过，JVM 922/922、TV 主套件 345/345。双包同源同签，受控小片源和远程 4K 均完成实装、首帧、字幕、焦点、长按、ZIP。新版与上次交付的 0.4.72 证书不匹配。[同机对照](https://github.com/shawnhhh/aura-tv/actions/runs/48942609835)发现首次绘制和连按至最终焦点均值略慢。真实网盘和 TCL、海信验收待完成。
 
 
 > 2026-12-09 集中攻坚交付（Batch 0～5，Gemini 4 Neon XHigh）：详细状态与跨 AI 交接见根目录 [HANDOFF.md](../../HANDOFF.md) 及入口 [GEMINI.md](../../GEMINI.md)。代码交付 Commit `7c0725af039f37afb32e27c6619c933c14855cf9` 已完整通过 `HERRIN P0 Serial Verification` Run `48200601437`（JVM `891/891`、Lint 0 error、Android TV API 30 模拟器 `339/339` + 隔离批、API 28/34 诊断导出、API 31 启动与同 AVD ABBA 性能对照），产出自校验 TV 诊断 APK `HERRIN-TV-debug-diagnostic`（ID `16239271578`，`0.4.69-alpha` / `versionCode = 73`，SHA-256 `5dd5e31500788a67cf876265315d4d49c511fed20c89c0a27613b9d476a2c167`）。TCL T7L Ultra、海信 C2、真实百度 SVIP 与 `http://www.饭太硬.net/tv` 真实源播放仍待真机验收；问题 A 完整 FongMi 原版三方专有 AAR 缺失阻塞维持门禁，生产端已合法接入开源 `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`。
