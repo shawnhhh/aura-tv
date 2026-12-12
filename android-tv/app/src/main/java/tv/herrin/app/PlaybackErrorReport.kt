@@ -55,6 +55,7 @@ internal object PlaybackErrorReport {
         }
     }
 
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     fun proxyStage(error: Throwable, url: String): String? {
         if (!tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(url)) return null
         val response = PlaybackFailureHints.causes(error)
