@@ -1,8 +1,8 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-12 [0.4.74-alpha / 78 正在开发](android-tv/docs/detail-player/PLAYBACK-0.4.74.md)。新收到的两个 0.4.73 实机包中 56 次选播有 45 次 Spider 拒绝。下面的 0.4.73 受控运行记录保留供对照。
+> 2026-12-12 [0.4.74-alpha / 78 · 实机诊断、交付核验和复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.74.md) 继承 48fffa1d。两份 0.4.73 日志合计 56 次选播，45 次 Spider 拒绝，含 25 次本机路径和 4 次参数拒绝。37918635 补兼容与结构诊断，8dfd2ff3 加入季集标题、本集字幕筛选与失败分类。[全量 CI 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802) 通过，JVM 931/931、TV 347/347、双包受控实装四组全部通过。无法直接覆盖上轮 0.4.73。真实节点待复测。
 
-> 2026-12-12 · 0.4.73-alpha / 77 · [本轮台账和验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md)记录 H-089 至 H-095 的开发、实测范围和签名。实际交付 APK 来自 685db7ea。新旧版本证书不同，不能直接覆盖此前的 0.4.72 Perf。
+> 2026-12-12 · 0.4.73-alpha / 77 · [上轮台账和验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md)记录 H-089 至 H-095 的开发、实测范围和签名。实际交付 APK 来自 685db7ea。新旧版本证书不同，不能直接覆盖此前的 0.4.72 Perf。
 
 > 本文件作为 Codex、Gemini 及后续 AI 接手 HERRIN Android TV 项目的唯一最新状态入口。历史台账参见 [android-tv/docs/detail-player/PROGRESS.md](android-tv/docs/detail-player/PROGRESS.md)、[android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md](android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md)、[android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md](android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md) 与 [android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md](android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md)。
 
@@ -13,6 +13,7 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
+- 交付源码 [8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df](https://github.com/shawnhhh/aura-tv/commit/8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df)，[Run 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802)。此后的检查和文档提交不改 APK。
 - 上轮源码提交为 [685db7ea9e9bd2726e9d5afe37df708d5c508381](https://github.com/shawnhhh/aura-tv/commit/685db7ea9e9bd2726e9d5afe37df708d5c508381)，[Run 48936301958](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958)。继承基线 f299e502，后续文档提交不改变 APK。
 - 当前构建为 `versionCode = 78`，`versionName = "0.4.74-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
@@ -37,6 +38,7 @@
 
 ## 3. 验收状态与历史基线
 
+- 0.4.74 的两个交付 APK 均在受信代理资源路径上播放至首帧。API 28 与 30 已验证只返回本集，无匹配项时列表为空。真实网盘仍须逐项核对。
 - 0.4.73 已完成代理、播放失败后焦点、长按、在线字幕和诊断修复。同源两包均在 API 30 上安装、回读比对，并通过受控双片源运行测试。第 10 节记录验证范围。
 - TCL 上的 0.4.72 Perf 整体流畅度及节点搜索速度已获用户认可。继续冻结启动、首页、节点搜索策略、整体响应性能、既有 UI 及 R8 优化。下列项目为历史记录。
 
@@ -45,7 +47,7 @@
   - JVM 单元测试 `904/904` 通过（含新增 5 项 `HerrinBatch8FixesTest` 覆盖 `SwitchableAudioSink` `CODE=1004`、`OnlineSubtitleSearch` BOM/HTML 拦截/格式探测与轨道 ID、`SpiderSourceSession` 顺序刷新与 `WordmarkFrameClock` 交接；仅 5 项需 Samba `smbd` 的 `SmbProtocolIntegrationTest` 交由 CI `debug` 执行）。
   - `:app:compileDebugAndroidTestKotlin`、`:app:compilePerfKotlin`、`:app:lintVitalPerf`、`:app:lintDebug` 全绿。
 - **早期 CI 记录（`a503fc30` / Run `48576276464`）**：`verification-scope`、`debug`、`emulator`（`424/424`）、`diagnostic-api28`、`diagnostic-api34`、`startup-api31`、`tmdb-abba` 全绿。
-- 0.4.73 的真实网盘、真实字幕服务、家庭 NAS、TCL 和海信表现待验。
+- 0.4.73 真机回报仍有播放失败，分层结果详见最新台账。0.4.74 的真实网盘、真实字幕服务、家庭 NAS、TCL 和海信待验。
 
 ---
 
@@ -53,9 +55,9 @@
 
 | 优先级 | 问题编号 / 主题 | 状态 |
 | --- | --- | --- |
-| P0 | H-089 / H-090 | 代理 HEAD 串流有同连接失败复现及修复后回归。双包受控 JAR 至首帧已通过，真实玩偶哥哥待验。 |
+| P0 | H-089 / H-090 | 受控代理资源后缀已通过双包首帧验证，未知本机服务仍隔离。25 次路径拒绝的具体地址类型、4 次未分类拒绝及两次首帧后超时待新日志。 |
 | P0 | H-091 | 受控 400 后回卡片并更换版本重播已通过，真机多季及个人库组合待核对。 |
-| P1 | H-092 / H-093 / H-094 | 时间轴、匹配证据及按版本保存校准，真实发行版错配另验。 |
+| P1 | H-092 / H-093 / H-094 | 播放器顶部显示季集，在线字幕只列明确匹配项。原时间轴和校准保持，真实发行版错配另验。 |
 | P1 | H-095 | 双包 5/10/20 秒、取消、4K 远程组均通过，真实高码率家庭网络待验。 |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），已采用可编译增强方案 `media3-ffmpeg-decoder:1.9.0+1` 并保留严格依赖门禁 |
 | **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过，真机待验证 |
@@ -74,7 +76,7 @@
 
 ## 5. 当前开发位置
 
-- 当前代码基于 0.4.72-alpha，继承了下列工作。0.4.73 的改动、测试和未决项以本轮台账为准。
+- 0.4.74 继承 0.4.73。播放失败与季集字幕进度见[最新台账](android-tv/docs/detail-player/PLAYBACK-0.4.74.md)。下列为更早的历史记录。
   1. **详情页搜不出节点根治（`TvBoxSpiderRemote.kt`、`MainActivity.kt`）**：
      - 诊断证据：首轮详情页 `:spider`（`pid=9576`）成功搜索 11 站（`PLAYABLE: 4`），随后并发搜索取消触发 `TvBoxSpiderService` 强杀进程、`searchExecutor`（4 线程）与 `BROWSE`/`Init.init`（`libftyguard_v8.so`）并发竞争；重建 `:spider` 后 `TvBoxSpiderBridge.browse()` 在 `requests.withLock` 外提前捕获 `sourceSession.snapshot()`，导致 1 号协程 `beginBrowse()` 递增 `epoch` 后 2～4 号协程在 3ms 内全数报 `NODE_ACTIVATE_ACTIVATE_FAILED`；且 `RuntimeDiagnostics.modules` 丢弃了 `"SPIDER"` 模块事件。
      - 修复：`TvBoxSpiderService` 引入公平读写锁 `ReentrantReadWriteLock(true)` 隔离 `BROWSE`（写锁）与 `SEARCH`（读锁、2 线程），并发搜索取消改为 200ms 协作检查仅对真卡死请求杀进程（兼容 `P0SpiderDeadlineRecoveryTest`）；`TvBoxSpiderBridge` 并发度调稳为 2、350ms 协作取消回收、`searchOnly=true` 在 `requests.withLock` 锁内刷新 `effectiveInvocation`/`originSecret`（受 `SpiderSearchAuthority` 保护），并向 `DETAIL` 模块上报脱敏进程退出诊断。
@@ -143,6 +145,12 @@
 
 ## 10. 最近测试及 CI 结果
 
+- 8dfd2ff3 通过 JVM 931/931、Lint（0 错误、70 警告）、API 28 四项、API 34 十二项、TV API 30 主套件 347/347 和 92 次前置及专项、API 31 启动。[双包黑盒四项](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802/artifacts/16613328101)全通过。模拟器汇总中的唯一致命异常[归属系统桌面](https://github.com/shawnhhh/aura-tv/actions/runs/48969360184)，未见 HERRIN 致命异常。
+
+- [与 0.4.72 同机对照](https://github.com/shawnhhh/aura-tv/actions/runs/48970493241/job/150620449815)通过。新版两轮 Debug 均值中，首次绘制慢 8 毫秒，连按最终获焦慢 65 毫秒，到达首页快 213 毫秒，缓存切换快 175.5 毫秒。R8 真机表现待验。
+
+**上一轮记录**
+
 - 685db7ea 已通过 JVM 922/922、Lint（0 错误、70 警告）、API 28 两项、API 34 十二项、Perf 与 Debug 实际安装运行。独立驱动以 320×180 及远程 3840×2160、4,667,704,794 字节的受控片源分别检验回调、焦点、首帧、字幕、缓冲时长按和 ZIP。详见[运行报告](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958/artifacts/16600669316)。
 - 全量 CI 通过。TV API 30 主套件 345/345，另有 92 次前置及专项通过。API 31 核验同一 Debug SHA-256，强停与离线场景通过。相对已验收 f299e502 的[同机性能复核](https://github.com/shawnhhh/aura-tv/actions/runs/48942609835)通过，首次绘制与连续按键最终获焦均值略慢，首页及缓存切换均值更快。仅两轮 Debug 样本，不能证明 Perf 实机没有倒退。
 - [先前交接记录](https://github.com/shawnhhh/aura-tv/blob/f299e502/HANDOFF.md)保留早期测试与交付详情。
@@ -151,9 +159,8 @@
 
 ## 11. 最新 APK 信息
 
-- [R8 性能版 · 主包](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958/artifacts/16600093774)保留优化、裁剪与资源压缩，非 Debuggable，可导出 ZIP。
-- [Debug 完整诊断版](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958/artifacts/16601300571)与主包同任务、同签、同版本。避免混用由其他任务独立签名的 APK。
-- [双包 SHA-256、签名、大小与构建时间](android-tv/docs/detail-player/H-089-H-095-20261212.md#交付核验)。两包均与旧 Perf 证书不同。保留电视端原有数据，后续覆盖需取得原签名或受支持的合法签名沿革。
+- [0.4.74 R8 性能版 · 主包](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802/artifacts/16612433301) 和 [Debug 完整诊断版](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802/artifacts/16612687587)。同包名、同签、同源、同版本。归档有效期至 2026-12-26。
+- [双包 SHA-256、证书、大小与构建时间](android-tv/docs/detail-player/PLAYBACK-0.4.74.md#交付核验)。签名与 0.4.73 两包均不匹配。请保留旧应用和数据。
 - **默认验证影视源配置地址**：`http://www.饭太硬.net/tv`（IDN `http://www.xn--sss604efuw.net/tv`，本次保持受控 HTTP/IDN/图片尾部解码与协议测试，真实在线源链路仍待真机实网确认）。
 
 ---
@@ -184,7 +191,7 @@
 
 ## 14. TCL T7L Ultra 与海信 C2 真机待验证事项
 
-本轮操作步骤见[验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md#本轮真机验收清单)。安装前确认签名和数据保留方案。
+本轮操作步骤见[复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.74.md#真机复测清单)，其余用例见[上轮验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md#本轮真机验收清单)。安装前确认签名和数据保留方案。
 - 使用有效授权确认玩偶哥哥等网盘节点是否能完成授权并在原清晰度出首帧。
 - 此前报「暂时无法播放」的在线节点与个人库 WebDAV 4K 视频是否恢复正常播放（不再出现 `CODE=1004` 或代理误报 `502`）。
 - 播放中无需先展开底部弹窗，直接按遥控器 OK 立即暂停/恢复、直接按左右键立即 ±10s 与长按高速快进（确认长按全片快进速度充足且不因缓冲中途卡停），按 下键 展开底部控制栏。
