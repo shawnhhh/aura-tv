@@ -73,6 +73,20 @@ class HerrinPlayback73Test {
         }
     }
 
+    @Test fun signedRefererNeverExportsCredentialsOrLocalCapabilitiesToCdn() {
+        val url = "https://provider.invalid:9443/asset/private?session=local#fragment"
+        val headers = mapOf("referer" to url, "Authorization" to "local")
+        val worker = SpiderMediaTransport(PlaybackMedia("https://provider.invalid:9443/file",headers))
+        val local = Request.Builder().url("https://provider.invalid:9443/segment").build()
+        assertEquals(url,worker.scoped(local,true).header("Referer"))
+        val cdn = local.newBuilder().url("https://cdn.invalid/segment").build()
+        assertEquals("https://provider.invalid:9443/",worker.scoped(cdn,true).header("Referer"))
+        for (ref in listOf("http://127.0.0.1/proxy?session=test","http://[::1]/",
+            "https://name:private@provider.invalid/","file:///private")) {
+            assertTrue(HerrinRemoteMediaProbe.redirectHeaders(mapOf("Referer" to ref),false).isEmpty())
+        }
+    }
+
     @Test fun cdnAndSegmentsOnlyInheritPortableHeadersAndMedia3Range() {
         val transport = SpiderMediaTransport(PlaybackMedia("https://one.example/video",
             mapOf("Cookie" to "test","X-Signed" to "test","Referer" to "https://one.example/",

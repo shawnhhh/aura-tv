@@ -101,7 +101,10 @@ internal class HerrinRemoteMediaProbe(
         var receivedBytes = 0
         var permittedLocalOrigin: URI? = null
         var url = media.uri
-        var headers = media.headers
+        // Use the same transport-owned header boundary as the eventual Media3
+        // requests. A signed result may include a stale Host or a previous range.
+        var headers = if (personal) media.headers
+            else media.headers.filterKeys { it.lowercase() !in SpiderMediaTransport.managed }
         val hops = 5
         repeat(hops) { hop ->
             val target = runCatching { URI(url) }.getOrNull() ?: return Result.INVALID_URL
@@ -145,7 +148,8 @@ internal class HerrinRemoteMediaProbe(
                         redirected.host.isNullOrBlank() || redirected.rawUserInfo != null ||
                         redirected.fragment != null ||
                         isLoopback(redirected) && permittedLocalOrigin?.let { sameOrigin(it, redirected) } != true ||
-                        personal && target.scheme == "https" && redirected.scheme != "https")
+                        (personal || !media.allowHttpRedirects) &&
+                            target.scheme.equals("https", true) && !redirected.scheme.equals("https", true))
                         return@readSourceResponse Result.INVALID_URL
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed
                     // source-specific request header to a new CDN origin.
@@ -274,8 +278,7 @@ internal class HerrinRemoteMediaProbe(
         else -> "OTHER"
     }
 
-    private fun isLoopback(uri: URI) =
-        uri.host?.lowercase() in setOf("127.0.0.1", "::1", "[::1]", "localhost")
+    private fun isLoopback(uri: URI) = SpiderMediaTransport.isLocalHost(uri.host)
 
     private fun sameOrigin(a: URI, b: URI): Boolean =
         a.scheme.equals(b.scheme, true) && a.host.equals(b.host, true) &&
@@ -297,7 +300,21 @@ internal class HerrinRemoteMediaProbe(
         internal fun redirectHeaders(headers: Map<String, String>, personal: Boolean): Map<String, String> {
             val portable = if (personal) setOf("user-agent", "accept", "accept-language")
                 else setOf("user-agent", "accept", "accept-language", "referer")
-            return headers.filterKeys { it.lowercase() in portable }
+            return buildMap {
+                headers.forEach { (name, value) ->
+                    if (name.lowercase() !in portable) return@forEach
+                    if (!name.equals("Referer", true)) put(name, value)
+                    else {
+                        // Cross-site CDN checks may need the provider origin. An
+                        // original path, signed query, fragment or proxy capability
+                        // must never travel with it to a different authority.
+                        val ref = runCatching { URI(value) }.getOrNull() ?: return@forEach
+                        if (ref.scheme?.lowercase() in setOf("http","https") && ref.rawUserInfo == null &&
+                            !ref.host.isNullOrBlank() && !SpiderMediaTransport.isLocalHost(ref.host))
+                            put(name, "${ref.scheme}://${ref.rawAuthority}/")
+                    }
+                }
+            }
         }
         fun forSelectedPlayback(
             authorizeLocal: suspend (String) -> Boolean,

@@ -22,6 +22,7 @@ fi
 fixture_root="${HERRIN_SMB_FIXTURE_ROOT:-/tmp/herrin-smb-fixture}"
 mkdir -p "$fixture_root/data" "$fixture_root/auth"
 cp android-tv/app/src/androidTest/assets/synthetic.mp4 "$fixture_root/data/Original SMB.2026.mp4"
+cp android-tv/app/src/androidTest/assets/playback-diagnostics/baseline-72.mp4 "$fixture_root/data/Hold Timeline.2026.mp4"
 cp android-tv/app/src/androidTest/assets/synthetic.mp4 "$fixture_root/data/Original Series.S01E01.mp4"
 cp android-tv/app/src/androidTest/assets/m467/synthetic.mkv "$fixture_root/data/Original MKV.2026.mkv"
 cp android-tv/app/src/androidTest/assets/synthetic-segment-00.ts "$fixture_root/data/Original TS.2026.ts"

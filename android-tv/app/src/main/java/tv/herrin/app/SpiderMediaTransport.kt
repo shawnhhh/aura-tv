@@ -27,9 +27,8 @@ internal class SpiderMediaTransport(private val media: PlaybackMedia) : Intercep
     internal fun scoped(request: Request, credentials: Boolean): Request {
         val target = request.url
         val same = sameOrigin(origin, target)
-        val local = target.host == "localhost" || target.host.startsWith("127.") ||
-            target.host == "::1" || target.host == "0.0.0.0"
-        if (target.username.isNotEmpty() || target.password.isNotEmpty() ||
+        val local = isLocalHost(target.host)
+        if (target.username.isNotEmpty() || target.password.isNotEmpty() || target.fragment != null ||
             (local && !same) || (!same && !target.isHttps && !media.allowHttpRedirects) ||
             (proxy && same && (target.encodedPath != "/proxy" ||
                 target.queryParameterValues("session") != origin.queryParameterValues("session"))))
@@ -71,7 +70,12 @@ internal class SpiderMediaTransport(private val media: PlaybackMedia) : Intercep
     }
 
     companion object {
-        private val managed = setOf("host", "range", "connection", "transfer-encoding", "content-length",
+        fun isLocalHost(value: String?): Boolean {
+            val host = value?.lowercase()?.removeSurrounding("[", "]")?.trimEnd('.') ?: return false
+            return host == "localhost" || host.endsWith(".localhost") || host.startsWith("127.") ||
+                host == "::1" || host == "0:0:0:0:0:0:0:1" || host == "::" || host == "0.0.0.0"
+        }
+        internal val managed = setOf("host", "range", "connection", "transfer-encoding", "content-length",
             "accept-encoding", "proxy-authorization")
         private val base = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
