@@ -397,7 +397,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     if (cachedOutcome == Outcome.FOUND) prefetch(node)
                     return
                 }
-                suspend fun update(outcome: Outcome, offers: List<HerrinSourceMovie> = emptyList()) {
+                suspend fun update(outcome: Outcome, offers: List<HerrinSourceMovie> = emptyList(), workerLost: Boolean = false) {
                     mutations.withLock {
                         coroutineContext.ensureActive()
                         if (version.get() != ticket || snapshot.revision != revision) return@withLock
@@ -427,7 +427,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         // Persist in-flight nodes as well: a cancelled pass must
                         // restore the pending node without losing completed layouts.
                         // This does not reintroduce a Main-thread publication barrier.
-                        saveNode(node)
+                        // In-flight was already persisted as SEARCHING. Keep it
+                        // eligible on the next visit if the worker died, without
+                        // losing an earlier verified layout or changing normal TTLs.
+                        if (!workerLost) saveNode(node)
                         if (outcome != Outcome.SEARCHING) deliver()
                     }
                 }
@@ -445,7 +448,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                             result.orEmpty())
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: SourceCandidateFailure) {
-                        failureStage = failure.stage; failureCode = failure.outcome; update(Outcome.FAILED)
+                        failureStage = failure.stage; failureCode = failure.outcome
+                        update(Outcome.FAILED, workerLost = failure.workerLost)
                     } catch (failure: SourceHttpFailure) {
                         failureCode = SourceHealthIndex.httpOutcome(failure.code); update(Outcome.FAILED)
                     } catch (_: Exception) { update(Outcome.FAILED) }

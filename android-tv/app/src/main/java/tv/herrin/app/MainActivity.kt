@@ -1570,6 +1570,9 @@ private fun Herrin(startup: StartupPresentation) {
     LaunchedEffect(category, metadataToken) {
         TmdbBrowsePage.from(category)?.let { tmdbBrowseState.hydrate(it) }
     }
+    LaunchedEffect(tmdbBrowseState, startup.showing, tmdbState.cacheHydrated) {
+        if (!startup.showing && tmdbState.cacheHydrated) tmdbBrowseState.restoreCategories()
+    }
     BrowseWorkKnowledge(screen == "browse" && !startup.showing && tmdbConnectivity == TmdbProbeState.CONNECTED,
         metadataToken, tmdbBrowseState, tmdbBrowseRepository)
     // Fetch only the selected page's independent rails, after cache hydration and first paint.
@@ -1588,6 +1591,13 @@ private fun Herrin(startup: StartupPresentation) {
             tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         delay(650)
         val visible = TmdbBrowsePage.from(category)
+        // A slow visible proof or Top 250 fetch must not starve both categories.
+        // Keep the original single background reader and yield on navigation.
+        for (target in listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)) {
+            if (target == visible || !startup.networkReady) continue
+            StartupBackgroundWork.backgroundBatch()
+            tmdbBrowseState.primeCategory(target, retryFailures = tmdbNetworkEpoch > 0)
+        }
         if (visible != null) snapshotFlow {
             TmdbRailSpec.forPage(visible).none { tmdbBrowseState.row(it).loading }
         }.first { it }
@@ -2676,7 +2686,7 @@ private fun Herrin(startup: StartupPresentation) {
         withFrameNanos { }
         HerrinPlaybackDiagnosticJournal.record("CONFIG", "MODULE_FIRST_LAYOUT",
             "CACHE=${if (page != null && tmdbBrowseState.films(page).isNotEmpty()) 1 else 0} " +
-                "MEMORY=${AuthorizedPosterCache.memoryBytes}")
+                "MEMORY=${AuthorizedPosterCache.memoryBytes} PAGE_ID=${(page?.ordinal ?: -1) + 1}")
         if (moduleEntry == target) moduleEntry = null
     }
     val facetResultState = rememberLazyListState()

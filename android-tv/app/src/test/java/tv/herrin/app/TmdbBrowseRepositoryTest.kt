@@ -10,6 +10,28 @@ import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
 class TmdbBrowseRepositoryTest {
+    @Test fun movieAndSeriesPrimeBeforeOtherRailsAndRestoreWithoutFetchingAgain(): Unit = runBlocking {
+        val directory = Files.createTempDirectory("category-first").toFile()
+        val fixture = TmdbBrowseFixture()
+        val pages = listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)
+        try {
+            val first = TmdbBrowseState(TmdbBrowseRepository(fixture, directory), "fixture")
+            for (page in pages) {
+                first.primeCategory(page)
+                assertTrue(first.films(page).isNotEmpty())
+                assertEquals(0,first.row(TmdbRailSpec(page, TmdbRailKind.LATEST)).page)
+            }
+            fixture.requests.clear()
+            val next = TmdbBrowseState(TmdbBrowseRepository(fixture, directory), "fixture")
+            next.restoreCategories()
+            pages.forEach { page ->
+                assertEquals(first.films(page).map { it.id }, next.films(page).map { it.id })
+                next.primeCategory(page)
+            }
+            assertTrue(fixture.requests.isEmpty())
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun freshCategoryCacheSurvivesReentryAndRecreationWithoutNetworkButRetryRefreshes(): Unit = runBlocking {
         val directory = Files.createTempDirectory("tmdb-category-reentry").toFile()
         val fixture = TmdbBrowseFixture()

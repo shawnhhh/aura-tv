@@ -24,6 +24,29 @@ internal object SpiderFailureTrace {
         }
         return rows.joinToString("\n").take(12_000)
     }
+    // Android 9 has no ApplicationExitInfo. Keep a separate numeric record
+    // for uncaught errors so a prior *handled* exception is never misattributed.
+    fun uncaught(context: Context, error: Throwable) {
+        val kind = when (error) {
+            is OutOfMemoryError -> 1
+            is UnsatisfiedLinkError -> 2
+            is LinkageError -> 3
+            is SecurityException -> 4
+            else -> 5
+        }
+        runCatching {
+            java.io.DataOutputStream(File(context.filesDir,"spider-uncaught.bin").outputStream()).use {
+                it.writeLong(System.currentTimeMillis())
+                it.writeInt(kind)
+            }
+        }
+    }
+    fun recentUncaught(context: Context, at: Long): Int = runCatching {
+        java.io.DataInputStream(File(context.filesDir, "spider-uncaught.bin").inputStream()).use {
+            if (at - it.readLong() in 0L..1500L) it.readInt().coerceIn(0, 5) else 0
+        }
+    }.getOrDefault(0)
+
     fun record(context:Context,error:Throwable) {
         runCatching {
             val target=File(context.filesDir,NAME)

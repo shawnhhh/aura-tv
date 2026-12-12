@@ -102,6 +102,26 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         TmdbRailSpec.forPage(page).map { spec -> launch { load(spec, 1, force) } }.joinAll()
 
     }
+    // Restore the two high-traffic categories after the startup handoff. These
+    // are local reads, independent of Top 250, network and tab recomposition.
+    suspend fun restoreCategories() {
+        if (token.isBlank()) return
+        for (page in listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)) hydrate(page)
+    }
+
+    /** Only prime the first rail. The existing preload covers the remainder. */
+    suspend fun primeCategory(page: TmdbBrowsePage, retryFailures: Boolean = false) {
+        if (token.isBlank() || page != TmdbBrowsePage.MOVIE && page != TmdbBrowsePage.SERIES) return
+        hydrate(page)
+        val first = TmdbRailSpec.forPage(page).first()
+        val current = row(first)
+        if (current.page > 0 || current.loading || current.error && !retryFailures) return
+        val start = System.nanoTime()
+        withTimeoutOrNull(14_000L) { load(first, 1, false, warmOnly = true) }
+        HerrinPlaybackDiagnosticJournal.record("CONFIG", "CATEGORY_PRIME_" + page.name,
+            "COUNT=" + row(first).entries.size + " MS=" + (System.nanoTime() - start) / 1_000_000)
+    }
+
     /** One low-priority rail at a time. Foreground effects cancel this caller on navigation. */
     suspend fun preload(page: TmdbBrowsePage, retryFailures: Boolean = false) {
         hydrate(page)
@@ -119,10 +139,11 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
             load(spec, (current.page + 1).coerceAtLeast(1), false)
     }
     suspend fun retry(spec: TmdbRailSpec) = load(spec, failedPages[spec.key] ?: if (row(spec).page == 0) 1 else row(spec).page, true)
-    private suspend fun load(spec: TmdbRailSpec, page: Int, force: Boolean) = loads.getOrPut(spec.key) { Mutex() }.withLock {
+    private suspend fun load(spec: TmdbRailSpec, page: Int, force: Boolean, warmOnly: Boolean = false) = loads.getOrPut(spec.key) { Mutex() }.withLock {
         // A replacement LaunchedEffect can start before the cancelled owner's
         // finally/catch finishes. Wait for that owner instead of dropping refresh.
         currentCoroutineContext().ensureActive()
+        if (warmOnly && row(spec).page > 0) return@withLock
         if (page > 1 && !force && row(spec).page >= page) return@withLock
         rows[spec.key] = row(spec).copy(loading = true, error = false)
         val start = System.nanoTime()

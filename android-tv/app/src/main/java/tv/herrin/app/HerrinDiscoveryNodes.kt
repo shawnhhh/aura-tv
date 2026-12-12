@@ -73,12 +73,15 @@ internal object HerrinDiscoveryNodes {
                 SpiderDiscoveryTurn.beforeRequest()
                 if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.ACTIVATE,SourceSearchOutcome.AUTH_REQUIRED)
                 val started = System.nanoTime()
-                val ready = withContext(SpiderRequestBudget(12_000)) {
-                    bridge.browse(site, config, searchOnly = true, warehouse = root) is SpiderResult.Ready
+                val activation = withContext(SpiderRequestBudget(12_000)) {
+                    bridge.browse(site, config, searchOnly = true, warehouse = root)
                 }
+                val ready = activation is SpiderResult.Ready
                 DiscoveryProtocolTrace.phase(site.key,SourceSearchStage.ACTIVATE,
                     if(ready) SourceSearchOutcome.VERIFIED else SourceSearchOutcome.ACTIVATE_FAILED,
                     (System.nanoTime()-started)/1_000_000)
+                if (activation is SpiderResult.Failure && activation.workerLost)
+                    throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED, workerLost = true)
                 return ready
             }
             val source = HerrinTvBoxSpiderSource(site, bridge, ::activate)

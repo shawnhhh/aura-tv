@@ -284,6 +284,7 @@ class TvBoxSpiderService : Service() {
     )
     private val concurrentJobs = java.util.concurrent.ConcurrentHashMap<Int, ConcurrentSearchJob>()
     @Volatile private var activeOperation = -1
+    @Volatile private var activeWarmup = -1
     @Volatile private var retiring = false
     // Debug-only smoke fixture, never registered as a user-configurable source.
     private var proxySelfTest: NativeFongMiProxy? = null
@@ -328,6 +329,16 @@ class TvBoxSpiderService : Service() {
                 return@Handler true
             }
             val mustRetire = activeOperation == message.arg1 && authCaller?.first == message.replyTo
+            if (mustRetire && activeWarmup == message.arg1) {
+                // A detached detail page no longer needs this result. Do not
+                // kill a synchronous Init.init/constructor in the middle of
+                // publishing a shared runtime. The existing deadline and
+                // exclusive operation lock remain in force.
+                runCatching { message.replyTo?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                    arg1 = message.arg1; arg2 = 0
+                }) }
+                return@Handler true
+            }
             if (mustRetire) {
                 retiring = true
                 SpiderStartupTrace.mark(applicationContext,SpiderStartupTrace.Stage.WATCHDOG)
@@ -488,6 +499,7 @@ class TvBoxSpiderService : Service() {
                         val request = JSONObject(payload)
                         when (operation) {
                             SpiderIpc.BROWSE -> {
+                                if (request.optBoolean("searchOnly") && operationBudget <= 12_000L) activeWarmup = id
                                 val site = SpiderIpc.readSite(request.getJSONObject("site"))
                                 val warehouse = TvBoxConfig.Single(
                                     sites = listOf(site), lives = emptyList(),
@@ -605,6 +617,7 @@ class TvBoxSpiderService : Service() {
                         SpiderIpc.error(SpiderFailureDetails.message(e))
                     } finally {
                         SpiderRuntimeActivityHost.end(id)
+                        activeWarmup = -1
                         activeOperation = -1
                         authorization.cancel()
                         authCaller = null
@@ -637,6 +650,7 @@ class TvBoxSpiderService : Service() {
         super.onCreate()
         val previousHandler=Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            SpiderFailureTrace.uncaught(applicationContext, error)
             SpiderFailureTrace.record(applicationContext,error)
             previousHandler?.uncaughtException(thread,error)
         }
@@ -741,18 +755,28 @@ internal class TvBoxSpiderBridge(context: Context) {
     // Provider messages, authentication denials and initialization errors do not.
     private enum class TransportFault { PROCESS_EXITED, DISCONNECTED, TIMEOUT }
     @Volatile private var lastTransportFault: TransportFault? = null
+    private val workerDeaths = java.util.concurrent.atomic.AtomicLong()
+    private val activationRecovery = SpiderActivationRecovery { android.os.SystemClock.elapsedRealtime() }
 
     private fun recordExitDiagnosticsAsync(event: String) {
         val observedAt = System.currentTimeMillis()
         RuntimeDiagnostics.record("DETAIL", event, level = "WARN")
         cleanupScope.launch(Dispatchers.IO) {
+            // Read the old breadcrumb first, before a replacement worker can overwrite it.
+            val stage = SpiderStartupTrace.recent(app)
+            val uncaught = SpiderFailureTrace.recentUncaught(app, observedAt)
+            val lowMemory = runCatching {
+                val info = ActivityManager.MemoryInfo()
+                (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+                if (info.lowMemory) 1L else 0L
+            }.getOrDefault(-1L)
             delay(250)
             val meta = SpiderExitDiagnostics.recentMetadata(app, observedAt - 15_000L)
-            val stage = SpiderStartupTrace.recent(app)
-            if (meta != null || stage != null) {
+            if (meta != null || stage != null || uncaught != 0 || lowMemory >= 0) {
                 RuntimeDiagnostics.record(
                     "DETAIL",
                     "SPIDER_EXIT_DIAGNOSIS",
+                    "UNCAUGHT_KIND" to uncaught.toLong(), "LOW_MEMORY" to lowMemory,
                     "REASON_CODE" to (meta?.get("reason_code") ?: -1L),
                     "EXIT_STATUS" to (meta?.get("exit_status") ?: -1L),
                     level = "WARN",
@@ -867,6 +891,8 @@ internal class TvBoxSpiderBridge(context: Context) {
     /** Main-thread only: release dead registrations and reject every outstanding caller. */
     private fun invalidate(reason: String, fault: TransportFault? = null) {
         lastTransportFault = fault
+        if (fault == TransportFault.PROCESS_EXITED || fault == TransportFault.DISCONNECTED)
+            workerDeaths.incrementAndGet()
         if(pending.keys.any{it in searchRequests} || cooperativeCancels.isNotEmpty())sourceSession.revoke()
         synchronized(warmDescriptors) { warmDescriptors.clear() }
         SpiderAuthorizationUi.clear(this)
@@ -968,6 +994,31 @@ internal class TvBoxSpiderBridge(context: Context) {
             if (operation == SpiderIpc.BROWSE) {
                 val requestSiteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
                 val isSearchOnly = payload.optBoolean("searchOnly")
+                val runtimeKey = if (isSearchOnly && authority != null) {
+                    val jar = payload.optJSONObject("site")?.optString("jar").orEmpty()
+                        .ifBlank { payload.optString("defaultJar") }
+                    jar.takeIf { it.isNotBlank() }?.let { authority.configuration.toString() + ":" + SourceHealthIndex.digest(it) }
+                } else null
+                suspend fun initialize(ticket: Long): SpiderResult<JSONObject> {
+                    if (runtimeKey == null) return sendRequest(operation, payload, ticket)
+                    val wait = activationRecovery.delayBefore(runtimeKey)
+                    if (wait == null) {
+                        RuntimeDiagnostics.record("DETAIL","SPIDER_WARMUP_COOLDOWN")
+                        return SpiderResult.Failure("Spider 正在恢复，请稍后重试", workerLost = true)
+                    }
+                    if (wait > 0L) delay(wait)
+                    if (authority?.configuration != configurationEpoch.get() || !sourceSession.isCurrent(ticket))
+                        return SpiderResult.Failure("来源配置已改变，已取消旧检索")
+                    val before = workerDeaths.get()
+                    val outcome = sendRequest(operation, payload, ticket, cooperativeCancel = true)
+                    if (outcome is SpiderResult.Failure && workerDeaths.get() != before && !outcome.authorizationEnded) {
+                        val retry = activationRecovery.lost(runtimeKey)
+                        RuntimeDiagnostics.record("DETAIL","SPIDER_WARMUP_LOST","RETRY" to if (retry) 1L else 0L)
+                        return outcome.copy(workerLost = true, retryWarmup = retry)
+                    }
+                    if (outcome is SpiderResult.Ready) activationRecovery.healthy(runtimeKey)
+                    return outcome
+                }
                 // Concurrent discovery coroutines wait on requests.withLock; refreshing the
                 // live session ticket & originSecret inside the lock (still fenced by
                 // SpiderSearchAuthority configurationEpoch) prevents sibling sites from failing
@@ -1007,7 +1058,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                 }
                 if (warmAdd) {
                     val startGen = withContext(Dispatchers.Main.immediate) { generation }
-                    val result = sendRequest(operation, payload, effectiveInvocation)
+                    val result = initialize(effectiveInvocation)
                     if (result !is SpiderResult.Ready) return@withLock result
                     return@withLock withContext(Dispatchers.Main.immediate) {
                         if (startGen != generation || !sourceSession.isCurrent(effectiveInvocation)) {
@@ -1027,7 +1078,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                         ticket to generation
                     }
                 } ?: return@withLock SpiderResult.Failure("Spider 会话已结束或变化，已取消应用")
-                val result = sendRequest(operation, payload, started.first)
+                val result = initialize(started.first)
                 if (result !is SpiderResult.Ready) return@withLock result
                 return@withLock withContext(Dispatchers.Main.immediate) {
                     // Publish together with the binding generation on the same
@@ -1270,7 +1321,14 @@ internal class TvBoxSpiderBridge(context: Context) {
             .put("vipFlags", JSONArray(config.vipFlags.take(32)))
             .put("jsonParsers", SpiderIpc.jsonParsers(config.jsonParsers))
             .put("playbackParsers", SpiderIpc.playbackParsers(config.playbackParsers))
-        return when (val response = request(SpiderIpc.BROWSE, payload, invocation)) {
+        var response = request(SpiderIpc.BROWSE, payload, invocation)
+        if (searchOnly && response is SpiderResult.Failure && response.retryWarmup &&
+            kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]?.configuration == configurationEpoch.get()) {
+            // Reacquire the current ticket under requests.withLock. No obsolete film or source proof survives.
+            response = request(SpiderIpc.BROWSE, payload, sourceSession.snapshot())
+            if (response is SpiderResult.Ready) RuntimeDiagnostics.record("DETAIL", "SPIDER_WARMUP_RECOVERED")
+        }
+        return when (response) {
             is SpiderResult.Failure -> response
             is SpiderResult.Ready -> {
                 try {

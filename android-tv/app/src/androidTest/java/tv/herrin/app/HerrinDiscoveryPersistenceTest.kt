@@ -32,6 +32,29 @@ class HerrinDiscoveryPersistenceTest {
                     PlaybackLine("cms-1", "线路二", "https://video.example/three?token=private"))))))
         }, identity = identity, cacheFingerprint = SourceHealthIndex.digest(fingerprint))
 
+    @Test fun workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached() = runBlocking {
+        val name = "discovery-" + UUID.randomUUID() + ".db"
+        try {
+            repeat(2) { round ->
+                HerrinDiscoveryCache(context, name).use { store ->
+                    val nodes = listOf(node("dead") {
+                        if (round == 0) throw SourceCandidateFailure(
+                            SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED, workerLost = true)
+                        true
+                    }, node("healthy") { false })
+                    val snapshots = mutableListOf<HerrinSourceDiscovery.Snapshot>()
+                    HerrinSourceDiscovery(store).search("config", nodes, null, Mutex(), work = work) { snapshots += it }
+                    if (round == 0) {
+                        assertEquals(HerrinSourceDiscovery.Outcome.FAILED, snapshots.last().outcomes["dead"])
+                        assertEquals(HerrinSourceDiscovery.Outcome.SEARCHING,
+                            store.nodes(work)[HerrinDiscoveryCache.stableNode(nodes.first())]?.second?.outcome)
+                    } else assertEquals(setOf("dead"), snapshots.last().selectableNodeIds)
+                }
+            }
+            assertEquals(mapOf("dead" to 2, "healthy" to 1), calls)
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun restoresLayoutSelectionAndNegativeResultBeforeResumingOnlyCancelledNode() = runBlocking {
         val name = "discovery-${UUID.randomUUID()}.db"
         try {
