@@ -7,7 +7,73 @@ permissions:
   contents: read
   actions: read
 jobs:
+  tv-runtime:
+    # Read the retained emulator log without rebuilding an APK or printing raw lines.
+    if: contains(github.event.head_commit.message, '[inspect-tv-log ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Identify the completed verification run
+        id: source
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"]) as stream:
+              message = json.load(stream)["head_commit"]["message"]
+          run = re.search(r"\[inspect-tv-log ([0-9]{1,18})\]", message)
+          if not run:
+              raise SystemExit("Missing numeric run ID")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("run_id=" + run[1], file=output)
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: HERRIN-emulator-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          path: evidence/tv
+      - name: Report AndroidRuntime process and stack symbols only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          log, = Path('evidence/tv').rglob('logcat.txt')
+          rows = log.read_text(errors='replace').splitlines()
+          # Match the actual log tag. Test output can also mention the literal marker.
+          symbol = r'[a-zA-Z_$][\w.$]{0,220}'
+          fatal = re.compile(r'\s(\d+)\s+\d+\s+E\s+AndroidRuntime\s*:\s+FATAL EXCEPTION:')
+          reports = []
+          for n, row in enumerate(rows):
+              match = fatal.search(row)
+              if not match:
+                  continue
+              prefix = re.compile(r'\s' + match[1] + r'\s+\d+\s+E\s+AndroidRuntime\s*:\s+(.*)')
+              process = 'unknown'
+              types, frames = [], []
+              for line in rows[n+1:n+141]:
+                  entry = prefix.search(line)
+                  if not entry:
+                      continue
+                  body = entry[1].strip()
+                  if body.startswith('FATAL EXCEPTION:'):
+                      break
+                  owner = re.match(r'Process: ([a-zA-Z0-9_.:]{1,128}), PID:', body)
+                  if owner:
+                      process = owner[1]
+                  cause = re.match(r'(?:Caused by: )?(' + symbol + r'(?:Exception|Error|Throwable))(?::|$)', body)
+                  if cause:
+                      types.append(cause[1])
+                  frame = re.match(r'at (' + symbol + r')\((?:[\w.$-]+\.(?:kt|java):(\d+)|Native Method|Unknown Source)', body)
+                  if frame and (len(frames) < 6 or frame[1].startswith('tv.herrin.')):
+                      frames.append((frame[1], frame[2]))
+              reports.append((process, types[:8], frames[:16]))
+          print("log marker count", sum('FATAL EXCEPTION' in row for row in rows))
+          print("AndroidRuntime crashes", len(reports))
+          for process, types, frames in reports[:12]:
+              print("runtime process", process, "exception classes", types, "stack", frames)
+          PY
   inspect:
+    if: "!contains(github.event.head_commit.message, '[inspect-tv-log ')"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
