@@ -11,12 +11,20 @@ internal object PlaybackFormatRetry {
     const val HLS = "application/x-mpegURL"
     const val DASH = "application/dash+xml"
     const val MP4 = "video/mp4"
+    const val MKV = "video/x-matroska"
+    const val TS = "video/mp2t"
+    const val WEBM = "video/webm"
+    const val FLV = "video/x-flv"
 
     /** Only supported formats from a trusted source result can override URL sniffing. */
     fun declaredMime(value: String?): String? = when (value?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)) {
         "application/x-mpegurl", "application/vnd.apple.mpegurl", "hls", "m3u8" -> HLS
         "application/dash+xml", "dash", "mpd" -> DASH
         "video/mp4", "mp4" -> MP4
+        "video/x-matroska", "video/matroska", "mkv" -> MKV
+        "video/mp2t", "ts", "m2ts" -> TS
+        "video/webm", "webm" -> WEBM
+        "video/x-flv", "flv" -> FLV
         else -> null
     }
 
@@ -32,6 +40,53 @@ internal object PlaybackFormatRetry {
             path.endsWith(".m3u8") -> HLS
             path.endsWith(".mpd") -> DASH
             else -> null
+        }
+    }
+
+    /** Only ambiguous, extensionless HTTP(S) sources need a pre-play format lookup. */
+    fun needsInitialMimeProbe(uri: String): Boolean {
+        val parsed = runCatching { java.net.URI(uri) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase(java.util.Locale.ROOT)
+        if (scheme !in setOf("http", "https") || parsed.host == null || parsed.userInfo != null) return false
+        return parsed.path.orEmpty().substringAfterLast('/').let { '.' !in it }
+    }
+
+    /**
+     * One bounded metadata lookup before the first prepare, never after player failure.
+     * Keep credentials on the selected origin; do not follow redirects or inspect
+     * alternate addresses. Unsupported HEAD leaves the original format unknown.
+     * Caller must run this on IO, outside the player and Compose main thread.
+     */
+    fun probeInitialMime(uri: String, headers: Map<String, String>): String? {
+        if (!needsInitialMimeProbe(uri)) return null
+        var connection: java.net.HttpURLConnection? = null
+        return try {
+            val request = java.net.URL(uri).openConnection() as java.net.HttpURLConnection
+            connection = request
+            request.instanceFollowRedirects = false
+            request.connectTimeout = 2_000
+            request.readTimeout = 2_000
+            request.useCaches = false
+            request.requestMethod = "HEAD"
+            headers.forEach { (name, value) ->
+                if (name.lowercase(java.util.Locale.ROOT) !in
+                    setOf("range", "content-length", "transfer-encoding", "host", "connection")) {
+                    request.setRequestProperty(name, value)
+                }
+            }
+            val code = request.responseCode
+            if (code in 200..299) declaredMime(request.contentType)
+            else if (code in setOf(301, 302, 303, 307, 308)) {
+                request.getHeaderField("Location")?.let(::initialMime)
+            } else null
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } finally {
+            connection?.disconnect()
         }
     }
 

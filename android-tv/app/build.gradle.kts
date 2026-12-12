@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val herrinSourceCommit = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "rev-parse", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().takeIf { value -> value.matches(Regex("[0-9a-f]{40}")) } ?: "unknown" }
+
 android {
     namespace = "tv.herrin.app"
     compileSdk = 35
@@ -10,16 +16,41 @@ android {
         applicationId = "tv.herrin.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 72
-        versionName = "0.4.68-alpha"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
+        versionCode = 78
+        versionName = "0.4.74-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     // Compile the exact Apache-2.0 Sardine v0.9 sources instead of relying on
     // a JitPack-produced AAR. Preserve its public Java ABI and consumer rules.
     sourceSets.getByName("main").java.srcDir("../vendor/sardine-android/src/main/java")
     sourceSets.getByName("main").assets.srcDir("../vendor/sardine-android/assets")
-    buildTypes.getByName("release").proguardFiles("../vendor/sardine-android/proguard-rules.pro")
+    buildTypes {
+        getByName("release") {
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+        // R8-optimized, non-debuggable performance build signed with the standard
+        // Android debug key (no committed secrets) so TV users can upgrade in-place
+        // over debug builds and evaluate full release-grade Compose frame pacing.
+        create("perf") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release", "debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+    }
     // Live provider tests are opt-in, only compiled when explicitly requested.
     // The ordinary 113-case TV suite never downloads or executes remote Spider code.
     if (project.providers.gradleProperty("herrinLiveSourceTest").orNull == "true") {
@@ -58,6 +89,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    // Shared UI boundary only. Original engine classes are isolated until the
+    // complete kernel build and host classpath migration have passed.
+    implementation(project(":kernel-contract"))
+    // Original SpiderDialog UI is independent of native playback archives.
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.fragment:fragment:1.8.5")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("com.github.bumptech.glide:glide:4.16.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     // GPL-3.0 CatVod SDK is source-compiled in this app module to avoid
     // AGP 8.7/D8 cross-module dexing failures; source stays in its own packages.
@@ -94,10 +133,14 @@ dependencies {
     // No demo stream or unauthorized provider is bundled.
     val media3 = "1.9.4"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Authentic open-source FFmpeg audio decoder (jellyfin/jellyfin-androidx-media v1.9.0+1)
+    // enabling PCM decoding for DTS/DTS-HD/AC3/EAC3/TrueHD/FLAC and reliable variable-speed playback.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

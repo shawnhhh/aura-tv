@@ -28,6 +28,9 @@ internal class HerrinTmdbDiscovery(
 ) {
     private data class Cached(val until: Long, val entries: List<Film>)
     private val cache = ConcurrentHashMap<String, Cached>()
+    private data class WorkDocument(val until: Long, val json: String)
+    private val workDocuments = LinkedHashMap<String, WorkDocument>(16, 0.75f, true)
+    private val workLocks = Array(12) { kotlinx.coroutines.sync.Mutex() }
     private val base = "${TmdbEndpoints.PRIMARY}"
     private val safePoster = Regex("""^/[A-Za-z0-9_.-]{1,140}\.(?:jpg|jpeg|png|webp)$""")
 
@@ -95,11 +98,12 @@ internal class HerrinTmdbDiscovery(
     data class SearchPage(val films: List<Film>, val page: Int, val totalPages: Int)
 
     /** Always online; an empty response is never substituted with home/demo data. */
-    suspend fun search(query: String, token: String, page: Int = 1): SearchPage {
-        require(page in 1..500)
+    suspend fun search(query: String, token: String, page: Int = 1,
+                       searchLanguage: String = language): SearchPage {
+        require(page in 1..500 && searchLanguage.matches(Regex("[a-z]{2}-[A-Z]{2}")))
         if (query.isBlank()) return SearchPage(emptyList(), 1, 0)
         if (token.isBlank()) throw ArtworkAuthenticationFailure(401)
-        val url = base + "/search/multi?language=$language&include_adult=false&page=$page&query=" +
+        val url = base + "/search/multi?language=$searchLanguage&include_adult=false&page=$page&query=" +
             URLEncoder.encode(query.trim().take(200), "UTF-8")
         val raw = if (fetcher === NetworkArtworkFetcher) TmdbSearchTransport.load(url, token)
             else kotlinx.coroutines.runInterruptible(Dispatchers.IO) { fetcher.load(url, token) }
@@ -159,13 +163,13 @@ internal class HerrinTmdbDiscovery(
     }
     fun clearPersistent() { cache.clear(); cacheDir?.listFiles()?.forEach { it.delete() } }
 
-    /** Only call on opening Top250 rail: 13 pages, capped to EXACTLY 250. */
-    suspend fun loadTop250(token: String,
+    /** Cap background preloading to the first page; foreground may complete the list. */
+    suspend fun loadTop250(token: String, maxPages: Int = 13,
         onProgress: (HerrinTmdbShelf) -> Unit = {}): HerrinTmdbShelf {
         val section = sections.first { it.key == "top250" }
         val all = mutableListOf<Film>()
         var complete = true
-        for (page in 1..13) {
+        for (page in 1..maxPages.coerceIn(1, 13)) {
             val next = try { load(section, token, page) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { complete = false; break }
@@ -190,19 +194,96 @@ internal class HerrinTmdbDiscovery(
         if (token.isBlank()) return@withContext film
         val type = pair.first
         val id = pair.second
-        val url = base + "/" + type + "/" + id +
-            "?language=zh-CN&append_to_response=credits,external_ids"
-        val json = fetcher.load(url, token) ?: return@withContext film
-        val obj = try { JSONObject(json) } catch (_: org.json.JSONException) { return@withContext film }
-        if (obj.optInt("id") != id) return@withContext film
+        val json = officialDetails(type, id, token) ?: return@withContext film
+        val obj = JSONObject(json)
+        applyDetailed(film, type, obj, json)
+    }
+
+    suspend fun identified(type: String, id: Int, token: String): Film? = withContext(Dispatchers.IO) {
+        require(type in setOf("movie", "tv") && id > 0)
+        if(token.isBlank()) return@withContext null
+        val json = officialDetails(type, id, token) ?: return@withContext null
+        val obj = JSONObject(json)
+        obj.put("genre_ids", JSONArray().apply { val genres = obj.optJSONArray("genres") ?: JSONArray()
+            for(i in 0 until genres.length()) put(genres.getJSONObject(i).getInt("id")) })
+        val film = parsePage(JSONObject().put("results", JSONArray().put(obj)).toString(), type).singleOrNull() ?: return@withContext null
+        applyDetailed(film, type, obj, json)
+    }
+
+    private suspend fun officialDetails(type: String, id: Int, token: String): String? {
+        val key = pageKey("work-$type-$id", 1, token)
+        val lock = workLocks[(key.hashCode() and Int.MAX_VALUE) % workLocks.size]
+        lock.lock()
+        try {
+            val saved = synchronized(workDocuments) { workDocuments[key]?.takeIf { it.until > clock() } }
+            if (saved != null) {
+                RuntimeDiagnostics.record("DETAIL", "TMDB_DETAIL_CACHE_HIT", identity = "$type:$id")
+                return saved.json
+            }
+            val raw = kotlinx.coroutines.runInterruptible {
+                fetcher.load("$base/$type/$id?language=zh-CN&append_to_response=credits,external_ids", token)
+            } ?: return null
+            val root = runCatching { JSONObject(raw) }.getOrNull()?.takeIf { it.optInt("id") == id } ?: return null
+            val credits = root.optJSONObject("credits")
+            val complete = credits?.let { it.optJSONArray("cast") != null && it.optJSONArray("crew") != null } == true
+            if (complete && raw.length <= 256_000) synchronized(workDocuments) {
+                workDocuments[key] = WorkDocument(clock() + 1_800_000, raw)
+                while (workDocuments.size > 24) workDocuments.remove(workDocuments.keys.first())
+            }
+            RuntimeDiagnostics.record("DETAIL", if (complete) "TMDB_DETAIL_COMPLETE" else "TMDB_DETAIL_PARTIAL",
+                "CAST" to (credits?.optJSONArray("cast")?.length() ?: -1).toLong(), identity = "$type:$id")
+            return raw
+        } finally { lock.unlock() }
+    }
+
+    /** Candidate-only alternate names. Keep the selected localized detail separate. */
+    suspend fun identityNames(type: String, id: Int, token: String): List<String> = withContext(Dispatchers.IO) {
+        require(type in setOf("movie", "tv") && id > 0)
+        val raw = kotlinx.coroutines.runInterruptible {
+            fetcher.load("$base/$type/$id?language=zh-CN&append_to_response=alternative_titles,translations", token)
+        } ?: return@withContext emptyList()
+        val root = JSONObject(raw)
+        if (root.optInt("id") != id) return@withContext emptyList()
+        val alternate = root.optJSONObject("alternative_titles")
+        val releases = alternate?.optJSONArray(if (type == "movie") "titles" else "results")
+        val localized = root.optJSONObject("translations")?.optJSONArray("translations")
+        buildList {
+            for (i in 0 until minOf(releases?.length() ?: 0, 100))
+                releases?.optJSONObject(i)?.optString("title")?.takeIf(String::isNotBlank)?.take(120)?.let(::add)
+            for (i in 0 until minOf(localized?.length() ?: 0, 150))
+                localized?.optJSONObject(i)?.optJSONObject("data")
+                    ?.optString(if (type == "movie") "title" else "name")?.takeIf(String::isNotBlank)?.take(120)?.let(::add)
+        }.distinct()
+    }
+
+    suspend fun findImdb(id: String, type: String?, token: String): Pair<String, Int>? = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("""tt\d{7,10}""")) && (type == null || type in setOf("movie", "tv")))
+        if (token.isBlank()) return@withContext null
+        val raw = kotlinx.coroutines.runInterruptible {
+            fetcher.load("$base/find/$id?external_source=imdb_id&language=zh-CN", token)
+        } ?: return@withContext null
+        val response = JSONObject(raw)
+        (if (type == null) listOf("movie", "tv") else listOf(type)).flatMap { namespace ->
+            val choices = response.optJSONArray("${namespace}_results") ?: return@flatMap emptyList()
+            (0 until minOf(choices.length(), 20)).mapNotNull { index ->
+                choices.optJSONObject(index)?.optInt("id")?.takeIf { it > 0 }?.let { namespace to it }
+            }
+        }.distinct().singleOrNull()
+    }
+
+    private fun applyDetailed(film: Film, type: String, obj: JSONObject, json: String): Film {
         val credits = TmdbCreditsParser.parse(json, type)
         val imdbId = obj.optJSONObject("external_ids")?.optString("imdb_id")
             ?.takeIf { it.matches(Regex("""tt\d{7,10}""")) }
             ?: obj.optString("imdb_id").takeIf {
                 it.matches(Regex("""tt\d{7,10}"""))
             }
-        film.copy(
+        return film.copy(
             imdbId = imdbId ?: film.imdbId,
+            artworkUrl = obj.optString("poster_path").takeIf(safePoster::matches)
+                ?.let { "https://image.tmdb.org/t/p/w780$it" } ?: film.artworkUrl,
+            backdropUrl = obj.optString("backdrop_path").takeIf(safePoster::matches)
+                ?.let { "https://image.tmdb.org/t/p/original$it" } ?: film.backdropUrl,
             synopsis = obj.optString("overview").take(2_000).ifBlank { film.synopsis },
             actors = credits.actors.ifEmpty { film.actors },
             directors = credits.directors.ifEmpty { film.directors },

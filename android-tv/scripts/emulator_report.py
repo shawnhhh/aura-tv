@@ -2,6 +2,8 @@
 import base64
 import re
 import json
+import math
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -73,6 +75,15 @@ summary['source_recovery_evidence'] = re.findall(r'HerrinSourceRecovery[^\n]*', 
 summary['smb_evidence'] = re.findall(r'HerrinSmbEvidence[^\n]*', log)
 summary['wordmark_evidence'] = re.findall(r'HerrinWordmarkEvidence[^\n]*', log)
 summary['source_feedback_evidence'] = re.findall(r'HerrinSourceFeedback[^\n]*', log)
+summary['detail_playback_latency'] = {}
+for event in ('DISCOVERY_CACHE_LAYOUT_READY', 'DISCOVERY_LIVE_LAYOUT_READY',
+              'CLICK_TO_REQUEST', 'CLICK_TO_MEDIA_READY', 'CLICK_TO_FIRST_FRAME'):
+    times = sorted(int(value) for value in re.findall(r'HerrinPlaybackDiag[^\n]*LOOKUP ' + event + r' MS=(\d+)', log))
+    if times:
+        summary['detail_playback_latency'][event] = {
+            'samples': len(times), 'p50_ms': statistics.median(times), 'p95_ms': times[math.ceil(0.95 * len(times)) - 1]
+        }
+print('HERRIN_DETAIL_PLAYBACK_LATENCY=' + json.dumps(summary['detail_playback_latency']))
 (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2))
 lines = ['# Actual Android TV emulator results', '', f"Script exit: {summary['exit_code']}", '',
          '| Instrumentation test | Result |', '| --- | --- |']

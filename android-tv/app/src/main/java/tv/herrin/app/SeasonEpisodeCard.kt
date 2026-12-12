@@ -42,31 +42,66 @@ internal fun SeasonEpisodeCard(
     reduced: Boolean,
     modifier: Modifier = Modifier,
     onFocus: () -> Unit = {},
+    backdrop: String? = null,
     onClick: () -> Unit
+) = PlaybackOptionCard(entry.displayTitle, metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
+
+@Composable
+internal fun PlaybackOptionCard(
+    title: String, metadata: TmdbEpisodeDisplay?, backdrop: String?, position: WatchPosition?,
+    selected: Boolean, reduced: Boolean, modifier: Modifier = Modifier,
+    onFocus: () -> Unit = {}, onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val still = metadata?.stillUrl
+    val still = metadata?.stillUrl ?: backdrop
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val viewport = remember(density) { with(density) {
+        android.util.Size(276.dp.roundToPx(), 156.dp.roundToPx())
+    } }
     var image by remember(still) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(still) {
+    LaunchedEffect(still, backdrop, viewport) {
         image = still?.let { url ->
             withContext(Dispatchers.IO) {
-                runCatching { AuthorizedPosterCache(context).load(url) }.getOrNull()
+                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                kotlinx.coroutines.runInterruptible {
+                    val cache = AuthorizedPosterCache(context)
+                    val cancelled = { task?.isActive == false }
+                    cache.load(url, cancelled = cancelled, viewport = viewport) ?: backdrop?.takeIf { it != url && !cancelled() }
+                        ?.let { cache.load(it, cancelled = cancelled, viewport = viewport) }
+                }
             }
         }
     }
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused && !reduced) 1.048f else 1f,
+    val scale by animateFloatAsState(if (focused && !reduced) 1.045f else 1f,
         if (reduced) snap() else spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "season-episode-scale")
     val focusStroke by animateColorAsState(if (focused) Color.White
-        else if (selected) Color(0xFF719BCE) else Color.Transparent,
+        else if (selected) Color(0xFF60A5FA) else Color.Transparent,
         if (reduced) snap() else tween(175), label = "season-episode-stroke")
-    Column(modifier.width(276.dp).graphicsLayer {
+    val badgeText = when {
+        position != null && position.positionMs > 0L -> if (position.durationMs > 0L) {
+            "${formatSeasonClock(position.positionMs)}/${formatSeasonClock(position.durationMs)}"
+        } else {
+            formatSeasonClock(position.positionMs)
+        }
+        metadata?.runtimeMinutes != null && metadata.runtimeMinutes > 0 ->
+            formatSeasonClock(metadata.runtimeMinutes * 60_000L)
+        else -> null
+    }
+    val displayCardTitle = remember(title, metadata?.officialTitle) {
+        val official = metadata?.officialTitle?.trim().orEmpty()
+        if (official.isBlank()) title
+        else {
+            val numberOnly = Regex("""^第\s*(\d{1,3})\s*[集话]$""").matchEntire(title.trim())?.groupValues?.get(1)
+            if (numberOnly != null) "$numberOnly. $official" else "$title · $official"
+        }
+    }
+    Column(modifier.width(276.dp).padding(horizontal = 7.dp, vertical = 6.dp).graphicsLayer {
         scaleX = scale
         scaleY = scale
     }.onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
-        .border(if (focused) 2.dp else if (selected) 1.dp else 0.dp,
-            focusStroke, RoundedCornerShape(14.dp))
+        .border(2.dp, focusStroke, RoundedCornerShape(14.dp))
         .clip(RoundedCornerShape(14.dp))
         .clickable(onClick = onClick)
         .padding(4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -80,31 +115,30 @@ internal fun SeasonEpisodeCard(
             if (image == null) Text("HERRIN", fontSize = 14.sp, fontWeight = FontWeight.Light,
                 letterSpacing = 2.sp, color = Color(0xFF7791AB))
             Box(Modifier.align(Alignment.Center)
-                .size(43.dp).clip(RoundedCornerShape(24.dp))
-                .background(Color(0xB60B1525)), contentAlignment = Alignment.Center) {
-                Text("▶", color = Color.White, fontSize = 19.sp)
+                .size(40.dp).clip(RoundedCornerShape(20.dp))
+                .background(Color(0xB80B0F17)), contentAlignment = Alignment.Center) {
+                Text("▶", color = Color.White, fontSize = 17.sp)
             }
-            if (position != null) {
-                Box(Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomStart)
-                    .background(Color(0x884D657A))) {
+            if (badgeText != null) {
+                Box(Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = if (position != null && position.positionMs > 0L) 9.dp else 8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xBF000000))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Text(badgeText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (position != null && position.positionMs > 0L) {
+                Box(Modifier.fillMaxWidth().height(3.dp).align(Alignment.BottomStart)
+                    .background(Color(0x664D657A))) {
                     Box(Modifier.fillMaxWidth(position.fraction).fillMaxHeight()
-                        .background(Color(0xFFEAF2FC)))
+                        .background(Color(0xFF3B82F6)))
                 }
             }
         }
-        Text(buildString {
-            append("第").append(entry.number).append("集")
-            metadata?.officialTitle?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
-        }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
-        val durationText = metadata?.runtimeMinutes?.let { "约 $it 分钟" }
-        val progressText = position?.let {
-            "${formatSeasonClock(it.positionMs)} / ${formatSeasonClock(it.durationMs)}"
-        }
-        if (durationText != null || progressText != null) {
-            Text(listOfNotNull(durationText, progressText).joinToString("  ·  "),
-                maxLines = 1, color = Color(0xFFB7C7D9), fontSize = 12.sp)
-        }
+        Text(displayCardTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White,
+            modifier = Modifier.padding(horizontal = 2.dp))
     }
 }
 

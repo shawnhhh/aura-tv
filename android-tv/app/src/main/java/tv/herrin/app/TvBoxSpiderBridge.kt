@@ -32,7 +32,7 @@ import java.util.zip.ZipFile
  */
 internal sealed interface SpiderResult<out T> {
     data class Ready<T>(val value: T) : SpiderResult<T>
-    data class Failure(val message: String) : SpiderResult<Nothing>
+    data class Failure(val message: String, val authorizationEnded: Boolean = false) : SpiderResult<Nothing>
 }
 
 internal object SpiderVodCodec {
@@ -86,10 +86,11 @@ internal object SpiderVodCodec {
                 val episodeName = if (separator >= 0) entry.substring(0, separator).trim() else ""
                 val opaqueId = (if (separator >= 0) entry.substring(separator + 1) else entry).trim()
                 if (opaqueId.isNotEmpty() && opaqueId.length <= 2_048) {
-                    if (episodeName.isNotEmpty() && index + 1 !in episodeTitles)
-                        episodeTitles[index + 1] = episodeName.replace(Regex("<[^>]*>"), " ").take(80)
+                    val title = episodeName.replace(Regex("<[^>]*>"), " ").trim().take(80)
+                        .ifBlank { "第 ${index + 1} 集" }
+                    episodeTitles.putIfAbsent(index + 1, title)
                     episodes.getOrPut(index + 1) { mutableListOf() }.add(
-                        PlaybackLine("spider-$lineIndex", flag, opaqueId))
+                        PlaybackLine("spider-$lineIndex", flag, opaqueId, episodeTitle = title))
                 }
             }
         }
@@ -114,24 +115,24 @@ internal object SpiderVodCodec {
     fun player(json: String, allowHttp: Boolean,
                siteHeaders: Map<String, String> = emptyMap()): PlaybackResult {
         val data = JSONObject(json)
-        val options = playerUrls(data.opt("url")).mapNotNull {
-            TvBoxUrl.normalize(it, allowHttp)
-        }.distinct().take(8)
+        val options = playerUrls(data.opt("url")).mapNotNull { choice ->
+            TvBoxUrl.media(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
+        }.distinctBy(PlayerUrl::uri).take(16)
         val needsWebParser = data.optInt("parse", 0) != 0 || data.optInt("jx", 0) != 0
         val declaredMime = PlaybackFormatRetry.declaredMime(data.optString("format"))
         // Spider may mark parse=1 for a signed extensionless *media* endpoint.
         // Accept that URL only when Spider explicitly declares a Media3 media
         // format. Without that evidence, a JX webpage is not a direct stream.
-        val playable = if (!needsWebParser) options else options.filterIndexed { index, url ->
+        val candidates = if (!needsWebParser) options else options.filterIndexed { index, choice ->
+            val url = choice.uri
             val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
-            path.endsWith(".m3u8") || path.endsWith(".mp4") ||
-                path.endsWith(".mpd") ||
+            listOf(".m3u8", ".mp4", ".mpd", ".mkv", ".webm", ".m2ts", ".ts").any(path::endsWith) ||
                 NativeFongMiRoute.isNativeProxy(url) ||
                 (index == 0 && declaredMime != null)
         }
-        if (needsWebParser && playable.isEmpty())
+        if (needsWebParser && candidates.isEmpty())
             return PlaybackResult.Unavailable("PARSE_WEB_REQUIRED：此线路需要网页解析器，请切换返回直链的授权线路")
-        val uri = playable.firstOrNull()
+        val preferred = candidates.firstOrNull()
             ?: return PlaybackResult.Unavailable("PARSE_NO_MEDIA_URL：Spider 没有返回本次授权的 HTTP(S) 直链")
         val responseHeaders = TvBoxHeaderCodec.decode(
             data.optJSONObject("header") ?: data.optString("header").trim().takeIf { it.startsWith("{") }
@@ -140,14 +141,52 @@ internal object SpiderVodCodec {
         // the player result supplies no explicit headers. Avoid key-by-key
         // merging: it could accidentally forward stale authentication values.
         val headers = responseHeaders.ifEmpty { siteHeaders }
+        val originBound = hasOriginBoundHeaders(headers)
+        val best = if (needsWebParser) preferred else bestQuality(candidates, preferred, originBound)
+        val uri = best.uri
+        val alternatives = candidates.filter { it.uri != uri && (!originBound || sameMediaOrigin(uri, it.uri)) }
+            .map(PlayerUrl::uri)
+        options.forEachIndexed { index, option ->
+            RuntimeDiagnostics.record("PLAYBACK", "SPIDER_MEDIA_CANDIDATE", "ORDINAL" to index.toLong(),
+                "HEIGHT_CLAIM" to (option.height ?: -1).toLong(), "ELIGIBLE" to if (option in candidates) 1L else 0L,
+                "SELECTED" to if (option == best) 1L else 0L, "ORIGIN_BOUND_HEADERS" to if (originBound) 1L else 0L,
+                "AUTHORIZATION_HEADER" to if (headers.keys.any { it.equals("Authorization", true) }) 1L else 0L,
+                "COOKIE_HEADER" to if (headers.keys.any { it.equals("Cookie", true) }) 1L else 0L,
+                "REFERER_HEADER" to if (headers.keys.any { it.equals("Referer", true) }) 1L else 0L,
+                "USER_AGENT_HEADER" to if (headers.keys.any { it.equals("User-Agent", true) }) 1L else 0L,
+                evidence = JSONObject().put("reason", when {
+                    option !in candidates -> "UNSUPPORTED_DIRECT_FORMAT"
+                    option == best -> "SELECTED"
+                    originBound && !sameMediaOrigin(preferred.uri, option.uri) -> "ORIGIN_BOUND_CREDENTIALS"
+                    needsWebParser -> "PARSER_ORDER"
+                    option.height == null -> "NO_EXPLICIT_QUALITY"
+                    preferred.height == null && option.height < 720 -> "PREVIEW_CANNOT_REPLACE_UNKNOWN"
+                    else -> "LOWER_OR_EQUAL_QUALITY"
+                }))
+        }
+        SpiderPlaybackEvidence.quality(candidates.size, best.height)
+        val mediaKind = when {
+            NativeFongMiRoute.isNativeProxy(uri) -> "PROXY"
+            uri.substringBefore('?').lowercase(java.util.Locale.ROOT).endsWith(".m3u8") ||
+                declaredMime == PlaybackFormatRetry.HLS -> "HLS"
+            uri.substringBefore('?').lowercase(java.util.Locale.ROOT).endsWith(".mpd") ||
+                declaredMime == PlaybackFormatRetry.DASH -> "DASH"
+            else -> "DIRECT"
+        }
+        RuntimeDiagnostics.record("PLAYBACK", "SPIDER_MEDIA_SELECTED",
+            "CANDIDATE_COUNT" to candidates.size.toLong(),
+            "CLAIMED_HEIGHT" to (best.height ?: -1).toLong(),
+            "HAS_COOKIE" to if (headers.keys.any { it.equals("Cookie", true) }) 1L else 0L,
+            "HAS_REFERER" to if (headers.keys.any { it.equals("Referer", true) }) 1L else 0L,
+            evidence = JSONObject().put("mediaKind", mediaKind))
         val subtitles = subtitles(data, allowHttp)
         // These URLs are explicitly supplied by this approved player's result.
         // If no origin-specific headers are required, a dead 404/410 primary
         // must not prevent Media3 trying the next authorized backup address.
         // Authenticated results and HTTP 401/403/429 remain non-fallback.
-        val safeNotFoundFallback = playable.size > 1 && headers.isEmpty()
+        val safeNotFoundFallback = alternatives.isNotEmpty() && headers.isEmpty()
         return PlaybackResult.Ready(PlaybackMedia(uri, headers, subtitles,
-            alternateUris = playable.drop(1), allowHttpRedirects = allowHttp,
+            alternateUris = alternatives, allowHttpRedirects = allowHttp,
             declaredMime = declaredMime,
             safeNotFoundFallback = safeNotFoundFallback,
             danmakuSources = DanmakuProtocol.decodeSources(data.opt("danmaku"))))
@@ -158,7 +197,7 @@ internal object SpiderVodCodec {
         val tracks = data.optJSONArray("subs") ?: return emptyList()
         return (0 until minOf(tracks.length(), 6)).mapNotNull { index ->
             val track = tracks.optJSONObject(index) ?: return@mapNotNull null
-            val subtitleUrl = TvBoxUrl.normalize(track.optString("url"), allowHttp) ?: return@mapNotNull null
+            val subtitleUrl = TvBoxUrl.media(track.optString("url"), allowHttp) ?: return@mapNotNull null
             val format = FongMiSubtitleFormats.supportedMime(subtitleUrl, track.optString("format"))
                 ?: return@mapNotNull null
             val lang = track.optString("lang").trim().lowercase().ifBlank { "und" }
@@ -169,20 +208,84 @@ internal object SpiderVodCodec {
         }
     }
 
+    private data class PlayerUrl(val uri: String, val height: Int? = null)
+    private fun bestQuality(candidates: List<PlayerUrl>, preferred: PlayerUrl, hasHeaders: Boolean): PlayerUrl {
+        val best = candidates.asSequence().filter {
+            it.height != null && (!hasHeaders || sameMediaOrigin(preferred.uri, it.uri))
+        }.maxByOrNull { it.height ?: 0 } ?: return preferred
+        // An opaque provider default may already be the full stream. Only a
+        // clearly labelled higher-quality offer can displace it.
+        if (preferred.height == null && (best.height ?: 0) < 720) return preferred
+        return if ((best.height ?: 0) > (preferred.height ?: 0)) best else preferred
+    }
+
+    // Explicit variants may use different CDN origins. Neutral User-Agent and Referer
+    // are portable across CDN edges; Cookie, Authorization, and custom auth headers stay origin-bound.
+    fun hasOriginBoundHeaders(headers: Map<String, String>): Boolean =
+        headers.keys.any {
+            !it.equals("User-Agent", ignoreCase = true) &&
+                !it.equals("Referer", ignoreCase = true) &&
+                !it.equals("Accept", ignoreCase = true) &&
+                !it.equals("Accept-Language", ignoreCase = true)
+        }
+
+    fun parsedUrls(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): List<String> {
+        val options = playerUrls(container).mapNotNull { choice ->
+            TvBoxUrl.media(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
+        }.distinctBy(PlayerUrl::uri).take(16)
+        val preferred = options.firstOrNull() ?: return listOfNotNull(TvBoxUrl.media(fallback, allowHttp))
+        val best = bestQuality(options, preferred, hasHeaders)
+        SpiderPlaybackEvidence.quality(options.size, best.height)
+        return listOf(best.uri) + options.filter { it != best && (!hasHeaders || sameMediaOrigin(best.uri, it.uri)) }
+            .map(PlayerUrl::uri)
+    }
+    private val explicitHeight = Regex("""(?i)(?<!\d)(\d{3,4})p(?!\d)""")
+    private fun quality(label: String): Int? {
+        explicitHeight.find(label)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 100..4320 }?.let { return it }
+        HerrinFilmIdentityMatch.resolutionClaim(label)?.let { return it }
+        val normalized = label.trim().lowercase(java.util.Locale.ROOT)
+        if (normalized.isEmpty()) return null
+        return when {
+            "原画" in normalized || "原始" in normalized || "original" in normalized ||
+                "source" in normalized || "remux" in normalized -> 4320
+            "8k" in normalized || "4320" in normalized -> 4320
+            "4k" in normalized || "2160" in normalized || "uhd" in normalized || "极清" in normalized -> 2160
+            "2k" in normalized || "1440" in normalized || "qhd" in normalized -> 1440
+            "蓝光" in normalized || "bluray" in normalized || "超清" in normalized ||
+                "fhd" in normalized || "1080" in normalized -> 1080
+            "高清" in normalized || "hd" in normalized || "720" in normalized -> 720
+            "标清" in normalized || "sd" in normalized || "480" in normalized || "普清" in normalized -> 480
+            "流畅" in normalized || "极速" in normalized || "省流" in normalized ||
+                "preview" in normalized || "预览" in normalized || "低画质" in normalized ||
+                "低清" in normalized || "260" in normalized || "200" in normalized -> 260
+            else -> null
+        }
+    }
+
+    private fun sameMediaOrigin(first: String, second: String): Boolean = runCatching {
+        val primary = java.net.URI(first)
+        val candidate = java.net.URI(second)
+        primary.scheme.equals(candidate.scheme, true) &&
+            primary.rawAuthority.equals(candidate.rawAuthority, true)
+    }.getOrDefault(false)
+
     /** FongMi CatVod permits a URL string, alternating label/URL pairs, or Url.values. */
-    private fun playerUrls(raw: Any?): List<String> = when (raw) {
-        is String -> listOf(raw)
-        // Some CatVod spiders return [url] or [url1, url2] instead of
-        // [qualityLabel, url] pairs. Safe URL normalization below discards labels.
-        is JSONArray -> (0 until minOf(raw.length(), 32)).map { raw.optString(it) }
+    private fun playerUrls(raw: Any?): List<PlayerUrl> = when (raw) {
+        is String -> listOf(PlayerUrl(raw))
+        is JSONArray -> (0 until minOf(raw.length(), 32)).map { index ->
+            val previous = raw.optString(index - 1)
+            // An unlabelled URL array is also valid. Never interpret a quality
+            // marker in the preceding URL's path/query as this URL's label.
+            val label = previous.takeUnless { it.contains("://") || it.startsWith("//") }
+            PlayerUrl(raw.optString(index), label?.let(::quality))
+        }
         is JSONObject -> {
             val choices = raw.optJSONArray("values") ?: JSONArray()
-            val urls = (0 until minOf(choices.length(), 20)).mapNotNull {
-                choices.optJSONObject(it)?.optString("v")
+            val urls = (0 until minOf(choices.length(), 20)).map { index ->
+                choices.optJSONObject(index)?.let { PlayerUrl(it.optString("v"), quality(it.optString("n"))) }
             }
             val selected = raw.optInt("position", 0)
-            if (selected in urls.indices) listOf(urls[selected]) + urls.filterIndexed { i, _ -> i != selected }
-            else urls
+            (listOfNotNull(urls.getOrNull(selected)) + urls.filterIndexed { i, _ -> i != selected }.filterNotNull())
         }
         else -> emptyList()
     }
@@ -269,6 +372,10 @@ internal object SpiderNativeLibraryPlan {
 internal object SpiderJarCache {
     private const val MAX_JAR_BYTES = 16 * 1024 * 1024
     private val md5Pattern = Regex("[0-9a-fA-F]{32}")
+    private data class VerifiedJar(val file: File, val length: Long, val lastModified: Long, val md5: String)
+    private data class VerifiedNative(val jarLength: Long, val jarLastModified: Long, val target: File?, val targetLength: Long)
+    private val jarMemo = java.util.concurrent.ConcurrentHashMap<String, VerifiedJar>()
+    private val nativeMemo = java.util.concurrent.ConcurrentHashMap<String, VerifiedNative>()
 
     fun obtain(context: Context, spec: String): File {
         val fragments = spec.split(";md5;", limit = 2)
@@ -281,8 +388,19 @@ internal object SpiderJarCache {
         val folder = File(context.codeCacheDir, "herrin-spider")
         check(folder.isDirectory || folder.mkdirs()) { "无法创建 Spider 缓存目录" }
         val destination = File(folder, "$md5.jar")
+        jarMemo[md5]?.let { cached ->
+            if (cached.file.absolutePath == destination.absolutePath &&
+                destination.isFile &&
+                destination.length() == cached.length &&
+                destination.lastModified() == cached.lastModified &&
+                cached.md5 == md5) {
+                return destination
+            }
+            jarMemo.remove(md5)
+        }
         if (destination.isFile && validJar(destination, md5)) {
             check(destination.setReadOnly()) { "无法保护 Spider 缓存文件" }
+            jarMemo[md5] = VerifiedJar(destination, destination.length(), destination.lastModified(), md5)
             return destination
         }
         val temporary = File(folder, "$md5.download")
@@ -317,8 +435,8 @@ internal object SpiderJarCache {
             check(isDexArchive(temporary)) { "Spider 文件不是包含 classes.dex 的 ZIP/APK" }
             if (destination.exists() && !destination.delete()) error("无法替换旧 Spider 缓存")
             check(temporary.renameTo(destination)) { "无法保存 Spider 缓存" }
-            // Android 14+ requires dynamically loaded DEX/APKs be read-only.
             check(destination.setReadOnly()) { "无法保护 Spider 缓存文件" }
+            jarMemo[md5] = VerifiedJar(destination, destination.length(), destination.lastModified(), md5)
             return destination
         } finally {
             connection.disconnect()
@@ -349,8 +467,21 @@ internal object SpiderJarCache {
         val abi = SpiderRuntimeCompat.processAbi().orEmpty()
         val entryName = SpiderNativeLibraryPlan.assetForAbi(abi)
             ?: return null // Never feed ARM machine code to an x86 emulator.
+        val memoKey = "${jar.absolutePath}:$abi"
+        nativeMemo[memoKey]?.let { cached ->
+            if (jar.isFile && jar.length() == cached.jarLength && jar.lastModified() == cached.jarLastModified) {
+                val target = cached.target
+                if (target == null || (target.isFile && target.length() == cached.targetLength && target.canRead())) {
+                    return target
+                }
+            }
+            nativeMemo.remove(memoKey)
+        }
         return ZipFile(jar).use { zip ->
-            val entry = zip.getEntry(entryName) ?: return@use null
+            val entry = zip.getEntry(entryName) ?: run {
+                nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), null, 0L)
+                return@use null
+            }
             require(entry.size in 1..(512 * 1024L)) { "Spider native library size invalid" }
             val folder = File(context.codeCacheDir, "herrin-spider-native/${jar.nameWithoutExtension}")
             check(folder.isDirectory || folder.mkdirs()) { "无法创建 Spider native 缓存" }
@@ -358,7 +489,10 @@ internal object SpiderJarCache {
             // An equal-size stale/corrupted cache must not bypass the verified JAR.
             val expectedHash = zip.getInputStream(entry).use(::sha256)
             if (target.length() == entry.size && target.canRead() &&
-                target.inputStream().use(::sha256).contentEquals(expectedHash)) return@use target
+                target.inputStream().use(::sha256).contentEquals(expectedHash)) {
+                nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), target, target.length())
+                return@use target
+            }
             val tmp = File(folder, "${target.name}.tmp")
             zip.getInputStream(entry).use { input ->
                 FileOutputStream(tmp).use { output ->
@@ -373,6 +507,7 @@ internal object SpiderJarCache {
             check(target.inputStream().use(::sha256).contentEquals(expectedHash)) {
                 "Spider native library integrity mismatch"
             }
+            nativeMemo[memoKey] = VerifiedNative(jar.length(), jar.lastModified(), target, target.length())
             target
         }
     }
@@ -428,8 +563,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     private var activeGrant: String? = null
     private var localOriginSecret = java.util.UUID.randomUUID().toString()
     private data class JarRuntime(val jar: String, val secret: String, val loader: DexClassLoader,
-        val staticOrigins: List<NativeFongMiProxy.StaticOrigin>)
+        val staticOrigins: List<NativeFongMiProxy.StaticOrigin>, val sharedProxy: NativeFongMiProxy)
     private var jarRuntime: JarRuntime? = null
+    private val warmPool = SpiderWarmPool()
     private var active: Spider? = null
     private var activeKey: String? = null
     private var activeSiteKey: String? = null
@@ -444,12 +580,33 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     private var activeNativeProxy: NativeFongMiProxy? = null
     private var activeNetworkTrace: AutoCloseable? = null
 
-    private data class RetiredResources(val spider: Spider?, val http: SpiderHttpSessionHost?,
-            val runtime: FongMiScriptRuntimes?, val proxies: List<NativeFongMiProxy>, val networkTrace: AutoCloseable?) {
-        fun release() = SpiderRuntimeCompat.cleanup(
-            proxies.map { proxy -> { proxy.close() } } + listOf(
-                { SpiderRuntimeCompat.dispose(spider) }, { runtime?.close(); Unit },
-                { http?.clear(); Unit }, { networkTrace?.close(); Unit }))
+    private data class RetiredResources(
+        val slots: List<SpiderWarmPool.SiteSlot>,
+        val fallbackSpider: Spider?,
+        val fallbackHttp: SpiderHttpSessionHost?,
+        val fallbackRuntime: FongMiScriptRuntimes?,
+        val proxies: List<NativeFongMiProxy>,
+        val fallbackTrace: AutoCloseable?
+    ) {
+        fun release() {
+            val tasks = mutableListOf<() -> Unit>()
+            proxies.forEach { proxy -> tasks += { proxy.close() } }
+            val slotSpiders = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Spider, Boolean>())
+            slots.forEach { slot ->
+                slotSpiders.add(slot.spider)
+                tasks += { SpiderRuntimeCompat.dispose(slot.spider) }
+                tasks += { slot.scriptRuntime?.close(); Unit }
+                tasks += { slot.httpHost.clear(); Unit }
+                tasks += { slot.networkTrace?.close(); Unit }
+            }
+            if (fallbackSpider != null && fallbackSpider !in slotSpiders) {
+                tasks += { SpiderRuntimeCompat.dispose(fallbackSpider) }
+            }
+            if (slots.none { it.scriptRuntime === fallbackRuntime }) tasks += { fallbackRuntime?.close(); Unit }
+            if (slots.none { it.httpHost === fallbackHttp }) tasks += { fallbackHttp?.clear(); Unit }
+            if (slots.none { it.networkTrace === fallbackTrace }) tasks += { fallbackTrace?.close(); Unit }
+            SpiderRuntimeCompat.cleanup(tasks)
+        }
     }
 
     private fun checkOpen(ticket: Long) = synchronized(lifecycle) {
@@ -457,43 +614,112 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         if (Thread.currentThread().isInterrupted) throw CancellationException("Spider 操作已取消")
     }
 
-    private fun installProxy(ticket: Long, proxy: NativeFongMiProxy) = synchronized(lifecycle) {
+    private fun installProxy(ticket: Long, proxy: NativeFongMiProxy, initializing: Boolean = true) = synchronized(lifecycle) {
         checkOpen(ticket)
         proxy.setDiagnostic(object : NativeFongMiProxy.Diagnostic {
             override fun httpResponse(status: Int, range: Boolean) {
+                SpiderProxyDiagnostics.response(context, status, range)
                 HerrinPlaybackDiagnosticJournal.record("PROXY", "HTTP_RESPONSE", "STATUS=$status")
                 if (range) HerrinPlaybackDiagnosticJournal.record("PROXY", "RANGE_REQUEST")
             }
-            override fun failure(code: String) { SpiderProxyDiagnostics.failure(context, code) }
+            override fun failure(code: String) {
+                HerrinPlaybackDiagnosticJournal.record("PROXY", code)
+                SpiderProxyDiagnostics.failure(context, code)
+            }
         })
         proxy.setManifestResolver(SpiderManifestReference(diagnostic = { code -> SpiderProxyDiagnostics.failure(context, code) }))
-        initializingProxy = proxy
+        if (initializing) initializingProxy = proxy
         CatVodProxy.set(proxy.port(), proxy.sessionToken())
     }
 
-    private fun publish(ticket: Long, spider: Spider, key: String, site: TvBoxSite,
-            http: SpiderHttpSessionHost, proxy: NativeFongMiProxy,
-            loader: DexClassLoader? = null, runtime: FongMiScriptRuntimes? = null) = synchronized(lifecycle) {
-        checkOpen(ticket)
-        active = spider
-        activeKey = key
-        activeSiteKey = site.key
-        activeHttpHost = http
-        activeNativeProxy = proxy
-        activeDexLoader = loader
-        activeScriptRuntime = runtime
+    private fun publishSlotLocked(slot: SpiderWarmPool.SiteSlot) {
+        active = slot.spider
+        activeKey = slot.key.sessionKey
+        activeSiteKey = slot.site.key
+        activeHttpHost = slot.httpHost
+        activeNativeProxy = slot.proxy
+        activeDexLoader = slot.loader
+        activeScriptRuntime = slot.scriptRuntime
+        activeNetworkTrace = slot.networkTrace
+        activeVipFlags = slot.vipFlags
+        activeJsonParsers = slot.jsonParsers
+        activePlaybackParsers = slot.playbackParsers
+        activeSiteHeaders = slot.siteHeaders
+        activeSiteClick = slot.siteClick
+        activeAuthority = slot.authority
+        activeGrant = slot.key.originSecret
         initializingProxy = null
+        CatVodProxy.set(slot.proxy.port(), slot.proxy.sessionToken())
+    }
+
+    private fun sameSiteConfig(a: TvBoxSite, b: TvBoxSite): Boolean =
+        a.key == b.key && a.spiderApi == b.spiderApi && a.scriptApi == b.scriptApi &&
+            a.jar == b.jar && a.extension == b.extension && a.headers == b.headers && a.click == b.click
+
+    fun hasWarmSite(siteKey: String): Boolean = synchronized(lifecycle) {
+        val grant = activeGrant ?: localOriginSecret
+        warmPool.findBySite(siteKey, grant) != null
+    }
+
+    fun activateWarmSiteForIpc(siteKey: String): Boolean = synchronized(lifecycle) {
+        val grant = activeGrant ?: localOriginSecret
+        val slot = warmPool.findBySite(siteKey, grant) ?: return@synchronized false
+        publishSlotLocked(slot)
+        RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = siteKey,
+            evidence = JSONObject().put("poolSize", warmPool.size()))
+        true
+    }
+
+    internal data class SearchExecutionResult(
+        val films: List<Film>,
+        val rawCount: Int,
+        val quick: Boolean
+    )
+
+    /**
+     * Executes searchContent directly against a site's warmed Spider slot without
+     * mutating the global active slot, enabling safe bounded concurrent searches.
+     */
+    fun searchWarmSiteBlocking(site: TvBoxSite, query: String): SpiderResult<SearchExecutionResult> {
+        val keyword = query.trim().take(120)
+        if (keyword.length < 2) return SpiderResult.Failure("搜索关键词太短")
+        val slot = synchronized(lifecycle) {
+            val grant = activeGrant ?: localOriginSecret
+            warmPool.findBySite(site.key, grant)
+        } ?: return SpiderResult.Failure("Spider 站点尚未就绪")
+        return try {
+            val invocation = SpiderSearchInvocation.execute(site.quickSearch == 1 && site.searchable != 0) { quick ->
+                slot.spider.searchContent(keyword, quick)
+            }
+            val response = invocation.body
+            SpiderSearchTrace.record(context, slot.spider, site, keyword.length, invocation)
+            val root = SpiderVodCodec.searchRoot(response)
+            val films = SpiderVodCodec.listing(response, site).map(slot.authority::sign)
+            val rawCount = root.getJSONArray("list").length()
+            DiscoveryProtocolTrace.record(
+                site.key,
+                if (invocation.quick) "SPIDER_SEARCH_QUICK" else "SPIDER_SEARCH_FALSE",
+                rawCount,
+                films.size,
+                keyword
+            )
+            SpiderResult.Ready(SearchExecutionResult(films, rawCount, invocation.quick))
+        } catch (exception: Exception) {
+            SpiderResult.Failure("Spider 站点执行失败：" + SpiderFailureDetails.message(exception))
+        } catch (error: LinkageError) {
+            SpiderResult.Failure("Spider 插件不兼容：" + SpiderFailureDetails.message(error))
+        }
     }
 
     /** A late factory owns its locals, never a newer session's global bridge. */
-    private fun discardProxy(proxy: NativeFongMiProxy) {
+    private fun discardProxy(proxy: NativeFongMiProxy, closeProxy: Boolean = true) {
         synchronized(lifecycle) {
             if (initializingProxy === proxy) {
                 initializingProxy = null
-                CatVodProxy.set(-1, "")
+                if (closeProxy) CatVodProxy.set(-1, "")
             }
         }
-        proxy.close()
+        if (closeProxy) proxy.close()
     }
 
     private suspend fun <T> attempt(block: () -> T): SpiderResult<T> = try {
@@ -532,23 +758,50 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         val jar = site.jar ?: config.spiderJar
         if (spiderApi != null && jar == null) error("配置没有 Spider JAR")
         val key = SpiderRuntimeCompat.sessionKey(jar.orEmpty(), site)
+        val slotKey = SpiderWarmPool.SlotKey(key, originSecret)
         val (ticket, reused, retired) = synchronized(lifecycle) {
             checkOpen(invocation)
-            if (scriptApi != null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret)
-                jarRuntime = null
-            if (key == activeKey && activeGrant == originSecret && active != null) Triple(epoch, active, null)
-            else {
+            val grantChanged = activeGrant != null && activeGrant != originSecret
+            if (grantChanged) {
                 val previous = detachLocked()
-                Triple(epoch, null, previous)
+                return@synchronized Triple(epoch, null, previous)
+            }
+            if (scriptApi != null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret) {
+                jarRuntime = null
+            }
+            if (key == activeKey && activeGrant == originSecret && active != null) {
+                activeVipFlags = config.vipFlags.take(32)
+                activeJsonParsers = config.jsonParsers.take(16)
+                activePlaybackParsers = config.playbackParsers.take(24)
+                RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = site.key,
+                    evidence = JSONObject().put("poolSize", warmPool.size()))
+                HerrinPlaybackDiagnosticJournal.record("SPIDER", "INITIALIZE_REUSED")
+                Triple(epoch, active, null)
+            } else {
+                val cachedSlot = warmPool.get(slotKey)?.takeIf { sameSiteConfig(it.site, site) }
+                if (cachedSlot != null) {
+                    cachedSlot.vipFlags = config.vipFlags.take(32)
+                    cachedSlot.jsonParsers = config.jsonParsers.take(16)
+                    cachedSlot.playbackParsers = config.playbackParsers.take(24)
+                    cachedSlot.siteHeaders = site.headers
+                    cachedSlot.siteClick = site.click
+                    publishSlotLocked(cachedSlot)
+                    RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_REUSED", identity = site.key,
+                        evidence = JSONObject().put("poolSize", warmPool.size()))
+                    HerrinPlaybackDiagnosticJournal.record("SPIDER", "INITIALIZE_REUSED")
+                    Triple(epoch, cachedSlot.spider, null)
+                } else {
+                    Triple(epoch, null, null)
+                }
             }
         }
         retired?.release()
         checkOpen(ticket)
         val spider = reused ?: run {
-            synchronized(lifecycle) { checkOpen(ticket); activeNetworkTrace=SpiderNetworkTrace.start(context) }
+            val networkTrace = synchronized(lifecycle) { checkOpen(ticket); SpiderNetworkTrace.start(context) }
             if (scriptApi != null) {
                 Runtime.set(context.applicationContext)
-                Runtime.setActivity { SpiderNetworkTrace.event("ACTIVITY_REQUEST_UNAVAILABLE"); null }
+                Runtime.setActivity(SpiderRuntimeActivityHost::activity)
                 val host = SpiderHttpSessionHost()
                 val runtime = FongMiScriptRuntimes(context)
                 try {
@@ -556,39 +809,59 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     val localProxy = NativeFongMiProxy(site.key, { params ->
                         synchronized(created) { created.proxy(params) }
                     }, null)
+                    var evicted: SpiderWarmPool.SiteSlot? = null
                     try {
-                        installProxy(ticket, localProxy)
+                        installProxy(ticket, localProxy, initializing = true)
                         checkOpen(ticket)
                         initialize { created.init(context, site.extension) }
-                        publish(ticket, created, key, site, host, localProxy, runtime = runtime)
+                        val slot = SpiderWarmPool.SiteSlot(
+                            key = slotKey,
+                            site = site,
+                            jar = null,
+                            spider = created,
+                            authority = SpiderFilmAuthority(site.key, key, originSecret),
+                            httpHost = host,
+                            proxy = localProxy,
+                            ownsProxy = true,
+                            scriptRuntime = runtime,
+                            networkTrace = networkTrace,
+                            vipFlags = config.vipFlags.take(32),
+                            jsonParsers = config.jsonParsers.take(16),
+                            playbackParsers = config.playbackParsers.take(24),
+                            siteHeaders = site.headers,
+                            siteClick = site.click
+                        )
+                        synchronized(lifecycle) {
+                            checkOpen(ticket)
+                            evicted = warmPool.put(slot)
+                            publishSlotLocked(slot)
+                        }
+                        evicted?.release(closeProxy = true)
+                        RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_INIT", identity = site.key,
+                            evidence = JSONObject().put("poolSize", warmPool.size()))
                         created
                     } catch (error: Throwable) {
                         SpiderRuntimeCompat.cleanup(listOf(
-                            { discardProxy(localProxy) }, { SpiderRuntimeCompat.dispose(created) }))
+                            { discardProxy(localProxy, closeProxy = true) }, { SpiderRuntimeCompat.dispose(created) }))
                         throw error
                     }
                 } catch (error: Throwable) {
                     runtime.close()
                     host.clear()
+                    networkTrace?.close()
                     throw error
                 }
             } else {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.DOWNLOAD)
             val file = SpiderJarCache.obtain(context, jar!!)
             checkOpen(ticket)
-            // One ephemeral cookie jar per active site; never shared across source changes.
+            // One ephemeral cookie jar per site slot; never shared across sites.
             val httpHost = SpiderHttpSessionHost()
             Runtime.set(context.applicationContext)
-            // An isolated Service cannot provide the foreground Activity from
-            // the main process. Do not pretend the Application is an Activity.
-            Runtime.setActivity { SpiderNetworkTrace.event("ACTIVITY_REQUEST_UNAVAILABLE"); null }
-            Runtime.setToast { text ->
-                SpiderNetworkTrace.event(if(listOf("登录","扫码","授权").any(text::contains)) "PLUGIN_AUTH_NOTIFICATION" else "PLUGIN_NOTIFICATION")
-            }
+            // Obtain an operation-owned real window in this same :spider process.
+            // The foreground main Activity approves its launch; no Activity crosses Binder.
+            Runtime.setActivity(SpiderRuntimeActivityHost::activity)
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.NATIVE)
-            // Extract ABI-matched JNI only to the DEX search directory. FongMi's
-            // JarLoader does NOT eagerly System.load() an arbitrary JAR asset;
-            // its own Init or Spider may decide when to load native code.
             val native = SpiderJarCache.nativeLibrary(context, file)
             val nativeFolder = SpiderRuntimeCompat.nativeDirectory(context, file)
                 ?: native?.parentFile
@@ -597,24 +870,28 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             val loader = cached?.loader ?: DexClassLoader(file.absolutePath, file.parentFile!!.absolutePath,
                 nativeFolder?.absolutePath ?: file.parentFile!!.absolutePath,
                 RuntimeModule.getSpiderClassLoader())
-            // FongMi's server exists before JAR Init.init(Context). Bootstrap
-            // hooks may obtain a static proxy URL during initialization.
             val created = java.util.concurrent.atomic.AtomicReference<Spider>()
-            val staticProxyMethod = runCatching {
-                loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java)
-            }.getOrNull()?.takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) }
-            val staticCallback = staticProxyMethod?.let { method ->
-                NativeFongMiProxy.SpiderCallback { params ->
-                    SpiderProxyDiagnostics.observe(context) { method.invoke(null, params) as? Array<Any?> }
-                }
-            }
-            val localProxy = NativeFongMiProxy(site.key, { params ->
+            val callback = NativeFongMiProxy.SpiderCallback { params ->
                 SpiderProxyDiagnostics.observe(context) { created.get()?.proxy(params) }
-            }, staticCallback)
+            }
+            val sharedFromCache = cached?.sharedProxy
+            val ownsProxy = sharedFromCache == null
+            val localProxy = sharedFromCache ?: run {
+                val staticProxyMethod = runCatching {
+                    loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java)
+                }.getOrNull()?.takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+                val staticCallback = staticProxyMethod?.let { method ->
+                    NativeFongMiProxy.SpiderCallback { params ->
+                        SpiderProxyDiagnostics.observe(context) { method.invoke(null, params) as? Array<Any?> }
+                    }
+                }
+                NativeFongMiProxy(site.key, callback, staticCallback)
+            }
             try {
-                if (cached != null && localProxy.hasStaticHandler())
-                    localProxy.inheritStaticOrigins(cached.staticOrigins)
-                installProxy(ticket, localProxy)
+                if (sharedFromCache != null) {
+                    sharedFromCache.registerSite(site.key, callback)
+                }
+                installProxy(ticket, localProxy, initializing = ownsProxy)
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.INITIALIZER)
                 val initFailure = if (cached != null) null else runCatching {
                     val initializer = loader.loadClass("com.github.catvod.spider.Init")
@@ -626,7 +903,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 checkOpen(ticket)
                 synchronized(lifecycle) {
                     checkOpen(ticket)
-                    jarRuntime = JarRuntime(jar, originSecret, loader, localProxy.staticOrigins())
+                    if (jarRuntime == null || jarRuntime?.jar != jar || jarRuntime?.secret != originSecret) {
+                        jarRuntime = JarRuntime(jar, originSecret, loader, localProxy.staticOrigins(), localProxy)
+                    }
                 }
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.CONSTRUCT)
                 val spiderClass = loader.loadClass("com.github.catvod.spider.${spiderApi!!.removePrefix("csp_")}")
@@ -640,11 +919,40 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
                 checkOpen(ticket)
                 initialize { spiderInstance.init(context, site.extension) }
-                publish(ticket, spiderInstance, key, site, httpHost, localProxy, loader = loader)
+                val slot = SpiderWarmPool.SiteSlot(
+                    key = slotKey,
+                    site = site,
+                    jar = jar,
+                    spider = spiderInstance,
+                    authority = SpiderFilmAuthority(site.key, key, originSecret),
+                    httpHost = httpHost,
+                    proxy = localProxy,
+                    ownsProxy = ownsProxy,
+                    loader = loader,
+                    networkTrace = networkTrace,
+                    vipFlags = config.vipFlags.take(32),
+                    jsonParsers = config.jsonParsers.take(16),
+                    playbackParsers = config.playbackParsers.take(24),
+                    siteHeaders = site.headers,
+                    siteClick = site.click
+                )
+                var evicted: SpiderWarmPool.SiteSlot? = null
+                synchronized(lifecycle) {
+                    checkOpen(ticket)
+                    evicted = warmPool.put(slot)
+                    publishSlotLocked(slot)
+                }
+                evicted?.let { oldSlot ->
+                    val closeEvictedProxy = oldSlot.ownsProxy && oldSlot.proxy !== localProxy
+                    oldSlot.release(closeProxy = closeEvictedProxy)
+                }
+                RuntimeDiagnostics.record("SPIDER", "SPIDER_RUNTIME_INIT", identity = site.key,
+                    evidence = JSONObject().put("poolSize", warmPool.size()))
                 spiderInstance
             } catch (error: Throwable) {
-                SpiderRuntimeCompat.cleanup(listOf({ discardProxy(localProxy) },
-                    { SpiderRuntimeCompat.dispose(created.get()) }, { httpHost.clear() }))
+                if (sharedFromCache != null) sharedFromCache.unregisterSite(site.key)
+                SpiderRuntimeCompat.cleanup(listOf({ discardProxy(localProxy, closeProxy = ownsProxy) },
+                    { SpiderRuntimeCompat.dispose(created.get()) }, { httpHost.clear() }, { networkTrace?.close(); Unit }))
                 throw error
             }
             }
@@ -716,8 +1024,11 @@ internal class TvBoxSpiderWorker(private val context: Context) {
      * runBlocking inside the Spider worker's interruptible thread: cancellation
      * must reach ParseJob.stop() and browser teardown when a line is switched.
      */
-    private suspend fun <T> attemptPlayback(block: suspend () -> T): SpiderResult<T> = try {
-        withTimeoutOrNull(150_000L) {
+    private suspend fun <T> attemptPlayback(foreground: Boolean, block: suspend () -> T): SpiderResult<T> = try {
+        // The foreground service supervises the parsing and authorization phases
+        // separately. An ordinary playback deadline must not revoke an active QR.
+        if (foreground) SpiderResult.Ready(withContext(Dispatchers.IO) { block() })
+        else withTimeoutOrNull(150_000L) {
             SpiderResult.Ready(withContext(Dispatchers.IO) { block() })
         } ?: run {
             close()
@@ -726,66 +1037,107 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (exception: Exception) {
+        SpiderPlaybackEvidence.workerFailure(exception)
         SpiderResult.Failure("Spider ${SpiderFailureDetails.message(exception)}")
     } catch (error: LinkageError) {
+        SpiderPlaybackEvidence.workerFailure(error)
         SpiderResult.Failure("Spider ${SpiderFailureDetails.message(error)}")
     }
 
-    suspend fun play(film: Film, episode: Int, line: String, allowHttp: Boolean): PlaybackResult {
-        val attemptResult = attemptPlayback {
+    private suspend fun resolvePlayerRaw(
+        raw: String?, spider: Spider, selected: PlaybackLine,
+        siteKey: String, localProxy: NativeFongMiProxy, allowHttp: Boolean
+    ): PlaybackResult {
+        SpiderPlaybackEvidence.structure(raw.orEmpty())
+        HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_RECEIVED", "EMPTY=${if (raw.isNullOrBlank()) 1 else 0}")
+        if (raw.isNullOrBlank()) {
+            return PlaybackResult.Unavailable("PARSE_NO_MEDIA_URL：Spider 没有返回本次授权的 HTTP(S) 直链")
+        }
+        // Pass the original CatVod proxy operation to the selected site's
+        // authorized Java Spider. No old do= whitelist or second loopback.
+        val nativeContent = NativeFongMiRoute.playerContent(raw, siteKey, localProxy)
+            ?: run {
+                val reason = NativeFongMiRoute.rejection(raw, siteKey, localProxy)
+                SpiderPlaybackEvidence.rejection(reason)
+                SpiderPlaybackEvidence.routeShape(NativeFongMiRoute.routeShape(raw, localProxy))
+                return PlaybackResult.Unavailable(when (reason) {
+                    "INVALID_JSON" -> "PARSE_INVALID_JSON：Spider 播放结果格式错误"
+                    "NO_MEDIA" -> "PARSE_NO_MEDIA_URL：该版本未返回播放地址，请核对来源授权"
+                    "INVALID_SHAPE" -> "PARSE_INVALID_RESULT：播放结果结构无效"
+                    "UNSUPPORTED_URL", "URL_LIMIT" -> "PARSE_INVALID_URL：播放地址格式无效"
+                    else -> "NATIVE_PROXY_ROUTE_REJECTED：本机代理无法接受本次线路（$reason）"
+                })
+            }
+        val shape = NativeFongMiRoute.routeShape(raw, localProxy)
+        if (shape.endsWith("_PROXY_SUFFIX") || shape == "ENCODED")
+            SpiderPlaybackEvidence.routeShape("BOUND_$shape")
+        val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
+                context = context,
+                playerContent = nativeContent,
+                flag = selected.title,
+                jsonParsers = activeJsonParsers,
+                allowHttp = allowHttp,
+                siteHeaders = activeSiteHeaders,
+                playbackParsers = activePlaybackParsers,
+                loader = activeDexLoader,
+                siteClick = activeSiteClick,
+                vipFlags = activeVipFlags,
+                videoCheck = if (spider.manualVideoCheck()) spider::isVideoFormat else null,
+                normalizeMedia = { url ->
+                    NativeFongMiRoute.url(url, siteKey, localProxy)
+                }) }
+        return when (resolved) {
+            is PlaybackResult.Ready -> {
+                val primary = NativeFongMiRoute.url(resolved.media.uri, siteKey, localProxy)
+                if (primary == null) PlaybackResult.Unavailable(
+                    "FongMi 解析后的媒体代理不属于已授权站点（NATIVE_PROXY_ROUTE_REJECTED）")
+                else {
+                    val alternates = resolved.media.alternateUris.mapNotNull {
+                        NativeFongMiRoute.url(it, siteKey, localProxy)
+                    }.filter { it != primary }.distinct()
+                    PlaybackResult.Ready(resolved.media.copy(
+                        uri = primary, alternateUris = alternates))
+                }
+            }
+            is PlaybackResult.Unavailable -> resolved
+        }
+    }
+
+    suspend fun play(film: Film, episode: Int, line: String, allowHttp: Boolean,
+                     foregroundPlayback: Boolean = false): PlaybackResult {
+        val attemptResult = attemptPlayback(foregroundPlayback) {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.PLAYER)
             val spider = active ?: error("站点 Spider 尚未加载")
             val owner = activeAuthority ?: error("Spider 来源授权已失效")
             owner.requireFilm(film)
             val selected = film.playbackEpisodes.firstOrNull { it.number == episode }
                 ?.lines?.firstOrNull { it.id == line } ?: error("未找到 Spider 播放线路")
-            // CatVod Spider.playerContent is synchronous and may block in network
-            // or plugin code. Keep it interruptible without wrapping the later
-            // suspending ParseJob in runBlocking (which breaks cancellation).
-            val raw = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") { runInterruptible(Dispatchers.IO) {
-                HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
-                spider.playerContent(selected.title, selected.uri, activeVipFlags)
-            } }
-            SpiderPlaybackEvidence.structure(raw)
-            HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_RECEIVED", "EMPTY=${if (raw.isNullOrBlank()) 1 else 0}")
             val siteKey = activeSiteKey.orEmpty()
             val localProxy = activeNativeProxy
                 ?: return@attemptPlayback PlaybackResult.Unavailable(
                     "FongMi 原生 Spider 代理未启动（NATIVE_PROXY_NOT_RUNNING）")
-            // Pass the original CatVod proxy operation to the selected site's
-            // authorized Java Spider. No old do= whitelist or second loopback.
-            val nativeContent = NativeFongMiRoute.playerContent(raw, siteKey, localProxy)
-                ?: return@attemptPlayback PlaybackResult.Unavailable(
-                    "FongMi 原生代理拒绝了跨站点或过期的线路（NATIVE_PROXY_ROUTE_REJECTED）")
-            val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
-                    context = context,
-                    playerContent = nativeContent,
-                    flag = selected.title,
-                    jsonParsers = activeJsonParsers,
-                    allowHttp = allowHttp,
-                    siteHeaders = activeSiteHeaders,
-                    playbackParsers = activePlaybackParsers,
-                    loader = activeDexLoader,
-                    siteClick = activeSiteClick,
-                    vipFlags = activeVipFlags,
-                    videoCheck = if (spider.manualVideoCheck()) spider::isVideoFormat else null,
-                    normalizeMedia = { url ->
-                        NativeFongMiRoute.url(url, siteKey, localProxy)
-                    }) }
-            val healthy = when (resolved) {
-                is PlaybackResult.Ready -> {
-                    val primary = NativeFongMiRoute.url(resolved.media.uri, siteKey, localProxy)
-                    if (primary == null) PlaybackResult.Unavailable(
-                        "FongMi 解析后的媒体代理不属于已授权站点（NATIVE_PROXY_ROUTE_REJECTED）")
-                    else {
-                        val alternates = resolved.media.alternateUris.mapNotNull {
-                            NativeFongMiRoute.url(it, siteKey, localProxy)
-                        }.filter { it != primary }.distinct()
-                        PlaybackResult.Ready(resolved.media.copy(
-                            uri = primary, alternateUris = alternates))
-                    }
+            // CatVod Spider.playerContent is synchronous and may block in network
+            // or plugin code. Keep it interruptible without wrapping the later
+            // suspending ParseJob in runBlocking (which breaks cancellation).
+            suspend fun invokePlayerContent(): String? = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") {
+                runInterruptible(Dispatchers.IO) {
+                    // Legacy providers may call getActivity from their own main-thread
+                    // callback. Attach the real host before entering playerContent, but
+                    // only for explicitly admitted foreground playback.
+                    if (foregroundPlayback && SpiderRuntimeActivityHost.activity() == null)
+                        error("播放授权窗口无法打开，请重试")
+                    SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
+                    HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
+                    SpiderPlaybackEvidence.enteringContent()
+                    spider.playerContent(selected.title, selected.uri, activeVipFlags)
                 }
-                is PlaybackResult.Unavailable -> resolved
+            }
+            val firstRaw = invokePlayerContent()
+            var healthy = resolvePlayerRaw(firstRaw, spider, selected, siteKey, localProxy, allowHttp)
+            if (foregroundPlayback && healthy is PlaybackResult.Unavailable &&
+                runInterruptible(Dispatchers.IO) { SpiderRuntimeActivityHost.awaitLegacyDialogIfShown() }) {
+                val secondRaw = invokePlayerContent()
+                healthy = resolvePlayerRaw(secondRaw, spider, selected, siteKey, localProxy, allowHttp)
             }
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
             if (healthy is PlaybackResult.Ready) healthy.copy(media = healthy.media.copy(
@@ -797,12 +1149,13 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         }
     }
 
-    /**
-     * The IPC host retains only its approved source descriptor. Leaving playback
-     * releases media and credential sessions; the next operation re-browses that
-     * descriptor to create a new Spider/proxy instead of reusing expired URLs.
-     */
-    fun releasePlayback() = close()
+    /** Revoke the outgoing media capability without disposing the authorized source. */
+    fun releasePlayback() = synchronized(lifecycle) {
+        activeNativeProxy?.let { proxy ->
+            CatVodProxy.set(proxy.port(), proxy.renewPlaybackCapability())
+            HerrinPlaybackDiagnosticJournal.record("PROXY", "SESSION_ROTATED")
+        }
+    }
 
     fun close() = synchronized(lifecycle) {
         jarRuntime = null
@@ -813,8 +1166,12 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     /** Detach atomically; never hold the lifecycle monitor across plugin code. */
     private fun detachLocked(): RetiredResources {
         epoch++
-        val retired = RetiredResources(active, activeHttpHost, activeScriptRuntime,
-            listOfNotNull(activeNativeProxy, initializingProxy).distinct(), activeNetworkTrace)
+        val slots = warmPool.drainAll()
+        val allProxies = (listOfNotNull(activeNativeProxy, initializingProxy, jarRuntime?.sharedProxy) +
+            slots.map { it.proxy }).distinct()
+        val retired = RetiredResources(slots, active, activeHttpHost, activeScriptRuntime,
+            allProxies, activeNetworkTrace)
+        jarRuntime = null
         initializingProxy = null
         activeNetworkTrace = null
         activeNativeProxy = null

@@ -14,18 +14,19 @@ import java.util.Locale
  * The UI must never infer a video URL or playable episode from TMDB metadata.
  */
 internal enum class HerrinSourceTier { PERSONAL, TVBOX }
-internal enum class HerrinSourceType { NAS, CLOUD, TVBOX_CMS, TVBOX_SPIDER }
+internal enum class HerrinSourceType { NAS, TVBOX_CMS, TVBOX_SPIDER }
 
 internal data class HerrinFilmIdentity(
-    val tmdbId: Int,
+    val tmdbId: Int?,
     val mediaType: String,
     val names: List<String>,
     val year: Int?,
     val season: Int? = null,
-    val episode: Int? = null
+    val episode: Int? = null,
+    val personalWorkKey: String? = null
 ) {
     init {
-        require(tmdbId > 0 && mediaType in setOf("movie", "tv"))
+        require((tmdbId == null || tmdbId > 0) && mediaType in setOf("movie", "tv"))
         require(names.any { it.isNotBlank() })
     }
 }
@@ -43,7 +44,7 @@ internal data class HerrinSourceMovie(
     val hdrClaim: Boolean = false
 ) {
     val tier: HerrinSourceTier get() =
-        if (sourceType in setOf(HerrinSourceType.NAS, HerrinSourceType.CLOUD))
+        if (sourceType in setOf(HerrinSourceType.NAS))
             HerrinSourceTier.PERSONAL else HerrinSourceTier.TVBOX
 }
 
@@ -56,7 +57,10 @@ internal interface HerrinFilmSource {
 
 /** Personal adapters share one source router, playlist builder and existing FongMi player. */
 internal interface HerrinPersonalSource:HerrinFilmSource {
+    val displayName: String get() = if (type == HerrinSourceType.NAS) "NAS" else "云盘"
+    val discoveryFingerprint: String get() = SourceHealthIndex.digest(id)
     fun playback(offer:HerrinSourceMovie):PlaybackResult
+    fun episodeMedia(offer: HerrinSourceMovie): PlaybackResult = playback(offer)
 }
 
 internal data class HerrinFilmLookupResult(
@@ -67,8 +71,8 @@ internal data class HerrinFilmLookupResult(
 )
 
 /**
- * Strict source priority: NAS -> cloud WebDAV -> TVBox CMS/approved Spider.
- * A cloud "4K" filename cannot outrank a verified NAS 1080p resource.
+ * Strict priority: SMB/WebDAV personal storage -> preferred TVBox -> other approved sources.
+ * Filename quality claims never establish successful decoding.
  * Within a source tier, quality labels only break ties between matches.
  */
 internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, private val preferredSourceId: String? = null,
@@ -76,7 +80,7 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
     init { require(validationBudgetMs in 1..17_000L) }
     /**
      * Verify actual resource usability before accepting a priority tier.
-     * If every matched NAS/cloud offer is unusable, continue to TVBox.
+     * If every matched SMB/WebDAV offer is unusable, continue to TVBox.
      * For TVBox a verifier can try multiple candidates' details/episode lists.
      */
     suspend fun find(
@@ -89,16 +93,19 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
         if (streaming) return firstVerified(identity,health,onEvent,accept)
         val errors = linkedMapOf<String, String>()
         val searched = mutableListOf<String>()
+        val preferred = sources.firstOrNull { it.id == preferredSourceId &&
+            it.type in listOf(HerrinSourceType.TVBOX_CMS, HerrinSourceType.TVBOX_SPIDER) }
         val sourceStages = listOf(
-            listOf(HerrinSourceType.NAS),
-            listOf(HerrinSourceType.CLOUD),
-            listOf(HerrinSourceType.TVBOX_CMS, HerrinSourceType.TVBOX_SPIDER)
+            sources.filter { it.type == HerrinSourceType.NAS },
+            listOfNotNull(preferred),
+            sources.filter { it.type in listOf(HerrinSourceType.TVBOX_CMS, HerrinSourceType.TVBOX_SPIDER) && it !== preferred }
         )
         for (stage in sourceStages) {
-            val tier = if (stage.first() == HerrinSourceType.TVBOX_CMS)
+            if (stage.isEmpty()) continue
+            val tier = if (stage.first().type in listOf(HerrinSourceType.TVBOX_CMS, HerrinSourceType.TVBOX_SPIDER))
                 HerrinSourceTier.TVBOX else HerrinSourceTier.PERSONAL
             val results = mutableListOf<HerrinSourceMovie>()
-            val stageSources = sources.filter { it.type in stage }.distinctBy { it.id }.take(16)
+            val stageSources = stage.distinctBy { it.id }.take(16)
             suspend fun fetch(source: HerrinFilmSource): Pair<List<HerrinSourceMovie>, String?> {
                 return try {
                     val matches = withTimeoutOrNull(6_000L) { source.search(identity) }
@@ -165,7 +172,6 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
             it.type in listOf(HerrinSourceType.TVBOX_CMS, HerrinSourceType.TVBOX_SPIDER) }
         val stages = listOf(
             sources.filter { it.type == HerrinSourceType.NAS },
-            sources.filter { it.type == HerrinSourceType.CLOUD },
             listOfNotNull(preferred),
             sources.filter { it.type == HerrinSourceType.TVBOX_CMS && it !== preferred },
             sources.filter { it.type == HerrinSourceType.TVBOX_SPIDER && it !== preferred })
@@ -221,7 +227,7 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
             val providers = stage.distinctBy { it.id }.filter { isPreferred || health?.eligible(it.id) != false }
                 .let { if (isPreferred) it else it.sortedByDescending { source -> health?.rank(source.id) ?: 0 } }.take(100)
             val type = providers.firstOrNull()?.type ?: continue
-            val tier = if (type in listOf(HerrinSourceType.NAS, HerrinSourceType.CLOUD)) HerrinSourceTier.PERSONAL else HerrinSourceTier.TVBOX
+            val tier = if (type in listOf(HerrinSourceType.NAS)) HerrinSourceTier.PERSONAL else HerrinSourceTier.TVBOX
             val accepted = if (type == HerrinSourceType.TVBOX_CMS && !isPreferred) coroutineScope {
                 val channel = kotlinx.coroutines.channels.Channel<Found>(4)
                 val gate = kotlinx.coroutines.sync.Semaphore(4)
@@ -259,18 +265,48 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
 }
 
 internal object HerrinFilmIdentityMatch {
+    private val trailingSeason = Regex(
+        "(?i)(?:[\\s·._-]*)(?:第[一二三四五六七八九十百\\d]+(?:[-~至][一二三四五六七八九十百\\d]+)?[季部]|全[一二三四五六七八九十百\\d]+季|\\d+[-~至]\\d+季|season\\s*\\d+(?:\\s*[-~]\\s*\\d+)?|s0?\\d+(?:\\s*[-~]\\s*s?0?\\d+)?)$"
+    )
+
+    internal fun stripTrailingSeason(raw: String): String {
+        val cleaned = ArtworkTitle.searchQuery(raw).replace(trailingSeason, "").trim()
+        return cleaned.ifBlank { raw }
+    }
+
+    internal fun hasTrailingSeason(raw: String): Boolean =
+        trailingSeason.containsMatchIn(ArtworkTitle.searchQuery(raw))
+
     fun matches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
-        if (request.mediaType != offer.mediaType) return false
+        if (offer.mediaType.isNotBlank() && request.mediaType != offer.mediaType) return false
         if (request.season != null && offer.season != null && request.season != offer.season) return false
         if (request.episode != null && offer.episode != null && request.episode != offer.episode) return false
         val requested = request.names.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        val offered = (listOf(offer.film.title) + offer.titleAliases)
-            .map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        if (requested.intersect(offered).isEmpty()) return false
+        val rawOffered = listOf(offer.film.title) + offer.titleAliases
+        val offered = rawOffered.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
+        var matchedBySeasonStrip = false
+        if (requested.intersect(offered).isEmpty()) {
+            if (request.mediaType == "tv" && request.season == null) {
+                val strippedOffered = rawOffered
+                    .filter(::hasTrailingSeason)
+                    .map { ArtworkTitle.normalize(stripTrailingSeason(it)) }
+                    .filter(String::isNotBlank)
+                    .toSet()
+                if (requested.intersect(strippedOffered).isEmpty()) return false
+                matchedBySeasonStrip = true
+            } else return false
+        }
         val requestedYear = request.year
         val sourceYear = offer.film.year.toIntOrNull()
-        if (requestedYear != null && sourceYear != null &&
-            kotlin.math.abs(requestedYear - sourceYear) > 1) return false
+        if (requestedYear != null && sourceYear != null) {
+            val yearOk = if (request.mediaType == "tv" && request.season == null &&
+                (matchedBySeasonStrip || rawOffered.any(::hasTrailingSeason))) {
+                sourceYear in (requestedYear - 1)..(requestedYear + 15)
+            } else {
+                kotlin.math.abs(requestedYear - sourceYear) <= 1
+            }
+            if (!yearOk) return false
+        }
         return true
     }
 

@@ -13,7 +13,12 @@ internal object FongMiSubtitleFormats {
 
     /** Only real published Media3 subtitle decoders; URL validation stays at the source boundary. */
     fun supportedMime(url: String, declared: String?): String? {
-        val mime = declared.orEmpty().trim().lowercase(java.util.Locale.ROOT)
+        val mime = declared.orEmpty().substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+        when (mime) {
+            "srt", "subrip" -> return "application/x-subrip"
+            "vtt", "webvtt" -> return "text/vtt"
+            "ssa", "ass" -> return "text/x-ssa"
+        }
         if (mime in setOf("text/vtt", "application/x-subrip", "text/x-ssa", "application/ttml+xml")) return mime
         if (mime.isNotEmpty() && mime != "application/octet-stream") return null
         val path = url.substringBefore('?').substringBefore('#').lowercase(java.util.Locale.ROOT)

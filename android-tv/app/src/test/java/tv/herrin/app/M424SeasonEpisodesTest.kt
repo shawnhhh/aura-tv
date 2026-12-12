@@ -9,6 +9,47 @@ class M424SeasonEpisodesTest {
     private fun line(id: String, title: String = "高清", path: String = id) =
         PlaybackLine(id, title, "https://legal.example.test/$path.m3u8")
 
+    @Test fun switchingProviderOrLineRetainsCoordinatesWithoutReusingAnotherProvidersIndex() {
+        val before = listOf(PlaybackEpisode(31, "S03E10", listOf(line("old"))))
+        val after = listOf(
+            PlaybackEpisode(1, "S03E01", listOf(line("first"))),
+            PlaybackEpisode(2, "S03E10", listOf(line("matching"))),
+            PlaybackEpisode(10, "S02E10", listOf(line("first"))))
+        val previous = DetailPlaybackSelection.route(before, 31, "old")
+        assertEquals(2, DetailPlaybackSelection.select(after, previous)?.episode?.number)
+        assertEquals("matching", DetailPlaybackSelection.select(after, previous)?.line?.id)
+        val forced = DetailPlaybackSelection.select(after, previous, line = "first")
+        assertEquals(1, forced?.episode?.number)
+        assertEquals("first", forced?.line?.id)
+        assertEquals(1, DetailPlaybackSelection.select(after, previous, movie = true)?.episode?.number)
+        assertTrue(DetailPlaybackSelection.isMovie(film(emptyList(), "tmdb-movie-22").copy(category = "动漫")))
+        assertFalse(DetailPlaybackSelection.isMovie(film(emptyList(), "tmdb-tv-22").copy(category = "动漫")))
+    }
+
+    @Test fun unresolvedEpisodeStillHasItsOwnOriginalPlayableRoute() {
+        val original = film(listOf(
+            PlaybackEpisode(10, "S03E10", listOf(line("main"))),
+            PlaybackEpisode(2, "S03E02", listOf(line("main"))),
+            PlaybackEpisode(33, "特别篇", listOf(line("unmapped")))
+        ))
+        val layout = SeasonEpisodes.fromFilm(original, allowSingleSeason = true, includeUnmapped = true)!!
+        assertEquals(listOf(2,10), layout.sections.first().episodes.map { it.number })
+        val extra = layout.sections.last().episodes.single()
+        assertEquals("特别篇", extra.displayTitle)
+        assertEquals(PlaybackRequest(original.id, 33, "unmapped"), SeasonPlayback.resolve(original, extra, extra.lines.single()))
+    }
+
+    @Test fun filteredDisplayCopyResolvesOnlyWhileTheExactSourceLineStillExists() {
+        val lane = line("owned")
+        val source = PlaybackEpisode(441, "S04E02", listOf(lane, line("other")))
+        val original = film(listOf(source))
+        val display = source.copy(lines = listOf(lane))
+        val entry = SeasonEpisode(4, 2, display, display.lines)
+        assertEquals(PlaybackRequest(original.id, 441, "owned"), SeasonPlayback.resolve(original, entry, lane))
+        val changed = original.copy(playbackEpisodes = listOf(source.copy(lines = listOf(line("owned", path = "changed")))))
+        assertNull(SeasonPlayback.resolve(changed, entry, lane))
+    }
+
     @Test fun acceptsThreeStrictExplicitSeasonEpisodeFormatsWithoutChangingSourceIndex() {
         val original = film(listOf(
             PlaybackEpisode(41, "S02E05", listOf(line("a"))),
@@ -99,6 +140,23 @@ class M424SeasonEpisodesTest {
         val request = SeasonPlayback.target(original, entry, entry.preferredLine("backup-2"))
         assertEquals(PlaybackRequest("source-film-32", 9, "backup-2"), request)
         assertTrue(LicensedPlaybackResolver.resolve(original, request.episode, request.line) is PlaybackResult.Ready)
+    }
+
+    @Test fun sameEpisodeVariantsFromDifferentSourcePositionsRetainTheirExactRequests() {
+        val fullHd = line("1080", "高清", "s2e1-original")
+        val uhd = line("2160", "原画", "s2e1-version")
+        val original = film(listOf(
+            PlaybackEpisode(6, "S02E01", listOf(fullHd)),
+            PlaybackEpisode(36, "S02E01", listOf(uhd)),
+            PlaybackEpisode(47, "S03E01", listOf(line("next-season")))))
+        val seasons = requireNotNull(SeasonEpisodes.fromFilm(original))
+        val entry = requireNotNull(seasons.find(2, 1))
+        assertEquals(listOf(1), seasons.sections.first().episodes.map { it.number })
+        assertEquals(listOf(fullHd, uhd), entry.lines)
+        assertEquals(PlaybackRequest(original.id, 6, fullHd.id), SeasonPlayback.target(original, entry, fullHd))
+        assertEquals(PlaybackRequest(original.id, 36, uhd.id), SeasonPlayback.target(original, entry, uhd))
+        assertTrue(entry.contains(36, uhd.id))
+        assertFalse(entry.contains(6, uhd.id))
     }
 
     @Test fun realTvBoxCmsMergedPlaylistKeepsSeasonSpecificAddresses() {

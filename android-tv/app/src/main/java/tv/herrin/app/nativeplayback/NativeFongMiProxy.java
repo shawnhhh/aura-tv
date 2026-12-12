@@ -38,10 +38,16 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     public void setManifestResolver(ManifestResolver resolver) { manifestResolver = resolver; }
 
     private final String siteKey;
-    private final String token;
+    private volatile String token;
     private final SpiderCallback siteProxy;
     private final SpiderCallback staticJarProxy;
+    private final java.util.concurrent.ConcurrentHashMap<String, SpiderCallback> siteProxies =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private volatile java.util.List<StaticOrigin> inheritedStaticOrigins = java.util.List.of();
+    // Init may cache a site-free URL before the first play. Its origin is
+    // evidence for reminting inside this exact approved JAR, not a valid
+    // HTTP capability after playback release.
+    private final StaticOrigin initialStaticOrigin;
 
     /** In-memory capabilities issued by this exact approved JAR/grant, never URLs from config. */
     public static final class StaticOrigin {
@@ -65,6 +71,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     boolean ownsRetiredStaticOrigin(int port, String supplied) {
         if (staticJarProxy == null || supplied == null) return false;
+        if (initialStaticOrigin != null && initialStaticOrigin.port == port && MessageDigest.isEqual(
+                initialStaticOrigin.token.getBytes(StandardCharsets.US_ASCII),
+                supplied.getBytes(StandardCharsets.US_ASCII))) return true;
         for (StaticOrigin origin : inheritedStaticOrigins) {
             if (origin.port == port && MessageDigest.isEqual(
                     origin.token.getBytes(StandardCharsets.US_ASCII),
@@ -81,21 +90,49 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         this.siteKey = siteKey;
         this.siteProxy = siteProxy;
         this.staticJarProxy = staticJarProxy;
-        byte[] secret = new byte[24];
-        new SecureRandom().nextBytes(secret);
-        this.token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        this.siteProxies.put(siteKey, siteProxy);
+        renewPlaybackCapability();
         start(SOCKET_READ_TIMEOUT, true);
+        initialStaticOrigin = staticJarProxy == null ? null : new StaticOrigin(port(), token);
+    }
+
+    public void registerSite(String key, SpiderCallback callback) {
+        if (key == null || key.trim().isEmpty() || key.length() > 128 || callback == null) {
+            throw new IllegalArgumentException("Approved Spider site required");
+        }
+        siteProxies.put(key, callback);
+    }
+
+    public void unregisterSite(String key) {
+        if (key != null && !siteKey.equals(key)) {
+            siteProxies.remove(key);
+        }
+    }
+
+    public boolean hasSite(String key) {
+        return key != null && siteProxies.containsKey(key);
     }
 
     public int port() { return getListeningPort(); }
     public String sessionToken() { return token; }
+    public synchronized String renewPlaybackCapability() {
+        byte[] secret = new byte[24];
+        new SecureRandom().nextBytes(secret);
+        diagnosticBudget.set(16);
+        token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        return token;
+    }
     public boolean hasStaticHandler() { return staticJarProxy != null; }
     public String baseUrl() {
         return "http://127.0.0.1:" + port() + "/proxy?session=" + token;
     }
     public String siteUrl() {
+        return siteUrl(siteKey);
+    }
+    public String siteUrl(String targetSiteKey) {
+        String effective = (targetSiteKey != null && !targetSiteKey.isBlank()) ? targetSiteKey : siteKey;
         return baseUrl() + "&do=jar&siteKey=" +
-            URLEncoder.encode(siteKey, StandardCharsets.UTF_8);
+            URLEncoder.encode(effective, StandardCharsets.UTF_8);
     }
 
     public interface Diagnostic {
@@ -114,7 +151,40 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             try { sink.httpResponse(response.getStatus().getRequestStatus(), session.getHeaders().containsKey("range")); }
             catch (RuntimeException ignored) { /* Diagnostics cannot alter the media response. */ }
         }
+        int status = response.getStatus().getRequestStatus();
+        if (session.getMethod() == Method.HEAD || status == 204 || status == 304) {
+            try {
+                return new HeadersOnly(response);
+            } finally {
+                try { response.close(); }
+                catch (IOException ignored) { diagnosticFailure("PROXY_BODY_CLOSE"); }
+            }
+        }
         return response;
+    }
+
+    // NanoHTTPD 2.3.1 disables chunk framing on HEAD but still writes the
+    // InputStream. Leftover MP4 bytes then become the next HTTP status line
+    // on this connection. Do not read the stream, gzip it or advertise -1/0
+    // as the size of an unknown representation. Keep GET/Range streaming intact.
+    private static final class HeadersOnly extends Response {
+        private static final String[] METADATA = {
+            "Accept-Ranges", "Content-Range", "Content-Encoding", "Content-Language",
+            "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Expires",
+            "Vary", "Location", "Retry-After", "X-TV-Proxy-Error", "X-TV-Proxy-Origin"
+        };
+        HeadersOnly(Response original) {
+            super(original.getStatus(), original.getMimeType(), new ByteArrayInputStream(new byte[0]), 0);
+            for (String name : METADATA) {
+                String value = original.getHeader(name);
+                if (value != null && value.indexOf('\r') < 0 && value.indexOf('\n') < 0)
+                    addHeader(name, value);
+            }
+        }
+        @Override public void setGzipEncoding(boolean enabled) { super.setGzipEncoding(false); }
+        @Override protected long sendContentLengthHeaderIfNotAlreadyPresent(java.io.PrintWriter out, long size) {
+            return 0L;
+        }
     }
 
     private void diagnosticFailure(String code) {
@@ -135,30 +205,81 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         }
         Map<String, String> params = new LinkedHashMap<>(session.getParms());
         String supplied = params.remove("session");
-        if (!validToken(supplied)) return error(Response.Status.FORBIDDEN);
+        int nestedQuestion = supplied != null ? supplied.indexOf('?') : -1;
+        if (nestedQuestion > 0) {
+            String candidateToken = supplied.substring(0, nestedQuestion);
+            if (validToken(candidateToken)) {
+                String appended = supplied.substring(nestedQuestion + 1);
+                supplied = candidateToken;
+                if (!appended.isEmpty()) {
+                    int eq = appended.indexOf('=');
+                    String extraKey = eq >= 0 ? appended.substring(0, eq) : appended;
+                    String extraVal = eq >= 0 ? appended.substring(eq + 1) : "";
+                    if (!extraKey.isEmpty() && !"session".equals(extraKey) && !params.containsKey(extraKey)) {
+                        params.put(extraKey, extraVal);
+                    }
+                }
+            }
+        }
+        if (!validToken(supplied)) {
+            diagnosticFailure("SESSION_REJECTED");
+            return error(Response.Status.FORBIDDEN);
+        }
         String selectedSite = params.get("siteKey");
-        if (selectedSite != null && !siteKey.equals(selectedSite)) {
+        if (selectedSite != null && !siteProxies.containsKey(selectedSite)) {
             return error(Response.Status.FORBIDDEN);
         }
         if ("/health".equals(path)) {
-            if (!siteKey.equals(selectedSite)) return error(Response.Status.FORBIDDEN);
+            if (selectedSite == null || !siteProxies.containsKey(selectedSite)) return error(Response.Status.FORBIDDEN);
             return NanoHTTPD.newFixedLengthResponse(Response.Status.NO_CONTENT, "text/plain", "");
         }
-        SpiderCallback callback = selectedSite == null ? staticJarProxy : siteProxy;
+        SpiderCallback callback = selectedSite == null ? staticJarProxy : siteProxies.get(selectedSite);
         if (callback == null) return error(Response.Status.FORBIDDEN);
         // FongMi forwards HTTP headers as Spider arguments, but host auth
         // cannot be overridden by a forged header.
         for (Map.Entry<String, String> header : session.getHeaders().entrySet()) {
             if (!header.getKey().equalsIgnoreCase("session") &&
                 !header.getKey().equalsIgnoreCase("siteKey")) {
-                params.put(header.getKey(), header.getValue());
+                // Never let the localhost Host/Connection or a forged do header
+                // replace an upstream authority or the selected operation.
+                String key = header.getKey().toLowerCase(java.util.Locale.ROOT);
+                if (key.equals("host") || key.equals("connection") || key.equals("do") ||
+                    key.equals("remote-addr") || key.equals("http-client-ip")) continue;
+                if (key.equals("range")) params.put(key, header.getValue());
+                else params.putIfAbsent(key, header.getValue());
             }
         }
         try {
-            return fromUpstreamResponse(rewriteHls(callback.proxy(params), session.getHeaders()));
+            String requestSite = selectedSite != null ? selectedSite : siteKey;
+            Object[] upstream;
+            try {
+                upstream = callback.proxy(params);
+            } catch (IOException transientFailure) {
+                // Retry once on stale pooled upstream socket / transient reset for idempotent GET/HEAD.
+                upstream = callback.proxy(new LinkedHashMap<>(params));
+            }
+            if (upstream == null || upstream.length == 0) diagnosticFailure("CALLBACK_EMPTY");
+            else if (upstream[0] instanceof Integer status && status >= 400)
+                diagnosticFailure("CALLBACK_HTTP_" + (status <= 599 ? status : 0));
+            else if (upstream[0] instanceof Response raw && raw.getStatus().getRequestStatus() >= 400)
+                diagnosticFailure("CALLBACK_RESPONSE_ERROR");
+            else if (!(upstream[0] instanceof Response) && (upstream.length < 3 || !(upstream[0] instanceof Integer)))
+                diagnosticFailure("CALLBACK_INVALID_SHAPE");
+            Object[] response = rewriteHls(upstream, session.getHeaders(), supplied,
+                session.getMethod() == Method.HEAD, requestSite);
+            if (!validToken(supplied)) {
+                // An in-flight callback must not return a playlist signed for the new player.
+                if (response != null && response.length > 2 && response[2] instanceof InputStream input)
+                    input.close();
+                if (response != null && response.length > 0 && response[0] instanceof Response raw)
+                    raw.close();
+                return error(Response.Status.FORBIDDEN);
+            }
+            return fromUpstreamResponse(response);
         } catch (Throwable failure) {
             // Never disclose plugin URLs, credentials or stack traces on wire.
             diagnosticFailure("PROXY_CALLBACK_OR_REWRITE_FAILED");
+            diagnosticFailure("CALLBACK_" + NativeFongMiRoute.healthFailure(failure).name());
             return error(BAD_GATEWAY);
         }
     }
@@ -171,29 +292,68 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     /**
      * FongMi's fixed-port aliases inside an HLS manifest must use the current
-     * private Spider session. Inspect only status-200 playlist bytes and leave
-     * binary MP4/TS, partial responses and compressed streams untouched.
+     * private Spider session. Inspect only status-200 playlist/error bytes and
+     * leave binary MP4/MKV/TS media untouched, while rejecting disguised error
+     * pages (HTML/JSON/XML/empty) before Media3 hits a 3003 parsing error.
      */
-    private Object[] rewriteHls(Object[] response, Map<String, String> headers) throws Exception {
-        if (response == null || response.length < 3 ||
+    private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability,
+                                boolean isHead, String activeSiteKey) throws Exception {
+        if (response != null && response.length >= 3 && response[1] == null && response[2] instanceof InputStream) {
+            response = response.clone();
+            response[1] = "application/octet-stream";
+        }
+        if (isHead || response == null || response.length < 3 ||
             !(response[0] instanceof Integer) || ((Integer) response[0]) != 200 ||
             !(response[1] instanceof String) || !(response[2] instanceof InputStream)) {
             return response;
         }
-        if (response.length > 3 && response[3] instanceof Map) {
-            for (Object header : ((Map<?, ?>) response[3]).keySet()) {
-                if ("content-encoding".equalsIgnoreCase(String.valueOf(header))) {
-                    return response;
+        String mime = ((String) response[1]).toLowerCase(java.util.Locale.ROOT);
+        boolean declared = mime.contains("mpegurl") || mime.contains("m3u8");
+        boolean gzipped = false;
+        Map<?, ?> rawHeaders = response.length > 3 && response[3] instanceof Map ? (Map<?, ?>) response[3] : null;
+        if (rawHeaders != null) {
+            for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+                if ("content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey())) &&
+                    String.valueOf(entry.getValue()).toLowerCase(java.util.Locale.ROOT).contains("gzip")) {
+                    gzipped = true;
                 }
             }
         }
-        String mime = ((String) response[1]).toLowerCase(java.util.Locale.ROOT);
-        boolean declared = mime.contains("mpegurl") || mime.contains("m3u8");
-        // A UTF-8 BOM precedes #EXTM3U in some generic-MIME Spider streams.
-        // Peek at most 10 bytes, then unread all bytes for binary responses.
-        PushbackInputStream probe = new PushbackInputStream((InputStream) response[2], 10);
-        byte[] signature = "#EXTM3U".getBytes(StandardCharsets.US_ASCII);
-        byte[] first = new byte[10];
+        if (gzipped) {
+            if (!declared && !mime.startsWith("text/") && !mime.contains("json") && !mime.contains("xml")) {
+                return response;
+            }
+            InputStream sourceStream = (InputStream) response[2];
+            ByteArrayOutputStream rawOut = new ByteArrayOutputStream();
+            try (java.util.zip.GZIPInputStream gunzip = new java.util.zip.GZIPInputStream(sourceStream)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = gunzip.read(buf)) != -1) {
+                    if (rawOut.size() + n > NativeFongMiHls.MAX_MANIFEST_BYTES) {
+                        diagnosticFailure("HLS_MANIFEST_SIZE_LIMIT");
+                        throw new IOException("Gzipped manifest exceeded safe size");
+                    }
+                    rawOut.write(buf, 0, n);
+                }
+            }
+            Object[] copy = response.clone();
+            copy[2] = new ByteArrayInputStream(rawOut.toByteArray());
+            if (rawHeaders != null) {
+                Map<Object, Object> cleaned = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+                    if (!"content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey()))) {
+                        cleaned.put(entry.getKey(), entry.getValue());
+                    }
+                }
+                copy[3] = cleaned;
+            }
+            return rewriteHls(copy, headers, capability, false, activeSiteKey);
+        }
+        // Peek up to 512 bytes so leading whitespace/BOM or error envelopes are
+        // classified accurately without consuming binary MP4/MKV/TS streams.
+        final int peekLimit = 512;
+        PushbackInputStream probe = new PushbackInputStream((InputStream) response[2], peekLimit);
+        byte[] first = new byte[peekLimit];
         int count = 0;
         while (count < first.length) {
             int bytes;
@@ -206,17 +366,52 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             if (bytes <= 0) break;
             count += bytes;
         }
-        if (count > 0) probe.unread(first, 0, count);
-        int offset = count >= 3 && first[0] == (byte) 0xEF &&
-            first[1] == (byte) 0xBB && first[2] == (byte) 0xBF ? 3 : 0;
-        boolean identified = count - offset >= signature.length;
-        for (int i = 0; i < signature.length && identified; i++) {
-            if (first[offset + i] != signature[i]) identified = false;
+        if (count == 0) {
+            probe.close();
+            diagnosticFailure("PROXY_BODY_EMPTY");
+            throw new IOException("Proxy upstream returned empty 200 body");
         }
-        if (!declared && !identified) {
+        probe.unread(first, 0, count);
+        if (looksLikeBinaryContainer(first, count)) {
             Object[] copy = response.clone();
             copy[2] = probe;
             return copy;
+        }
+        int offset = count >= 3 && first[0] == (byte) 0xEF &&
+            first[1] == (byte) 0xBB && first[2] == (byte) 0xBF ? 3 : 0;
+        while (offset < count && (first[offset] == ' ' || first[offset] == '\t' ||
+            first[offset] == '\r' || first[offset] == '\n')) {
+            offset++;
+        }
+        String preview = offset < count
+            ? new String(first, offset, count - offset, StandardCharsets.UTF_8) : "";
+        boolean identifiedHls = preview.startsWith("#EXTM3U");
+        String previewLower = preview.toLowerCase(java.util.Locale.ROOT);
+        if (!declared && !identifiedHls) {
+            // Encrypted HLS segments or raw 16-byte AES keys can begin with '{' or '[' by chance.
+            // Only classify the response as a disguised text/JSON/HTML error if the peeked bytes
+            // actually look like printable text (no NUL or binary control bytes).
+            boolean printableText = looksLikePrintableText(first, offset, count);
+            boolean html = printableText && (previewLower.startsWith("<!doctype") || previewLower.startsWith("<html"));
+            boolean json = printableText && (preview.startsWith("{") || preview.startsWith("[")) &&
+                (preview.contains("\"") || preview.contains(":"));
+            boolean xmlError = printableText && (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
+                !preview.contains("<MPD");
+            boolean textError = printableText && (previewLower.startsWith("forbidden") ||
+                previewLower.startsWith("access denied") ||
+                (previewLower.startsWith("error") && preview.length() < 256));
+            if (html || json || xmlError || textError) {
+                probe.close();
+                diagnosticFailure(html ? "PROXY_BODY_HTML" : json ? "PROXY_BODY_JSON"
+                    : xmlError ? "PROXY_BODY_XML_ERROR" : "PROXY_BODY_TEXT_ERROR");
+                throw new IOException("Proxy upstream returned non-media error payload");
+            }
+            String singleRef = printableText ? NativeFongMiHls.singleReference(preview) : null;
+            if (singleRef == null || manifestResolver == null) {
+                Object[] copy = response.clone();
+                copy[2] = probe;
+                return copy;
+            }
         }
         ByteArrayOutputStream content = new ByteArrayOutputStream();
         byte[] chunk = new byte[4096];
@@ -238,7 +433,11 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             diagnosticFailure("HLS_URL_REFERENCE");
             playlist = manifestResolver.load(reference, headers);
         }
-        String rewritten = NativeFongMiHls.rewrite(playlist, siteKey, this);
+        String rewritten;
+        synchronized (this) {
+            if (!validToken(capability)) throw new IOException("Playback capability retired");
+            rewritten = NativeFongMiHls.rewrite(playlist, activeSiteKey, this);
+        }
         if (rewritten == null) {
             diagnosticFailure("HLS_MANIFEST_REJECTED");
             diagnosticFailure(NativeFongMiHls.rejectionCode(playlist));
@@ -250,25 +449,56 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         return copy;
     }
 
+    private static boolean looksLikePrintableText(byte[] bytes, int offset, int size) {
+        if (offset >= size) return false;
+        int checked = Math.min(size, offset + 256);
+        for (int i = offset; i < checked; i++) {
+            int b = bytes[i] & 0xFF;
+            if (b == 0) return false;
+            if (b < 0x20 && b != '\t' && b != '\r' && b != '\n') return false;
+        }
+        return true;
+    }
+
+    private static boolean looksLikeBinaryContainer(byte[] bytes, int size) {
+        if (size >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') return true;
+        if (size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == (byte) 0xDF && bytes[3] == (byte) 0xA3) return true;
+        if (size >= 189 && bytes[0] == 0x47 && bytes[188] == 0x47) return true;
+        if (size >= 4 && bytes[0] == 'F' && bytes[1] == 'L' && bytes[2] == 'V') return true;
+        if (size >= 4 && bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S') return true;
+        if (size >= 4 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F') return true;
+        if (size >= 3 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') return true;
+        return false;
+    }
+
     /** FongMi Proxy.createResponse(Object[]) with a private-host error body. */
     public static Response fromUpstreamResponse(Object[] values) {
         if (values == null || values.length == 0) {
             return error(BAD_GATEWAY);
         }
         if (values[0] instanceof Response) return mark((Response) values[0]);
-        if (values.length < 3 || !(values[0] instanceof Integer) ||
-            !(values[1] instanceof String) || !(values[2] instanceof InputStream)) {
+        if (values.length < 3 || !(values[0] instanceof Integer)) {
             return error(BAD_GATEWAY);
         }
         int code = (Integer) values[0];
-        String mime = (String) values[1];
+        boolean emptyBodyAllowed = (code >= 400 && code <= 599) || code == 204 || code == 304 || (code >= 300 && code <= 308);
+        if (!(values[1] instanceof String) && !(values[1] == null && emptyBodyAllowed)) {
+            return error(BAD_GATEWAY);
+        }
+        if (!(values[2] instanceof InputStream) && !(values[2] == null && emptyBodyAllowed)) {
+            return error(BAD_GATEWAY);
+        }
+        String mime = values[1] instanceof String && !((String) values[1]).isEmpty()
+            ? (String) values[1] : "text/plain";
         InputStream input = (InputStream) values[2];
         Response.Status known = Response.Status.lookup(code);
         Response.IStatus status = known != null ? known :
             code >= 100 && code <= 599 ? new CustomStatus(code) :
             Response.Status.INTERNAL_ERROR;
         try {
-            Response result = NanoHTTPD.newChunkedResponse(status, mime, input);
+            Response result = input == null
+                ? NanoHTTPD.newFixedLengthResponse(status, mime, "")
+                : NanoHTTPD.newChunkedResponse(status, mime, input);
             if (values.length > 3 && values[3] instanceof Map) {
                 Map<?, ?> headers = (Map<?, ?>) values[3];
                 for (Map.Entry<?, ?> header : headers.entrySet()) {
@@ -285,8 +515,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
             return mark(result);
         } catch (RuntimeException | Error failure) {
-            try { input.close(); } catch (IOException closeError) {
-                failure.addSuppressed(closeError);
+            if (input != null) {
+                try { input.close(); } catch (IOException closeError) {
+                    failure.addSuppressed(closeError);
+                }
             }
             throw failure;
         }
@@ -297,12 +529,15 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     private static Response mark(Response response) {
         if (response.getStatus().getRequestStatus() >= 400) {
             response.addHeader("X-TV-Proxy-Error", "1");
+            response.addHeader("X-TV-Proxy-Origin", "callback");
         }
         return response;
     }
     private static Response error(Response.IStatus status) {
-        return mark(NanoHTTPD.newFixedLengthResponse(
-            status, "text/plain", "Proxy unavailable"));
+        Response local = NanoHTTPD.newFixedLengthResponse(status, "text/plain", "Proxy unavailable");
+        local.addHeader("X-TV-Proxy-Error", "1");
+        local.addHeader("X-TV-Proxy-Origin", "local");
+        return local;
     }
     private static final class CustomStatus implements Response.IStatus {
         private final int code;

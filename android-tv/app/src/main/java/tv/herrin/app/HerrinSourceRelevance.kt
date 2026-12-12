@@ -7,8 +7,15 @@ internal enum class SourceRelevance(val label: String) {
 internal object HerrinSourceRelevance {
     fun classify(target: HerrinFilmIdentity, offer: HerrinSourceMovie): SourceRelevance {
         val wanted = target.names.map(ArtworkTitle::normalize).filter { it.isNotBlank() }
-        val names = (listOf(offer.film.title) + offer.titleAliases).map(ArtworkTitle::normalize).filter { it.isNotBlank() }
-        val exact = wanted.any { it in names }
+        val rawNames = listOf(offer.film.title) + offer.titleAliases
+        val names = rawNames.map(ArtworkTitle::normalize).filter { it.isNotBlank() }
+        val exact = wanted.any { it in names } ||
+            (target.mediaType == "tv" && target.season == null &&
+                (offer.mediaType == "tv" || offer.mediaType.isBlank()) &&
+                rawNames.any {
+                    HerrinFilmIdentityMatch.hasTrailingSeason(it) &&
+                        ArtworkTitle.normalize(HerrinFilmIdentityMatch.stripTrailingSeason(it)) in wanted
+                })
         if (exact) return if (HerrinFilmIdentityMatch.matches(target, offer))
             SourceRelevance.CONFIRMED else SourceRelevance.POSSIBLE
         // Series/subtitle differences are manual choices, never automatic matches.

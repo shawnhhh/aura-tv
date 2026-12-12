@@ -20,12 +20,24 @@ internal class HerrinTvBoxSpiderSource(
         searchInternal(identity, strict = false)
 
     private suspend fun searchInternal(identity: HerrinFilmIdentity, strict: Boolean): List<HerrinSourceMovie> {
+        SpiderDiscoveryTurn.beforeRequest()
         if (activate != null && !activate.invoke())
             throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED)
         val found = linkedMapOf<String, HerrinSourceMovie>()
-        for (name in identity.names.filter { it.trim().length >= 2 }.distinct().take(2)) {
-            val search = bridge.search(site, name)
-            if(search is SpiderResult.Failure)throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.ERROR)
+        var completedQueries = 0
+        var failedQueries = false
+        val queries = identity.names.map(ArtworkTitle::searchQuery).filter { it.trim().length >= 2 }
+            .distinctBy(ArtworkTitle::normalize).take(2)
+        for (name in queries) {
+            SpiderDiscoveryTurn.beforeRequest()
+            val search = kotlinx.coroutines.withContext(SpiderRequestBudget(8_000L)) {
+                bridge.search(site, name)
+            }
+            if (search is SpiderResult.Failure) {
+                failedQueries = true
+                continue
+            }
+            completedQueries++
             val films = (search as? SpiderResult.Ready)?.value.orEmpty()
             for (film in films) {
                 val kind = ArtworkTitle.identify(film).mediaType ?: identity.mediaType
@@ -38,9 +50,15 @@ internal class HerrinTvBoxSpiderSource(
                 if (!strict || HerrinFilmIdentityMatch.matches(identity, offered))
                     found[film.spiderVodId ?: film.id] = offered
             }
-            if (found.values.any { HerrinFilmIdentityMatch.matches(identity, it) }) break
+            if (found.values.any { HerrinSourceRelevance.classify(identity, it) == SourceRelevance.CONFIRMED }) break
         }
-        return found.values.take(60)
+        if (completedQueries == 0 && failedQueries)
+            throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.ERROR)
+        val candidates = found.values
+        // Reserve the bounded candidate set for matches first, but retain provider
+        // response order in discovery (strict callers still receive ranked results).
+        val prioritized = candidates.sortedByDescending { HerrinFilmIdentityMatch.matches(identity, it) }.take(60)
+        return if (strict) prioritized else candidates.filter { it in prioritized }
     }
 
     suspend fun details(movie: HerrinSourceMovie): SpiderResult<Film> {

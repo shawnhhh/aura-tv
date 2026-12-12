@@ -52,15 +52,17 @@ internal fun GroupSeasonBrowser(
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
     val lastLine = remember(active.number) { intArrayOf(0) }
+    val cards = remember { mutableMapOf<Pair<Int, Int>, PlacedFocusRequester>() }
+    fun cardFocus(season: Int, index: Int) = cards.getOrPut(season to index) { PlacedFocusRequester() }
+    val movement = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    LaunchedEffect(active.number) { movement[0]?.cancel() }
     fun enterEpisode(number: Int) {
         val index = active.episodes.indexOfFirst { it.number == number }
         if (index < 0) return
-        scope.launch {
-            rowState.scrollToItem(index)
-            repeat(4) {
-                withFrameNanos { }
-                if (runCatching { requester("group-season-card-${active.number}-$index").requestFocus() }.isSuccess) return@launch
-            }
+        movement[0]?.cancel()
+        movement[0] = scope.launch {
+            if (rowState.layoutInfo.visibleItemsInfo.none { it.index == index }) rowState.scrollToItem(index)
+            cardFocus(active.number, index).awaitAndRequest()
         }
     }
     // A requester created by MainActivity would not be attached to these cards.
@@ -73,14 +75,7 @@ internal fun GroupSeasonBrowser(
             return@LaunchedEffect
         }
         rowState.scrollToItem(index)
-        repeat(4) {
-            withFrameNanos { }
-            if (runCatching { requester("group-season-card-${active.number}-$index").requestFocus() }
-                    .isSuccess) {
-                onRestoreFocus()
-                return@LaunchedEffect
-            }
-        }
+        cardFocus(active.number, index).awaitAndRequest()
         onRestoreFocus()
     }
     Column(Modifier.fillMaxWidth().testTag("group-season-browser"),
@@ -89,28 +84,22 @@ internal fun GroupSeasonBrowser(
             horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             layout.sections.forEach { section ->
                 val tabId = "group-season-tab-${section.number}"
-                TvButton("第${section.number}季",
+                DetailSeasonTab("第${section.number}季",
+                    selected = section.number == active.number,
+                    reduced = reduced,
                     modifier = Modifier.testTag(tabId)
                         .focusRequester(requester(tabId))
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
                                 event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                 section.episodes.isNotEmpty()) {
-                                onSeasonSelect(section.number)
-                                scope.launch {
-                                    val targetIndex = section.episodes.indexOfFirst { it.number == focusedEpisode?.number }.coerceAtLeast(0)
-                                    rowState.scrollToItem(targetIndex)
-                                    repeat(3) {
-                                        withFrameNanos { }
-                                        if (runCatching { requester("group-season-card-${section.number}-$targetIndex").requestFocus() }
-                                                .isSuccess) return@launch
-                                    }
-                                }
+                                val target = focusedEpisode?.number?.takeIf { number ->
+                                    active.episodes.any { it.number == number }
+                                } ?: active.episodes.firstOrNull()?.number
+                                if (target != null) enterEpisode(target)
                                 true
                             } else false
-                        },
-                    reduced = reduced, selected = section.number == active.number,
-                    onFocus = { onSeasonSelect(section.number) }) { onSeasonSelect(section.number) }
+                        }) { onSeasonSelect(section.number) }
             }
         }
         Text("第${active.number}季 · ${active.episodes.size} 集可选",
@@ -136,7 +125,7 @@ internal fun GroupSeasonBrowser(
                     SeasonEpisodeCard(card, officialEpisodes[entry.number], history(entry),
                         selected = isSelected, reduced = reduced,
                         modifier = Modifier.testTag("group-season-card-${entry.season}-$index")
-                            .focusRequester(requester("group-season-card-${entry.season}-$index"))
+                            .then(cardFocus(entry.season, index).modifier())
                             .focusProperties { up = requester("group-season-tab-${entry.season}") }
                             .onPreviewKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) false

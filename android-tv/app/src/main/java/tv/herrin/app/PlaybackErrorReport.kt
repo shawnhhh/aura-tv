@@ -24,16 +24,22 @@ internal object PlaybackErrorReport {
         total: Int
     ): String {
         val status = PlaybackFailureHints.safeHttpStatus(httpStatus)
-        val advice = PlaybackFailureHints.networkHint(errorCodeName, status, error, failedUrl)
+        val proxyStage = proxyStage(error, failedUrl)
+        val advice = if (proxyStage == "LOCAL_PROXY") "本机代理无法提供媒体，请检查来源会话或授权"
+            else PlaybackFailureHints.networkHint(errorCodeName, status, error, failedUrl)
             ?: PlaybackFailureHints.hint(errorCodeName, status)
         val cause = knownCause(error)
-        val phase = when (PlaybackFailureHints.category(errorCodeName, status)) {
+        val phase = when (proxyStage) {
+            "LOCAL_PROXY" -> "本机代理"
+            "SPIDER_CALLBACK" -> "Spider 回调"
+            else -> when (PlaybackFailureHints.category(errorCodeName, status)) {
             PlaybackFailureHints.Category.MANIFEST, PlaybackFailureHints.Category.CONTAINER ->
                 "Media3 清单/容器解析"
             PlaybackFailureHints.Category.DECODER, PlaybackFailureHints.Category.AUDIO_OUTPUT ->
                 "Media3 解码/音频输出"
             PlaybackFailureHints.Category.LIVE_WINDOW -> "Media3 直播时间窗口"
             else -> "Media3 网络/媒体读取"
+            }
         }
         return buildString {
             append("失败阶段：").append(phase)
@@ -46,6 +52,20 @@ internal object PlaybackErrorReport {
             append("\n已尝试播放地址：").append(attempt.coerceIn(1, total.coerceAtLeast(1)))
                 .append('/').append(total.coerceIn(1, 99))
             append("\n原因与建议：").append(advice)
+        }
+    }
+
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    fun proxyStage(error: Throwable, url: String): String? {
+        if (!tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(url)) return null
+        val response = PlaybackFailureHints.causes(error)
+            .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            ?: return null
+        return when (response.headerFields.entries.firstOrNull { it.key.equals("X-TV-Proxy-Origin", true) }
+            ?.value?.firstOrNull()) {
+            "local" -> "LOCAL_PROXY"
+            "callback" -> "SPIDER_CALLBACK"
+            else -> null // A remote redirect can still have the original DataSpec.
         }
     }
 
@@ -92,7 +112,10 @@ internal object PlaybackErrorReport {
             .find(raw)?.groupValues?.get(1)
         val mediaProbe = Regex("MEDIA_PROBE_(?:INVALID_URL|UNAUTHORIZED_LOCAL|HTTP_ERROR|LOGIN_OR_TEXT|INVALID_RANGE|EMPTY_BODY|INVALID_MANIFEST|NETWORK_ERROR|PROBE_TIMEOUT)(?![A-Z_])").find(raw)?.value
         val parserCode = Regex("PARSE_(?:WEB_REQUIRED|NO_MEDIA_URL|INVALID_JSON|INVALID_RESULT_URL|INVALID_RESULT|INVALID_URL|TIMEOUT|DNS|CONNECT|TLS|JAR_CLASS|JAR_ABI|HTTP|FAILED)(?![A-Z_])").find(raw)?.value
+        val kernelCode = Regex("KERNEL_(?:AUTH_REQUIRED|TLS_FAILED|TIMEOUT|DNS_FAILED|CONNECT_FAILED|EMPTY_DETAIL|PLAYBACK_FAILED|SESSION_EXPIRED|SELECTION_EXPIRED|REQUEST_FAILED)(?![A-Z_])").find(raw)?.value
         val kind = when {
+            "NATIVE_PROXY_ROUTE_REJECTED" in raw -> "SOURCE_PROXY_ROUTE_REJECTED"
+            kernelCode != null -> "SOURCE_$kernelCode"
             mediaProbe != null -> "SOURCE_$mediaProbe"
             parserCode != null -> "SOURCE_$parserCode"
             proxyHealth != null -> "SOURCE_$proxyHealth"
