@@ -8,7 +8,14 @@ cd "$(dirname "$0")/.."
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 mkdir -p build/delivery-evidence
 adb shell input keyevent 82
+# The original on-device sample is required on every run. The separate
+# multi-GB runner fixture exercises real HTTP seeks on 4K-capable decoders.
+python3 scripts/delivery_uhd.py serve &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; adb reverse --remove tcp:17673 || true' EXIT
+adb reverse tcp:17673 tcp:17673
 adb install -r build/audit/driver.apk
+kill -0 "$server"
 failed=0
 for variant in perf debug; do
     dir="app/build/outputs/apk/$variant"
@@ -23,13 +30,20 @@ for variant in perf debug; do
     test -n "$p"
     adb pull "$p" "build/audit/$variant-installed.apk"
     cmp "$apk" "build/audit/$variant-installed.apk"
-    adb shell pm clear tv.herrin.app | grep Success
-    file="build/delivery-evidence/$variant.txt"
-    sha256sum "$apk" | tee "$file"
-    if ! timeout 360 adb shell am instrument -w -r -e variant "$variant" -e commit "$GITHUB_SHA" tv.herrin.audit/tv.herrin.audit.Driver \
-        | tr -d '\r' | grep -E '^INSTRUMENTATION_(RESULT: (steps|audit)=|CODE: )' | tee -a "$file" ||
-        ! grep -qx "INSTRUMENTATION_RESULT: audit=PASS-$variant" "$file"; then
-        failed=1
-    fi
+    for uhd in false true; do
+        label="$variant"
+        if [[ "$uhd" == true ]]; then label="4K-$variant"; fi
+        adb shell pm clear tv.herrin.app | grep Success
+        file="build/delivery-evidence/$label.txt"
+        sha256sum "$apk" | tee "$file"
+        if ! timeout 360 adb shell am instrument -w -r -e variant "$variant" -e commit "$GITHUB_SHA" -e uhd "$uhd" tv.herrin.audit/tv.herrin.audit.Driver \
+            | tr -d '\r' | grep -E '^INSTRUMENTATION_(RESULT: (steps|audit)=|CODE: )' | tee -a "$file"; then
+            failed=1
+        elif [[ "$uhd" == true ]] && grep -qx "INSTRUMENTATION_RESULT: audit=UNSUPPORTED-$label" "$file"; then
+            echo "::warning::Missing 3840x2160 AVC decoder. $label runtime evidence unavailable."
+        elif ! grep -qx "INSTRUMENTATION_RESULT: audit=PASS-$label" "$file"; then
+            failed=1
+        fi
+    done
 done
 exit "$failed"

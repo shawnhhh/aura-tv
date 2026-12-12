@@ -15,6 +15,65 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class NativeFongMiProxyTest {
+    // Exercise the bytes on one persistent socket. HTTP clients can retry a
+    // poisoned connection and hide a HEAD body, so do not pool or reconnect.
+    private static void headThenGet(String probe, String media, int expected, String mime) throws Exception {
+        URI head = URI.create(probe);
+        URI get = URI.create(media);
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", head.getPort())) {
+            socket.setSoTimeout(3000);
+            String request = " HTTP/1.1\r\nHost: 127.0.0.1:" + head.getPort() + "\r\n";
+            java.io.OutputStream out = socket.getOutputStream();
+            out.write(("HEAD " + head.getRawPath() + "?" + head.getRawQuery() + request +
+                "Accept-Encoding: gzip\r\nConnection: keep-alive\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            java.io.InputStream in = socket.getInputStream();
+            StringBuilder header = new StringBuilder();
+            while (header.indexOf("\r\n\r\n") == -1) {
+                int b = in.read();
+                assertTrue(b >= 0 && header.length() < 4096);
+                header.append((char)b);
+            }
+            String fields = header.toString().toLowerCase(java.util.Locale.ROOT);
+            assertTrue(fields.startsWith("http/1.1 " + expected + " "));
+            assertTrue(fields.contains("content-type: " + mime));
+            if (expected == 403) assertTrue(fields.contains("x-tv-proxy-origin: local"));
+            if (expected == 200 && head.equals(get)) assertTrue(fields.contains("content-language: en"));
+            out.write(("GET " + get.getRawPath() + "?" + get.getRawQuery() + request +
+                "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            String response = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue("GET must begin with its status line immediately after HEAD headers",
+                response.startsWith("HTTP/1.1 200 "));
+            assertTrue(response.contains("ftypisom"));
+            assertFalse(fields.contains("content-length: -1"));
+            assertFalse(fields.contains("transfer-encoding:"));
+        }
+    }
+
+    @Test public void headNeverLeaksMediaIntoNextRequestOnSameSocket() throws Exception {
+        AtomicInteger closed = new AtomicInteger();
+        try (NativeFongMiProxy proxy = new NativeFongMiProxy("original", params -> {
+            byte[] data = "ftypisom".getBytes(StandardCharsets.US_ASCII);
+            ByteArrayInputStream stream = new ByteArrayInputStream(data) {
+                boolean done;
+                @Override public void close() {
+                    if (!done) closed.incrementAndGet();
+                    done = true;
+                }
+            };
+            if (params.containsKey("raw")) return new Object[]{NanoHTTPD.newFixedLengthResponse(
+                NanoHTTPD.Response.Status.OK, "video/mp4", stream, data.length)};
+            return new Object[]{200, "video/mp4", stream, Map.of("Content-Language", "en")};
+        }, null)) {
+            String url = proxy.siteUrl();
+            headThenGet(url, url, 200, "video/mp4");
+            headThenGet(url + "&raw=1", url, 200, "video/mp4");
+            headThenGet(proxy.baseUrl() + "&siteKey=wrong", url, 403, "text/plain");
+            assertEquals(5, closed.get());
+        }
+    }
+
     @Test public void deliversRealVideoBytesFromApprovedSpider() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         try (NativeFongMiProxy proxy = new NativeFongMiProxy("site", params -> {

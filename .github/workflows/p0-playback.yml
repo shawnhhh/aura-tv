@@ -86,6 +86,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Generate original 3840x2160 remote Range fixture
+        working-directory: android-tv
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3 scripts/delivery_uhd.py generate
       - name: Install and run the byte-verified pair on Android TV
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -121,8 +129,10 @@ jobs:
   # startup job remains failed; no continue-on-error or acceptance bypass.
   startup-api31:
     if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[playback-focused]') && needs['verification-scope'].outputs.reuse_api31 != 'true' && needs['verification-scope'].outputs.abba_only != 'true' && (github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' || github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110') && (needs.emulator.result == 'success' || needs.emulator.result == 'failure' || (needs['verification-scope'].outputs.startup_only == 'true' && needs.emulator.result == 'skipped')) }}
-    needs: [verification-scope, emulator]
+    needs: [verification-scope, emulator, debug]
     uses: ./.github/workflows/android-startup.yml
+    with:
+      use_delivery_debug: ${{ github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && needs.debug.result == 'success' }}
   tmdb-abba:
     if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[playback-focused]') && needs['verification-scope'].outputs.tv_mode != 'recent-diagnostic' && needs['verification-scope'].outputs.reuse_abba != 'true' && github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && (needs['startup-api31'].result == 'success' || needs['startup-api31'].result == 'failure' || ((needs['verification-scope'].outputs.abba_only == 'true' || needs['verification-scope'].outputs.reuse_api31 == 'true') && needs['startup-api31'].result == 'skipped')) }}
     needs: [verification-scope, startup-api31]

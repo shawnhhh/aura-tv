@@ -151,7 +151,40 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             try { sink.httpResponse(response.getStatus().getRequestStatus(), session.getHeaders().containsKey("range")); }
             catch (RuntimeException ignored) { /* Diagnostics cannot alter the media response. */ }
         }
+        int status = response.getStatus().getRequestStatus();
+        if (session.getMethod() == Method.HEAD || status == 204 || status == 304) {
+            try {
+                return new HeadersOnly(response);
+            } finally {
+                try { response.close(); }
+                catch (IOException ignored) { diagnosticFailure("PROXY_BODY_CLOSE"); }
+            }
+        }
         return response;
+    }
+
+    // NanoHTTPD 2.3.1 disables chunk framing on HEAD but still writes the
+    // InputStream. Leftover MP4 bytes then become the next HTTP status line
+    // on this connection. Do not read the stream, gzip it or advertise -1/0
+    // as the size of an unknown representation. Keep GET/Range streaming intact.
+    private static final class HeadersOnly extends Response {
+        private static final String[] METADATA = {
+            "Accept-Ranges", "Content-Range", "Content-Encoding", "Content-Language",
+            "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Expires",
+            "Vary", "Location", "Retry-After", "X-TV-Proxy-Error", "X-TV-Proxy-Origin"
+        };
+        HeadersOnly(Response original) {
+            super(original.getStatus(), original.getMimeType(), new ByteArrayInputStream(new byte[0]), 0);
+            for (String name : METADATA) {
+                String value = original.getHeader(name);
+                if (value != null && value.indexOf('\r') < 0 && value.indexOf('\n') < 0)
+                    addHeader(name, value);
+            }
+        }
+        @Override public void setGzipEncoding(boolean enabled) { super.setGzipEncoding(false); }
+        @Override protected long sendContentLengthHeaderIfNotAlreadyPresent(java.io.PrintWriter out, long size) {
+            return 0L;
+        }
     }
 
     private void diagnosticFailure(String code) {

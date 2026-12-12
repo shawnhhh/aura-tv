@@ -49,6 +49,7 @@ public final class Probe extends Spider {
         if (range == null) range = params.get("Range");
         boolean ranged = range != null && range.matches("bytes=[0-9]+-.*");
         long start = ranged ? Long.parseLong(range.substring(6,range.indexOf('-'))) : 0;
+        if (new File(dir,"probe-uhd").exists()) return remote(start, ranged);
         if (start >= file.length()) return new Object[]{416,null,null};
         Map<String,String> headers = new HashMap<>();
         headers.put("Accept-Ranges","bytes");
@@ -70,5 +71,45 @@ public final class Probe extends Spider {
                 return super.read(bytes,off,count);
             }
         },headers};
+    }
+
+    // Test-only server on the separate CI host via adb reverse. No user URL,
+    // credentials, inbound headers or redirects are accepted by this fixture.
+    private Object[] remote(long start, boolean ranged) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+            new java.net.URL("http://127.0.0.1:17673/fixture.mp4").openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(10000);
+        c.setUseCaches(false);
+        if (ranged) c.setRequestProperty("Range","bytes=" + start + "-");
+        try {
+            int status = c.getResponseCode();
+            if (status != (ranged ? 206 : 200)) throw new IOException();
+            long length = Long.parseLong(c.getHeaderField("Content-Length"));
+            if (length <= 0 || length + start <= 4294967296L) throw new IOException();
+            Map<String,String> headers = new HashMap<>();
+            headers.put("Accept-Ranges","bytes");
+            headers.put("Content-Length",Long.toString(length));
+            if (ranged) headers.put("Content-Range",c.getHeaderField("Content-Range"));
+            boolean slow = start > 0 && new File(dir,"probe-slow").exists();
+            if (slow) new File(dir,"probe-range").createNewFile();
+            return new Object[]{status,"video/mp4",new FilterInputStream(c.getInputStream()) {
+                int reads;
+                @Override public int read(byte[] bytes, int off, int count) throws IOException {
+                    if (slow) {
+                        SystemClock.sleep(reads == 0 ? 1500 : reads == 8 ? 600 : 6);
+                        reads++;
+                    }
+                    return super.read(bytes,off,count);
+                }
+                @Override public void close() throws IOException {
+                    try { super.close(); } finally { c.disconnect(); }
+                }
+            },headers};
+        } catch (Exception e) {
+            c.disconnect();
+            throw e;
+        }
     }
 }

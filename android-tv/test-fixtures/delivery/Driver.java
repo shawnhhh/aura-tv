@@ -37,11 +37,13 @@ public final class Driver extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private final Set<String> seen = new TreeSet<>();
     private File scratch;
+    private boolean uhd;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         variant = args.getString("variant");
         commit = args.getString("commit");
+        uhd = "true".equals(args.getString("uhd"));
         start();
     }
     private void step(String name) {
@@ -148,7 +150,10 @@ public final class Driver extends Instrumentation {
             out.write(dex);
         }
         scratch = getTargetContext().getCacheDir();
-        try (FileOutputStream out = new FileOutputStream(new File(scratch,"probe.mp4"))) {
+        if (uhd) {
+            step("remote-3840x2160");
+            check(new File(scratch,"probe-uhd").createNewFile());
+        } else try (FileOutputStream out = new FileOutputStream(new File(scratch,"probe.mp4"))) {
             out.write(asset("probe.mp4"));
         }
         return "{\"spider\":\"https://controlled.invalid/probe.jar;md5;" + md5 +
@@ -359,7 +364,7 @@ public final class Driver extends Instrumentation {
         hold(KEYCODE_MEDIA_FAST_FORWARD,20,false);
         await("range",6,() -> new File(scratch,"probe-range").exists());
         hold(KEYCODE_MEDIA_REWIND,5,false);
-        sleep(6000);
+        sleep(uhd ? 12000 : 6000);
         press(KEYCODE_MEDIA_PAUSE);
         // Compose accessibility ACTION_FOCUS is not the TV D-pad entry contract.
         // Enter the controls via the real remote, then traverse the permanent row.
@@ -376,7 +381,7 @@ public final class Driver extends Instrumentation {
         hold(KEYCODE_DPAD_CENTER,10,false);
         // The paused seek needs a rendered frame of its own before starting
         // the separate cancellation case. The first two holds stay back to back.
-        sleep(4500);
+        sleep(uhd ? 12000 : 4500);
         hold(KEYCODE_MEDIA_REWIND,2,true);
         sleep(5000);
         // Verify actual media time and the player state recorded on rendered
@@ -400,6 +405,14 @@ public final class Driver extends Instrumentation {
         try {
             boolean debug = (getTargetContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)!=0;
             check(debug==variant.equals("debug"));
+            if (uhd) {
+                android.media.MediaFormat format = android.media.MediaFormat.createVideoFormat("video/avc",3840,2160);
+                android.media.MediaCodecList codecs = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+                if (codecs.findDecoderForFormat(format)==null) {
+                    result.putString("audit","UNSUPPORTED-4K-" + variant);
+                    return;
+                }
+            }
             ui = getUiAutomation();
             AccessibilityServiceInfo info = ui.getServiceInfo();
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
@@ -429,7 +442,7 @@ public final class Driver extends Instrumentation {
             }
             export();
             code = Activity.RESULT_OK;
-            result.putString("audit","PASS-" + variant);
+            result.putString("audit", (uhd ? "PASS-4K-" : "PASS-") + variant);
         } catch (Throwable error) {
             result.putString("audit","FAIL-" + variant + "-" + stage + "-" + error.getClass().getSimpleName());
         } finally {
