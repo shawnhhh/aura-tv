@@ -24,6 +24,23 @@ internal object PlaybackTermination {
         }
     }
 
+    // Only app-owned strings reach the existing notice. Never display raw
+    // Spider text, query parameters or credentials.
+    fun notice(code: String, reason: String?): String = when (code) {
+        "PROXY_ROUTE_REJECTED" -> when {
+            reason?.contains("INVALID_PROXY_PATH") == true -> "此来源的本机播放路径暂不支持"
+            reason?.contains("INVALID_QUERY") == true -> "此来源的播放地址参数无效"
+            reason?.contains("SESSION_EXPIRED") == true -> "播放会话已过期，请重新选择来源"
+            else -> "此来源的代理地址未通过校验"
+        }
+        "PARSE_INVALID_URL" -> "此来源的播放地址格式暂不支持"
+        "PARSE_NO_MEDIA_URL" -> "此来源未返回播放地址"
+        "RESOURCE_SELECTION_MISSING" -> "未找到所选版本，请重新选择"
+        "SOURCE_SESSION_EXPIRED" -> "播放会话已过期，请重新选择来源"
+        "SOURCE_TIMEOUT", "PROXY_TIMEOUT", "PARSE_TIMEOUT", "MEDIA_PROBE_PROBE_TIMEOUT" -> "来源响应超时，请稍后重试"
+        else -> "暂时无法播放"
+    }
+
     fun record(session: String?, stage: String, code: String, cancelled: Boolean = false) {
         RuntimeDiagnostics.record("PLAYBACK", "PLAYBACK_TERMINAL", session = session,
             level = if (cancelled) "INFO" else "WARN",

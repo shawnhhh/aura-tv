@@ -29,8 +29,17 @@ internal data class OnlineSubtitleCandidate(
     val format: String,
     val downloadUrl: String,
     val sourceName: String,
-    val precise: Boolean = false
+    val precise: Boolean = false,
+    val selectedSeason: Int? = null,
+    val selectedEpisode: Int? = null
 ) {
+    // A provider's item title can differ from its linked file. A conflict
+    // invalidates both, and query parameters never constitute episode evidence.
+    internal fun markers(): SubtitleEpisode.Markers {
+        val file = runCatching { URI(downloadUrl).path?.substringAfterLast('/') }.getOrNull().orEmpty()
+        return SubtitleEpisode.read(title.take(512) + " " + file.take(512))
+    }
+
     val mimeType: String
         get() = when (format.lowercase(Locale.ROOT)) {
             "ass", "ssa" -> "text/x-ssa"
@@ -79,20 +88,20 @@ internal object OnlineSubtitleSearch {
     ): List<String> {
         val primary = ArtworkTitle.searchQuery(title).trim()
         val secondary = ArtworkTitle.searchQuery(originalTitle).trim()
-        val se = if (season != null && episode != null && season > 0 && episode > 0) {
+        val se = if (season != null && episode != null && season >= 0 && episode > 0) {
             "S%02dE%02d".format(Locale.ROOT, season, episode)
         } else if (episode != null && episode > 0) {
             "E%02d".format(Locale.ROOT, episode)
         } else ""
         val out = linkedSetOf<String>()
         if (primary.isNotBlank()) {
-            if (se.isNotBlank()) out += "$primary $se"
-            out += primary
+            out += if (se.isNotBlank()) "$primary $se" else primary
         }
         if (secondary.isNotBlank() && !secondary.equals(primary, ignoreCase = true)) {
-            if (se.isNotBlank()) out += "$secondary $se"
-            out += secondary
+            out += if (se.isNotBlank()) "$secondary $se" else secondary
         }
+        if (se.isNotBlank() && primary.isNotBlank() && season != null)
+            out += "$primary 第${season}季 第${episode}集"
         return out.take(3)
     }
 
@@ -114,11 +123,11 @@ internal object OnlineSubtitleSearch {
                 async { runCatching { queryXunlei(q, xunleiEndpoint) }.getOrDefault(emptyList()) }
             }
             val catJob = async {
-                runCatching { querySubtitleCat(queries.first(), subtitleCatBase) }.getOrDefault(emptyList())
+                runCatching { querySubtitleCat(queries.first(), subtitleCatBase, season, episode) }.getOrDefault(emptyList())
             }
-            val merged = (xunleiJobs.flatMap { it.await() } + catJob.await())
-                .distinctBy { it.downloadUrl }
-            val ranked = rankCandidates(merged.distinctBy { it.id }, season, episode, release)
+            val merged = xunleiJobs.flatMap { it.await() } + catJob.await()
+            val ranked = rankCandidates(merged, season, episode, release)
+                .distinctBy { it.downloadUrl }.distinctBy { it.id }
             ranked.firstOrNull()?.let {
                 val evidence = SubtitleMatching.evaluate(release, it)
                 RuntimeDiagnostics.record("SUBTITLES", "MATCH_BASIS",
@@ -129,6 +138,8 @@ internal object OnlineSubtitleSearch {
             RuntimeDiagnostics.record(
                 "SUBTITLES",
                 "ONLINE_SEARCH_DONE",
+                "RAW_COUNT" to merged.size.toLong(),
+                "SEASON" to (season ?: -1).toLong(), "EPISODE" to (episode ?: -1).toLong(),
                 "COUNT" to ranked.size.toLong(),
                 "MS" to ((System.nanoTime() - started) / 1_000_000L).coerceAtMost(99_999L)
             )
@@ -212,7 +223,7 @@ internal object OnlineSubtitleSearch {
         return results
     }
 
-    private fun querySubtitleCat(query: String, baseUrl: String): List<OnlineSubtitleCandidate> {
+    private fun querySubtitleCat(query: String, baseUrl: String, season: Int?, episode: Int?): List<OnlineSubtitleCandidate> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val searchUrl = "${baseUrl.trimEnd('/')}/index.php?search=$encoded"
         val req = Request.Builder().url(searchUrl).header("User-Agent", USER_AGENT).build()
@@ -221,7 +232,13 @@ internal object OnlineSubtitleSearch {
             parseSubtitleCatSearchHtml(resp.body?.string().orEmpty(), baseUrl)
         }
         val out = mutableListOf<OnlineSubtitleCandidate>()
-        for ((pageUrl, pageTitle) in pages.take(3)) {
+        for ((pageUrl, pageTitle) in pages.filter { (_, label) ->
+            if (episode == null) true else {
+                val hint = SubtitleEpisode.read(label)
+                !hint.multiple && (hint.season == null || hint.season == season) &&
+                    (hint.episode == null || hint.episode == episode)
+            }
+        }.take(3)) {
             if (!isSafePublicUrl(pageUrl)) continue
             val detailReq = Request.Builder().url(pageUrl)
                 .header("User-Agent", USER_AGENT)
@@ -231,6 +248,7 @@ internal object OnlineSubtitleSearch {
                 client.newCall(detailReq).execute().use { resp ->
                     if (resp.isSuccessful) {
                         out += parseSubtitleCatDetailHtml(resp.body?.string().orEmpty(), baseUrl, pageTitle)
+                            .filter { episode == null || it.markers().matches(season, episode) }
                     }
                 }
             }
@@ -244,10 +262,13 @@ internal object OnlineSubtitleSearch {
         season: Int?,
         episode: Int?,
         release: SubtitleRelease = SubtitleRelease("", "", "", null, null, season, episode, null, null)
-    ): List<OnlineSubtitleCandidate> = items.map { it to SubtitleMatching.evaluate(release,it) }
+    ): List<OnlineSubtitleCandidate> = items
+        .filter { episode == null || it.markers().matches(season, episode) }
+        .map { it to SubtitleMatching.evaluate(release,it) }
         .sortedWith(compareByDescending<Pair<OnlineSubtitleCandidate,SubtitleMatching.Match>> { it.second.precise }
             .thenByDescending { it.second.score })
-        .map { (item,match) -> item.copy(precise = match.precise) }
+        .map { (item,match) -> item.copy(precise = match.precise,
+            selectedSeason = season, selectedEpisode = episode) }
 
     internal fun detectContentFormat(utf8Bytes: ByteArray, fallbackExt: String): String? {
         if (utf8Bytes.isEmpty()) return null
@@ -302,7 +323,8 @@ internal object OnlineSubtitleSearch {
             RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 2L)
             return@withContext null
         }
-        val (contentBytes, resolvedExt) = extractIfZip(rawBytes, candidate.format) ?: run {
+        val (contentBytes, resolvedExt) = extractIfZip(rawBytes, candidate.format,
+            candidate.selectedSeason, candidate.selectedEpisode) ?: run {
             RuntimeDiagnostics.record("SUBTITLES", "ONLINE_DOWNLOAD_FAILED", "REASON" to 3L)
             return@withContext null
         }
@@ -313,7 +335,8 @@ internal object OnlineSubtitleSearch {
         }
         val dir = File(context.cacheDir, "online-subtitles").apply { mkdirs() }
         pruneCache(dir)
-        val outFile = File(dir, "${sha256Hex(candidate.downloadUrl).take(20)}.$ext")
+        val cacheKey = candidate.downloadUrl + "|" + candidate.selectedSeason + "|" + candidate.selectedEpisode
+        val outFile = File(dir, "${sha256Hex(cacheKey).take(20)}.$ext")
         outFile.writeBytes(utf8Bytes)
         val mime = when (ext) {
             "ass", "ssa" -> "text/x-ssa"
@@ -335,13 +358,16 @@ internal object OnlineSubtitleSearch {
         )
     }
 
-    internal fun extractIfZip(bytes: ByteArray, defaultExt: String): Pair<ByteArray, String>? {
+    internal fun extractIfZip(bytes: ByteArray, defaultExt: String, season: Int? = null,
+                              episode: Int? = null): Pair<ByteArray, String>? {
         val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
             bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
         if (!isZip) return bytes to defaultExt.ifBlank { "srt" }
         var bestBytes: ByteArray? = null
         var bestExt = "srt"
         var bestScore = Int.MIN_VALUE
+        var files = 0
+        var exact = false
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -349,13 +375,24 @@ internal object OnlineSubtitleSearch {
                     val name = entry.name.lowercase(Locale.ROOT)
                     val ext = name.substringAfterLast('.', "")
                     if (ext in setOf("ass", "ssa", "srt", "vtt")) {
+                        files++
+                        val marker = if (episode == null) null else SubtitleEpisode.read(name)
+                        val matches = marker?.matches(season, episode) == true
+                        val anonymous = marker != null && !marker.multiple && marker.episodes.isEmpty() &&
+                            (marker.season == null || marker.season == season)
+                        if (episode != null && !matches && !anonymous) {
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                            continue
+                        }
                         val extracted = readBounded(zis, MAX_SUBTITLE_BYTES)
                         if (extracted != null && extracted.isNotEmpty()) {
-                            var score = 0
+                            var score = if (matches) 100 else 0
                             if (name.contains("chs") || name.contains("zh") || name.contains("简") || name.contains("双语")) score += 30
                             if (ext == "ass" || ext == "srt") score += 10
                             if (score > bestScore) {
                                 bestScore = score
+                                exact = matches
                                 bestBytes = extracted
                                 bestExt = ext
                             }
@@ -366,6 +403,8 @@ internal object OnlineSubtitleSearch {
                 entry = zis.nextEntry
             }
         }
+        // Only a single unlabeled file can inherit an exact outer label.
+        if (episode != null && !exact && files != 1) return null
         return bestBytes?.let { it to bestExt }
     }
 

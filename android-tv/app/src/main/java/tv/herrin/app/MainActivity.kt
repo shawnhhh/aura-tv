@@ -1303,9 +1303,9 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     var category by rememberSaveable { mutableStateOf("首页") }
-    var showPlaybackFailure by remember { mutableStateOf(false) }
-    LaunchedEffect(showPlaybackFailure) {
-        if (showPlaybackFailure) { delay(2400); showPlaybackFailure = false }
+    var playbackNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(playbackNotice) {
+        if (playbackNotice != null) { delay(2400); playbackNotice = null }
     }
     var personalOpenNotice by remember(screen, category) { mutableStateOf(false) }
     LaunchedEffect(personalOpenNotice) {
@@ -1676,7 +1676,7 @@ private fun Herrin(startup: StartupPresentation) {
             if (screen !in setOf("play-intent", "player") || filmId != targetFilmId) return
             tmdbState.discoveryRecovery = null
             tmdbState.resumeSourceFilm = null
-            showPlaybackFailure = true
+            playbackNotice = "暂时无法播放"
             screen = "detail"
         }
         suspend fun retireFailedPreparation(code: String) {
@@ -3427,7 +3427,7 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.discoveryRecovery = null
         pendingHistoryFilm = null
         playbackSelectionParent?.let { PlaybackTermination.record(it, "SOURCE_DETAILS", "PLAY_INTENT_TIMEOUT") }
-        showPlaybackFailure = true
+        playbackNotice = "暂时无法播放"
         screen = "detail"
     }
     fun details(f: Film) {
@@ -3602,7 +3602,7 @@ private fun Herrin(startup: StartupPresentation) {
             val resource = indexed.playbackEpisodes.firstOrNull { it.number == number }?.lines?.firstOrNull { it.id == lineId }
             if (PersonalMediaPlaybackEntry.route(resource, null) == null) {
                 PlaybackTermination.record(requestSession, "SELECTION", "PERSONAL_SELECTION_EXPIRED")
-                showPlaybackFailure = true
+                playbackNotice = "暂时无法播放"
                 return true
             }
             tmdbState.tmdbResolved[film.id] = film.copy(
@@ -3647,7 +3647,7 @@ private fun Herrin(startup: StartupPresentation) {
         val request = SeasonPlayback.resolve(film.copy(playbackEpisodes = projectedEpisodes), entry, chosen)
         if (request == null) {
             PlaybackTermination.record(PlaybackDiagnosticSession.newId(), "SELECTION", "STALE_SEASON_SELECTION")
-            showPlaybackFailure = true
+            playbackNotice = "暂时无法播放"
             return
         }
         detailSelectedSeason = entry.season
@@ -3844,10 +3844,10 @@ private fun Herrin(startup: StartupPresentation) {
             }
         }
     }
-    fun finishFailedPlayback(cancelled: Boolean = false) {
+    fun finishFailedPlayback(cancelled: Boolean = false, notice: String = "暂时无法播放") {
         playbackPicker = null
         pendingHistoryFilm = null
-        if (!cancelled) showPlaybackFailure = true
+        if (!cancelled) playbackNotice = notice
         back()
     }
 
@@ -4874,7 +4874,7 @@ private fun Herrin(startup: StartupPresentation) {
                         favoriteScope = liveFavoriteScope,
                         onBack = { category = "首页"; focusId = "nav-首页"; screen = "browse" },
                         onFailure = {
-                            showPlaybackFailure = true
+                            playbackNotice = "暂时无法播放"
                             category = "直播"
                             focusId = "nav-直播"
                             screen = "browse"
@@ -5069,10 +5069,10 @@ private fun Herrin(startup: StartupPresentation) {
                                         "HAS_SPIDER_ORIGIN" to if (film.spiderOrigin != null) 1L else 0L,
                                         session = playbackDiagnosticId)
                                 }
-                                PlaybackTermination.record(playbackDiagnosticId, stage,
-                                    if (cancelled) "AUTHORIZATION_CANCELLED" else PlaybackTermination.sourceCode(reason, fallback),
-                                    cancelled)
-                                finishFailedPlayback(cancelled)
+                                val code = if (cancelled) "AUTHORIZATION_CANCELLED"
+                                    else PlaybackTermination.sourceCode(reason, fallback)
+                                PlaybackTermination.record(playbackDiagnosticId, stage, code, cancelled)
+                                finishFailedPlayback(cancelled, PlaybackTermination.notice(code, reason))
                             }
                         }
                     } else OneTapLoading { playerBack() }
@@ -6248,10 +6248,10 @@ private fun Herrin(startup: StartupPresentation) {
         })
         if (lanConfigOpen) LanConfigDialog(onDismiss = { lanConfigOpen = false },
             onApplied = { onPhoneApplied(it) }, lifetime = phoneLifetime)
-        if (showPlaybackFailure && screen in setOf("detail", "browse") &&
+        if (playbackNotice != null && screen in setOf("detail", "browse") &&
             !(screen == "detail" && tmdbState.discoveryPlayFailure == film.id))
             Box(Modifier.fillMaxSize().padding(30.dp), contentAlignment = Alignment.TopEnd) {
-                Text("暂时无法播放", Modifier.testTag("playback-terminal-notice")
+                Text(playbackNotice.orEmpty(), Modifier.testTag("playback-terminal-notice")
                     .background(Color(0xE0161820), RoundedCornerShape(12.dp)).padding(16.dp), color = Color.White)
             }
         if (personalOpenNotice && screen == "browse") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {

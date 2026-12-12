@@ -156,7 +156,17 @@ internal fun KernelMinimalControls(
         // Text floats on the image: no heavy full-width title scrim.
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = Color.White, fontSize = 20.sp, modifier = Modifier.widthIn(max = 520.dp).testTag("player-title"), maxLines = 1)
+            val episodeLabel = remember(title, subtitleSeason, subtitleEpisode) {
+                SubtitleEpisode.suffix(title, subtitleSeason, subtitleEpisode)
+            }
+            // Reserve room for the coordinate even if the title must ellipsize.
+            Row(Modifier.widthIn(max = 520.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = Color.White, fontSize = 20.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).testTag("player-title"))
+                if (episodeLabel.isNotEmpty()) Text(episodeLabel, color = Color.White, fontSize = 20.sp,
+                    maxLines = 1, modifier = Modifier.padding(start = 12.dp).testTag("player-episode-coordinate"))
+            }
             val decoded = player.videoSize
             if (specsReady && decoded.width > 0 && decoded.height > 0) {
                 Text("  " + PlayerQualityLabel.fromSize(decoded.width, decoded.height), color = Color.White,
@@ -219,7 +229,10 @@ internal fun KernelMinimalControls(
                                 reduced = reduced,
                                 quiet = true
                             ) {
-                                if (!onlineSubtitleLoading) {
+                                if (session.subtitleEpisodeUnresolved) {
+                                    onInteraction()
+                                    onlineSubtitleMessage = "无法确认当前季集"
+                                } else if (!onlineSubtitleLoading) {
                                     onlineSubtitleLoading = true
                                     onlineSubtitleMessage = null
                                     onInteraction()
@@ -235,7 +248,11 @@ internal fun KernelMinimalControls(
                                         }.getOrDefault(emptyList())
                                         if (!session.isClosed) captionClock?.candidates = found
                                         onlineSubtitleLoading = false
-                                        onlineSubtitleMessage = if (found.isEmpty()) "未搜到匹配的在线字幕" else null
+                                        onlineSubtitleMessage = when {
+                                            found.isNotEmpty() -> null
+                                            subtitleEpisode != null -> "未搜到本集字幕"
+                                            else -> "未搜到匹配的在线字幕"
+                                        }
                                     }
                                 }
                             }

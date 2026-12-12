@@ -56,7 +56,10 @@ data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emp
                          internal val subtitleScope: String = "",
                          internal val subtitleEdition: String = "",
                          internal val subtitleYear: Int? = null,
-                         internal val subtitleTmdb: Int? = null)
+                         internal val subtitleTmdb: Int? = null,
+                         internal val subtitleSeason: Int? = null,
+                         internal val subtitleEpisode: Int? = null,
+                         internal val subtitleEpisodeUnresolved: Boolean = false)
 sealed interface PlaybackResult {
     data class Ready(val media: PlaybackMedia) : PlaybackResult
     data class Unavailable(val reason: String) : PlaybackResult

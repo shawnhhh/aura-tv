@@ -26,6 +26,7 @@ jobs:
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: 28
+      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test
   diagnostic-api34:
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
     uses: ./.github/workflows/herrin-diagnostic-zip.yml

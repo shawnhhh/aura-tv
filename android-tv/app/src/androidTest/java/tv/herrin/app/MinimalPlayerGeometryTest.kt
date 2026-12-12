@@ -23,6 +23,7 @@ class MinimalPlayerGeometryTest {
             val players = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
             compose.setContent { AuthorizedPlaybackPanel(media, onPlayer = { players.add(it) }, onBack = {}) }
             compose.waitUntil(7000) { runCatching { compose.onNodeWithTag("transport-toggle").assertExists() }.isSuccess }
+            compose.onNodeWithTag("player-episode-coordinate").assertDoesNotExist()
             val root = compose.onNodeWithTag("player-root-focus").fetchSemanticsNode().boundsInRoot
             val left = compose.onNodeWithTag("transport-rewind").fetchSemanticsNode().boundsInRoot
             val right = compose.onNodeWithTag("transport-forward").fetchSemanticsNode().boundsInRoot
@@ -85,7 +86,11 @@ class MinimalPlayerGeometryTest {
                     .setHeader("Content-Type", "video/mp4").setBody(okio.Buffer().write(bytes))
             }
             server.start()
-            val media = PlaybackMedia(server.url("/baseline.mp4").toString(), displayTitle = "Original controlled fixture")
+            val series = Film("tmdb-tv-74","Original controlled fixture","Fixture","剧集","2026","",1,8,
+                playbackEpisodes = listOf(PlaybackEpisode(18, "第18集",
+                    listOf(PlaybackLine("s2","第2季","local",episodeTitle="第4集")))))
+            val media = PlaybackMedia(server.url("/baseline.mp4").toString())
+                .withSubtitleIdentity(series,18,"s2","test",null,java.util.UUID.randomUUID().toString())
             val player = java.util.concurrent.atomic.AtomicReference<androidx.media3.exoplayer.ExoPlayer>()
             compose.setContent { AuthorizedPlaybackPanel(media, onPlayer = { player.set(it) }, onBack = {}) }
             var frames = 0
@@ -94,6 +99,8 @@ class MinimalPlayerGeometryTest {
                 frames > 0
             }
             inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("player-title").assertTextEquals(series.title).assertIsDisplayed()
+            compose.onNodeWithTag("player-episode-coordinate").assertTextEquals("第2季 第4集").assertIsDisplayed()
             compose.onNodeWithTag("transport-subtitle").performClick()
             val before = frames
             val opened = android.os.SystemClock.elapsedRealtime()

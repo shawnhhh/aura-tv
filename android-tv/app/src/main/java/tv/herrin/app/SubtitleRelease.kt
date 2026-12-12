@@ -17,7 +17,10 @@ internal fun PlaybackMedia.withSubtitleIdentity(film: Film, episode: Int, line: 
         option?.personalConnection.orEmpty(),entry?.title.orEmpty(),option?.episodeTitle.orEmpty())
     val tmdb = film.tmdbTvId ?: Regex("^tmdb-(?:movie|tv)-(\\d+)$").matchEntire(film.indexedTmdbKey ?: film.id)
         ?.groupValues?.get(1)?.toIntOrNull()
-    return copy(diagnosticSessionId = diagnostic, displayTitle = film.title, subtitleScope = key,
+    val coordinate = SubtitleEpisode.selected(film, episode, line)
+    return copy(subtitleSeason = coordinate?.season, subtitleEpisode = coordinate?.number,
+        subtitleEpisodeUnresolved = coordinate == null && SubtitleEpisode.isSeries(film),
+        diagnosticSessionId = diagnostic, displayTitle = film.title, subtitleScope = key,
         subtitleEdition = edition, subtitleYear = film.year.take(4).toIntOrNull(), subtitleTmdb = tmdb)
 }
 
@@ -26,7 +29,6 @@ internal data class SubtitleRelease(val title: String, val original: String, val
 
 internal object SubtitleMatching {
     private val punctuation = Regex("[^\\p{L}\\p{N}]")
-    private val episodeToken = Regex("""(?i)(?:s(\d{1,3})[. _-]*e|(\d{1,3})x)(\d{1,4})(?!\d)""")
     private val yearToken = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
     private val tmdbToken = Regex("""(?i)tmdb[. _:=#-]*(\d+)""")
     private val rate = Regex("""(?i)(?<!\d)(23\.976|24|25|29\.97|30|50|59\.94|60)\s*fps""")
@@ -65,10 +67,9 @@ internal object SubtitleMatching {
         if (id != null && media.tmdb != null) compare(2,id == media.tmdb,100)
         val published = yearToken.find(name.replace(tmdbToken,""))?.value?.toIntOrNull()
         if (published != null && media.year != null) compare(4,published == media.year,32)
-        val token = episodeToken.find(name)
-        val s = token?.let { it.groupValues[1].ifBlank { it.groupValues[2] }.toIntOrNull() }
-        val e = token?.groupValues?.get(3)?.toIntOrNull()
-            ?: Regex("""(?i)(?:第|\be)0*(\d{1,4})(?:集|话|\b)""").find(name)?.groupValues?.get(1)?.toIntOrNull()
+        val episodeMarkers = item.markers()
+        val s = episodeMarkers.season
+        val e = episodeMarkers.episode
         if (s != null && media.season != null) compare(8,s == media.season,65)
         if (e != null && media.episode != null) compare(16,e == media.episode,80)
         fun pair(a: String?, b: String?, bit: Int, weight: Int) {

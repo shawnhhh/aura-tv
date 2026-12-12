@@ -13,8 +13,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- 本轮源码提交为 [685db7ea9e9bd2726e9d5afe37df708d5c508381](https://github.com/shawnhhh/aura-tv/commit/685db7ea9e9bd2726e9d5afe37df708d5c508381)，[Run 48936301958](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958)。继承基线 f299e502，后续文档提交不改变 APK。
-- 当前构建为 `versionCode = 77`，`versionName = "0.4.73-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
+- 上轮源码提交为 [685db7ea9e9bd2726e9d5afe37df708d5c508381](https://github.com/shawnhhh/aura-tv/commit/685db7ea9e9bd2726e9d5afe37df708d5c508381)，[Run 48936301958](https://github.com/shawnhhh/aura-tv/actions/runs/48936301958)。继承基线 f299e502，后续文档提交不改变 APK。
+- 当前构建为 `versionCode = 78`，`versionName = "0.4.74-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
 

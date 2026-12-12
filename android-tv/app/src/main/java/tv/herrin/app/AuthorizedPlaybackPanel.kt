@@ -833,8 +833,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             onPanelBack = { downTime, close -> requestBack("control-popup", downTime, close) },
             specsReady = if (playback.whole) kernelFirstFrame || frameSinceSelection && kernelSelectedEpisode == media.kernelPlayback?.episode else frameSinceSelection,
             subtitleOriginalTitle = params.subtitleOriginalTitle,
-            subtitleSeason = skipIntroMetadata?.season,
-            subtitleEpisode = skipIntroMetadata?.episode)
+            subtitleSeason = media.subtitleSeason,
+            subtitleEpisode = media.subtitleEpisode)
         if (testDiagnostics && !playback.whole && PlayerRemoteFocusPolicy.showTransport(
                 live = isLive, controlsVisible = controlsVisible,
                 errorVisible = errorMessage != null)) {

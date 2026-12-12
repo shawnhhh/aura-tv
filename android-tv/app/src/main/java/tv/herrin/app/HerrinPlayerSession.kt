@@ -89,6 +89,7 @@ internal class HerrinPlayerSession(context: Context, private var media: Playback
     }
     fun pause() { if (isActiveWhole()) requireNotNull(runtime).gateway.pause() else if (!whole && !closed) requireNotNull(legacy).pause() }
     val subtitleClock get() = legacy?.subtitleClock
+    val subtitleEpisodeUnresolved get() = media.subtitleEpisodeUnresolved
     fun subtitleMatch(original: String, season: Int?, episode: Int?) = SubtitleRelease(
         media.displayTitle, original, media.subtitleEdition, media.subtitleYear,
         media.subtitleTmdb, season, episode, player.duration.takeIf { it > 0 },

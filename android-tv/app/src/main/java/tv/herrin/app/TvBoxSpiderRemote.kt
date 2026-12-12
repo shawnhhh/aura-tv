@@ -1178,7 +1178,12 @@ internal class TvBoxSpiderBridge(context: Context) {
             "MS=" + ((System.nanoTime()-diagnosticStart)/1_000_000).coerceAtMost(99999))
         require(response.length <= SpiderIpc.MAX_RESPONSE_CHARS) { "Spider 返回内容超过进程通信限制" }
         val result = withContext(Dispatchers.Default){JSONObject(response)}
-        if (operation == SpiderIpc.PLAY) SpiderPlaybackEvidence.replay(result.optJSONArray("playbackEvidence"))
+        if (operation == SpiderIpc.PLAY) {
+            val evidence = result.optJSONArray("playbackEvidence")
+            if (!result.optBoolean("ok") && (evidence == null || evidence.length() == 0))
+                HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAY_REPLY_WITHOUT_EVIDENCE")
+            SpiderPlaybackEvidence.replay(evidence)
+        }
         if (result.optBoolean("ok")) SpiderResult.Ready(result)
         else {
             val failureMessage = result.optString("message").ifBlank { "Spider 返回错误" }

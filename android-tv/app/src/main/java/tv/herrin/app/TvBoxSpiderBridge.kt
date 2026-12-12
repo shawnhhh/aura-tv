@@ -1037,8 +1037,10 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (exception: Exception) {
+        SpiderPlaybackEvidence.workerFailure(exception)
         SpiderResult.Failure("Spider ${SpiderFailureDetails.message(exception)}")
     } catch (error: LinkageError) {
+        SpiderPlaybackEvidence.workerFailure(error)
         SpiderResult.Failure("Spider ${SpiderFailureDetails.message(error)}")
     }
 
@@ -1126,6 +1128,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                         error("播放授权窗口无法打开，请重试")
                     SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
                     HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
+                    SpiderPlaybackEvidence.enteringContent()
                     spider.playerContent(selected.title, selected.uri, activeVipFlags)
                 }
             }
