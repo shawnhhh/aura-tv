@@ -33,7 +33,21 @@ jobs:
           "$sdk_manager" 'platforms;android-35' 'build-tools;35.0.0'
       - name: JVM, lint and Debug build
         run: |
-          gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests tv.herrin.app.DiagnosticExportJobTest --tests tv.herrin.app.ConfigPairingSessionTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2; do
+            if gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests tv.herrin.app.DiagnosticExportJobTest --tests tv.herrin.app.ConfigPairingSessionTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            # Only retry a reported Maven HTTP 429, once. Never suppress test or build failures.
+            if [[ "$attempt" != 1 ]] || ! grep -Eq 'Received status code 429 from server|HTTP (status )?429' "$log"; then
+              exit 1
+            fi
+            echo "Dependency server rate limited the build; retrying once after 30 seconds."
+            sleep 30
+          done
+          exit 1
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
