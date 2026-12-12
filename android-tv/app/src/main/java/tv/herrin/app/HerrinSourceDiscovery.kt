@@ -126,6 +126,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
     private val mutations = Mutex()
     @Volatile private var snapshot = Snapshot("", 0)
     private var durableWork: String? = null
+    // A transport loss closes this pass only. Subsequent sibling layout writes
+    // must not persist this temporary failure as a provider response.
+    private val interruptedDetails = mutableSetOf<String>()
     private data class CachedDetail(val revision: String, val expiresAt: Long, val value: Detail)
     private val liveDetails = linkedMapOf<String, CachedDetail>()
 
@@ -151,6 +154,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             require(expected.spiderOrigin?.site == detailed.spiderOrigin?.site &&
                 expected.spiderOrigin?.runtime == detailed.spiderOrigin?.runtime)
         }
+        interruptedDetails.remove(key)
         val layout=detailed.playbackEpisodes.mapNotNull { episode ->
             val lines = episode.lines.filter { it.id.isNotBlank() && it.uri.isNotBlank() }
             if (lines.isEmpty()) return@mapNotNull null
@@ -245,8 +249,10 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
     private fun saveNode(node: Node) {
         val work = durableWork ?: return
         val outcome = snapshot.outcomes[node.id] ?: return
-        cache?.save(work, node, outcome, snapshot.hits.filter { it.node.id == node.id },
-            snapshot.detailed, snapshot.failedDetails)
+        val state = snapshot
+        val hits = state.hits.filter { it.node.id == node.id }
+        if (interruptedDetails.isEmpty()) cache?.save(work,node,outcome,hits,state.detailed,state.failedDetails)
+        else cache?.save(work,node,outcome,hits,state.detailed - interruptedDetails,state.failedDetails - interruptedDetails)
     }
 
     /** Cancelled nodes stay pending; only terminal nodes are skipped by a continuation. */
@@ -263,6 +269,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val cached = work?.let { cache?.nodes(it) }.orEmpty()
         mutations.withLock {
         durableWork = work
+        interruptedDetails.clear()
         if (work != null && cache != null) {
             snapshot = Snapshot(revision, unique.size, selection = cache.selection(work))
             applyCache(unique, cached)
@@ -368,6 +375,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     mutations.withLock {
                         if (snapshot.revision == revision && version.get() == ticket) {
                             snapshot = snapshot.copy(detailed = snapshot.detailed + hit.key, failedDetails = snapshot.failedDetails + hit.key)
+                            if (failure is SourceCandidateFailure && failure.workerLost) interruptedDetails.add(hit.key)
                             saveNode(node)
                             deliver()
                         }

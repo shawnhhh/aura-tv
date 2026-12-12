@@ -1348,8 +1348,10 @@ internal class TvBoxSpiderBridge(context: Context) {
         val keyword = query.trim().take(120)
         if (keyword.length < 2) return SpiderResult.Failure("搜索片名太短")
         val payload = JSONObject().put("site", SpiderIpc.site(site)).put("query", keyword)
+        val deaths = workerDeaths.get()
         return when (val response = request(SpiderIpc.SEARCH, payload, invocation)) {
-            is SpiderResult.Failure -> response
+            is SpiderResult.Failure -> if (!response.authorizationEnded && workerDeaths.get() != deaths)
+                response.copy(workerLost = true) else response
             is SpiderResult.Ready -> try {
                 if (response.value.optString("queryIdentity") != SourceHealthIndex.digest(keyword))
                     return SpiderResult.Failure("SEARCH_QUERY_IDENTITY_MISMATCH：站点搜索查询身份已变化")
@@ -1369,9 +1371,11 @@ internal class TvBoxSpiderBridge(context: Context) {
         kernelPages?.let { return it.details(film) }
         val invocation = sourceSession.snapshot()
         if (!ownsFilm(film, invocation)) return SpiderResult.Failure("Spider 影片来源已失效，请重新查找片源")
+        val deaths = workerDeaths.get()
         return when (val response = request(SpiderIpc.DETAILS,
             JSONObject().put("film", SpiderIpc.film(film)), invocation)) {
-            is SpiderResult.Failure -> response
+            is SpiderResult.Failure -> if (!response.authorizationEnded && workerDeaths.get() != deaths)
+                response.copy(workerLost = true) else response
             is SpiderResult.Ready -> try {
                 val detail = SpiderIpc.readFilm(response.value.getJSONObject("film"))
                 HerrinPlaybackDiagnosticJournal.record("SPIDER", "DETAILS_RETURNED", "COUNT=${detail.playbackEpisodes.size.coerceAtMost(99999)}")

@@ -37,21 +37,31 @@ class HerrinDiscoveryPersistenceTest {
         try {
             repeat(2) { round ->
                 HerrinDiscoveryCache(context, name).use { store ->
+                    val layoutNode = node("layout") { true }
+                    val resumed = HerrinSourceDiscovery.Node("layout","layout",layoutNode.type,layoutNode.search,
+                        details = {
+                            if (round == 0) throw SourceCandidateFailure(SourceSearchStage.DETAILS,
+                                SourceSearchOutcome.ERROR,workerLost = true)
+                            layoutNode.details(it)
+                        },identity = identity)
                     val nodes = listOf(node("dead") {
                         if (round == 0) throw SourceCandidateFailure(
                             SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED, workerLost = true)
                         true
-                    }, node("healthy") { false })
+                    }, node("healthy") { false }, resumed)
                     val snapshots = mutableListOf<HerrinSourceDiscovery.Snapshot>()
                     HerrinSourceDiscovery(store).search("config", nodes, null, Mutex(), work = work) { snapshots += it }
                     if (round == 0) {
                         assertEquals(HerrinSourceDiscovery.Outcome.FAILED, snapshots.last().outcomes["dead"])
                         assertEquals(HerrinSourceDiscovery.Outcome.SEARCHING,
                             store.nodes(work)[HerrinDiscoveryCache.stableNode(nodes.first())]?.second?.outcome)
-                    } else assertEquals(setOf("dead"), snapshots.last().selectableNodeIds)
+                        val hit = store.nodes(work).getValue(HerrinDiscoveryCache.stableNode(resumed)).second.hits.single()
+                        assertFalse(hit.done)
+                        assertFalse(hit.failed)
+                    } else assertEquals(setOf("dead","layout"), snapshots.last().selectableNodeIds)
                 }
             }
-            assertEquals(mapOf("dead" to 2, "healthy" to 1), calls)
+            assertEquals(mapOf("dead" to 2, "healthy" to 1, "layout" to 2), calls)
         } finally { context.deleteDatabase(name) }
     }
 

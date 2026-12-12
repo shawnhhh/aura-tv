@@ -104,7 +104,8 @@ internal object HerrinDiscoveryNodes {
                         SpiderDiscoveryTurn.beforeRequest()
                         when(val result=bridge.details(fresh.film)) {
                             is SpiderResult.Ready -> HerrinSourceDiscovery.Detail(result.value)
-                            is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,SourceSearchOutcome.ERROR)
+                            is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,
+                                SourceSearchOutcome.ERROR,workerLost = result.workerLost)
                         }
                     }
                 }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))

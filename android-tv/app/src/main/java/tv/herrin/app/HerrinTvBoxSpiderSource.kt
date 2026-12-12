@@ -34,6 +34,10 @@ internal class HerrinTvBoxSpiderSource(
                 bridge.search(site, name)
             }
             if (search is SpiderResult.Failure) {
+                if (search.workerLost) {
+                    if (found.isNotEmpty()) break
+                    throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.ERROR,workerLost = true)
+                }
                 failedQueries = true
                 continue
             }
