@@ -197,7 +197,7 @@ internal object SpiderVodCodec {
         val tracks = data.optJSONArray("subs") ?: return emptyList()
         return (0 until minOf(tracks.length(), 6)).mapNotNull { index ->
             val track = tracks.optJSONObject(index) ?: return@mapNotNull null
-            val subtitleUrl = TvBoxUrl.normalize(track.optString("url"), allowHttp) ?: return@mapNotNull null
+            val subtitleUrl = TvBoxUrl.media(track.optString("url"), allowHttp) ?: return@mapNotNull null
             val format = FongMiSubtitleFormats.supportedMime(subtitleUrl, track.optString("format"))
                 ?: return@mapNotNull null
             val lang = track.optString("lang").trim().lowercase().ifBlank { "und" }

@@ -215,6 +215,19 @@ public final class NativeFongMiRoute {
             } else {
                 return null;
             }
+            // A subtitle is independently optional. Bind each proxy alias to
+            // this same site, never replay a foreign/retired capability.
+            JSONArray subs = root.optJSONArray("subs");
+            if (subs != null) {
+                JSONArray bound = new JSONArray();
+                for (int i = 0; i < Math.min(6, subs.length()); ++i) {
+                    JSONObject track = subs.optJSONObject(i);
+                    if (track == null || !(track.opt("url") instanceof String)) continue;
+                    String next = mediaUrl(track.optString("url"), siteKey, proxy);
+                    if (next != null) bound.put(track.put("url", next));
+                }
+                root.put("subs", bound);
+            }
             return root.toString();
         } catch (Exception ignored) {
             return null;

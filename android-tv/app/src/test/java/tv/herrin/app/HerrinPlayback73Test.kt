@@ -39,6 +39,31 @@ class HerrinPlayback73Test {
         }
     }
 
+    @Test fun subtitleAliasUsesOnlyThisSessionAndKnownFormatsSurviveIpc() {
+        NativeFongMiProxy("ok", { arrayOf(200,"text/vtt",ByteArrayInputStream(byteArrayOf(1))) }, null).use { proxy ->
+            val alias = "proxy://do=jar&siteKey=ok&part=captions"
+            val raw = """{"url":"proxy://do=jar&siteKey=ok&part=media","subs":[
+                {"url":"$alias","format":"vtt","lang":"zh"},
+                {"url":"proxy://do=jar&siteKey=foreign","format":"srt"},
+                {"url":"file:///private.srt","format":"srt"}]}"""
+            fun resolve(source: String): PlaybackMedia {
+                val bound = requireNotNull(NativeFongMiRoute.playerContent(source,"ok",proxy))
+                val media = (SpiderVodCodec.player(bound,true) as PlaybackResult.Ready).media
+                return (SpiderIpc.readPlayback(SpiderIpc.playback(media),true) as PlaybackResult.Ready).media
+            }
+            val track = resolve(raw).subtitles.single()
+            assertEquals("text/vtt",track.mimeType)
+            assertTrue(NativeFongMiRoute.isNativeProxy(track.uri))
+            val cache = PlaybackResolutionCache()
+            cache.put(PlaybackResolutionCache.Key("o","ok","v",1,"l",1,""),
+                PlaybackMedia("https://original.invalid/film",subtitles=listOf(track)))
+            assertEquals(0,cache.size())
+            proxy.renewPlaybackCapability()
+            assertTrue(resolve(raw.replace(alias,track.uri)).subtitles.isEmpty())
+            assertNotEquals(track.uri,resolve(raw).subtitles.single().uri)
+        }
+    }
+
     @Test fun callbackStatusIsNotReplacedByGatewayFailure() {
         NativeFongMiProxy("ok", { arrayOf(403,null,null) }, null).use { proxy ->
             val c = URL(proxy.siteUrl()).openConnection() as HttpURLConnection

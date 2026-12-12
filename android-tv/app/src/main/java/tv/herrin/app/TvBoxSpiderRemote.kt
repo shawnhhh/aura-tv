@@ -235,7 +235,7 @@ internal object SpiderIpc {
         val subs = response.optJSONArray("subs") ?: JSONArray()
         val subtitles = (0 until minOf(6, subs.length())).mapNotNull { index ->
             val track = subs.optJSONObject(index) ?: return@mapNotNull null
-            val trackUrl = TvBoxUrl.normalize(track.optString("url"), allowHttp)
+            val trackUrl = TvBoxUrl.media(track.optString("url"), allowHttp)
                 ?: return@mapNotNull null
             val format = FongMiSubtitleFormats.supportedMime(trackUrl, track.optString("format"))
                 ?: return@mapNotNull null

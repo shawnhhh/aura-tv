@@ -217,7 +217,10 @@ public final class Driver extends Instrumentation {
         await("callback400",25,() -> new File(scratch,"probe-failure").exists());
         focused("episode-1");
         sendKeyDownUpSync(KEYCODE_DPAD_UP);
-        await("line",8,() -> find("episode-1") == null || !find("episode-1").isFocused());
+        await("line",8,() -> {
+            AccessibilityNodeInfo card = find("episode-1");
+            return card == null || !card.isFocused();
+        });
         sendKeyDownUpSync(KEYCODE_DPAD_DOWN);
         focused("episode-1");
         sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
@@ -231,12 +234,15 @@ public final class Driver extends Instrumentation {
     }
     private void inspect(String rows) throws Exception {
         int releases=0, cancels=0, first=0;
+        boolean callback400 = false;
         long gaps=0, startBuffer=0, bufferChanges=0;
         for (String row : rows.split("\n")) {
             if (row.trim().isEmpty()) continue;
             JSONObject e = new JSONObject(row);
             String kind = e.optString("event");
             seen.add(kind);
+            if ("MEDIA_HTTP_CALLBACK".equals(kind) && e.getJSONObject("fields").getInt("STATUS")==400)
+                callback400 = true;
             if (kind.equals("SEEK_FIRST_FRAME")) first++;
             boolean cancel = kind.equals("SEEK_CANCEL");
             if (!cancel && !kind.equals("SEEK_RELEASE")) continue;
@@ -265,6 +271,8 @@ public final class Driver extends Instrumentation {
             .append(" frames=").append(first);
         check(releases==3 && cancels==1 && first>0 && gaps>0);
         check(startBuffer + bufferChanges > 0);
+        step("verify-proxy");
+        check(callback400);
         for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR"}) {
             step("check-" + name);
             check(seen.contains(name));

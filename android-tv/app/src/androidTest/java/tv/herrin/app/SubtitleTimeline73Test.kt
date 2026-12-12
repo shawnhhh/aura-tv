@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import java.io.File
 
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class SubtitleTimeline73Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val srt = "1\n00:00:00,000 --> 00:00:04,000\nOpening\n\n2\n00:00:19,000 --> 00:00:21,000\nMiddle\n\n3\n00:00:21,000 --> 00:00:28,000\nNext\n"

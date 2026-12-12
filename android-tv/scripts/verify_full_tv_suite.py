@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 REQUIRED_CLASSES = (
     "PlayerHoldPreviewTest",
+    "VersionRecovery73Test",
+    "SubtitleTimeline73Test",
     "SettingsModulesTest",
     "PlayerControlsUiTest",
     "SpiderRuntimeActivityTest",

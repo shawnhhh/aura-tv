@@ -158,7 +158,17 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
     private fun selectNativeKey() {
         val p = player ?: return
         val option = PlaybackTransport.options(p, C.TRACK_TYPE_TEXT).firstOrNull { it.selected }
-        selectKey(option?.let { "native|" + (it.trackId ?: (it.label + "|" + it.groupIndex + "|" + it.trackIndex)) })
+        selectKey(option?.let {
+            // Media3 external IDs include the entire transient signed URI.
+            // Keep the authored identity stable through proxy rotation.
+            val track = media.subtitles.firstOrNull { sub ->
+                HerrinPlaybackAdapter.externalSubtitleTrackId(sub.uri) == it.trackId
+            }
+            if (track == null) SubtitleKey.digest("native",it.label,it.trackId.orEmpty(),
+                it.groupIndex.toString(),it.trackIndex.toString())
+            else SubtitleKey.digest("external",track.language,track.title,track.mimeType.orEmpty(),
+                media.subtitles.indexOf(track).toString(),runCatching { java.net.URI(track.uri).path }.getOrNull().orEmpty())
+        })
     }
 
     fun useNative() {

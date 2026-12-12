@@ -26,7 +26,7 @@ public final class Probe extends Spider {
     @Override public String playerContent(String flag, String id, List<String> vip) throws Exception {
         String query = "do=jar&siteKey=" + siteKey + "&part=";
         JSONObject track = new JSONObject().put("format","vtt").put("lang","zh").put("flag",1)
-            .put("name","Controlled").put("url",Init.base + "&" + query + "captions.vtt");
+            .put("name","Controlled").put("url","proxy://" + query + "captions.vtt");
         return new JSONObject().put("parse",0).put("format","mp4")
             .put("url","proxy://" + query + id + "&signed=a%2Bb%3Dc%26d")
             .put("subs",new JSONArray().put(track)).toString();

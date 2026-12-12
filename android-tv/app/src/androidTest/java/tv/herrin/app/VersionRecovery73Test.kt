@@ -66,8 +66,13 @@ class VersionRecovery73Test {
             compose.waitUntil(15000) { visible(tag) }
             compose.onNodeWithTag(tag).performClick()
             compose.waitUntil(15000) { visible("film-detail-list") }
-            compose.onNodeWithTag("film-detail-list").performScrollToNode(hasTestTag("episode-1"))
-            compose.onNodeWithTag(DetailEpisodeFocus.ROW).performScrollToIndex(5)
+            compose.waitUntil(15000) {
+                runCatching {
+                    compose.onNodeWithTag("film-detail-list").performScrollToNode(hasTestTag("episode-1"))
+                    compose.onNodeWithTag(DetailEpisodeFocus.ROW).performScrollToIndex(5)
+                    compose.onNodeWithTag("episode-6").assertIsDisplayed()
+                }.isSuccess
+            }
             compose.onNodeWithTag("episode-6").performClick()
             compose.waitUntil(25000) { entered.get() > 0 && focused("episode-6") }
             inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
