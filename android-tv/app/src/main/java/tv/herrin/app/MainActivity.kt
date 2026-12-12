@@ -1360,6 +1360,7 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     var focusId by rememberFocusIdTracker("nav-首页", { screen }, { category })
+    val lastNonPlayback = remember { arrayOf(PlaybackReturnContext("detail", category, focusId, filmId)) }
     var pendingToolbarFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var returnScreen by rememberSaveable { mutableStateOf("browse") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -1379,6 +1380,7 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     val playbackDiagnosticId = remember(screen, filmId, episode, line, playerRetryEpoch) { PlaybackDiagnosticSession.newId() }
+    val activePlaybackId by rememberUpdatedState(playbackDiagnosticId)
     var playbackSelectionParent by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(screen, playbackDiagnosticId) {
         if (screen == "player") RuntimeDiagnostics.record("PLAYBACK", "SELECTION_STARTED",
@@ -3213,13 +3215,20 @@ private fun Herrin(startup: StartupPresentation) {
             }
         }
     }
+    val episodeFocus = remember(film.id) { DetailEpisodeFocus() }
+    val entryIndex by rememberUpdatedState(if (detailEpisodes.isEmpty()) {
+        if (providerFilms == null && !film.id.startsWith("tmdb-")) (episode - 1).coerceAtLeast(0) else -1
+    } else DetailEpisodeFocus.index(detailEpisodes, episode, line))
     val detailFocusJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     fun moveDetailFocus(target: String, down: Boolean): Boolean {
         detailFocusJob[0]?.cancel()
         RuntimeDiagnostics.record("FOCUS", "DETAIL_REGION_MOVE", "DOWN" to if (down) 1L else 0L,
             evidence = org.json.JSONObject().put("destination", target))
+        restorePlaybackDetailFocus = false
         detailFocusJob[0] = uiScope.launch {
-            DetailRegionFocus.move(settingsListState, requester(target), down)
+            if (target == "detail-current-episode" && detailSeasonEntries.isEmpty())
+                episodeFocus.restore(settingsListState) { entryIndex }
+            else DetailRegionFocus.move(settingsListState, requester(target), down)
         }
         return true
     }
@@ -3556,6 +3565,13 @@ private fun Herrin(startup: StartupPresentation) {
         RuntimeDiagnostics.record("DETAIL", "USER_SEASON_SELECTED", "SEASON" to seasonNumber.toLong(),
             "EPISODE" to entry.number.toLong(), identity = film.id)
     }
+    fun rememberEpisodeEntry(destination: String) {
+        detailFocusJob[0]?.cancel()
+        pendingHistoryFilm = null
+        tmdbState.discoveryPlayFailure = null
+        focusId = destination
+        lastNonPlayback[0] = PlaybackReturnContext("detail", category, destination, film.id)
+    }
     fun playDiscoveryEpisode(number: Int, lineId: String, returnFocus: String = "detail-current-episode"): Boolean {
         val hit = readyHit ?: return false
         val hitKey = hit.key
@@ -3572,7 +3588,7 @@ private fun Herrin(startup: StartupPresentation) {
             session = requestSession, identity = "${film.id}:$hitKey:$lineId")
         episode = number
         line = lineId
-        focusId = returnFocus
+        rememberEpisodeEntry(returnFocus)
         if (directCmsHit && ownedCms != null && cmsOriginFilm != null) {
             activeCmsSite = ownedCms.site
             spiderActive = false
@@ -3678,8 +3694,9 @@ private fun Herrin(startup: StartupPresentation) {
     LaunchedEffect(screen, film.id, detailSeason?.number, restoreSeasonFocus) {
         if (screen == "detail" && showGroup == null && restoreSeasonFocus && detailSeasonEntries.isNotEmpty()) {
             val focusIndex = detailSeasonEntries.indexOfFirst { it.contains(episode, line) }.coerceAtLeast(0)
-            detailSeasonRowState.scrollToItem(focusIndex)
-            repeat(3) {
+            if (detailSeasonRowState.layoutInfo.visibleItemsInfo.none { it.index == focusIndex })
+                detailSeasonRowState.requestScrollToItem(focusIndex)
+            repeat(12) {
                 withFrameNanos { }
                 if (runCatching { requester("detail-current-episode").requestFocus() }.isSuccess) {
                     restoreSeasonFocus = false
@@ -3764,7 +3781,6 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     DisposableEffect(spiderBridge) { onDispose { siteActivationJob[0]?.cancel() } }
-    val lastNonPlayback = remember { arrayOf(PlaybackReturnContext("detail", category, focusId, filmId)) }
     val committedReturnContext = PlaybackReturnContext(screen, category, focusId, filmId)
     val playbackReturn = if (screen in setOf("player", "play-intent")) lastNonPlayback[0] else committedReturnContext
     SideEffect {
@@ -4977,7 +4993,8 @@ private fun Herrin(startup: StartupPresentation) {
                         onFailure = {
                             if (screen == "player" && filmId == playbackAttempt.film &&
                                 episode == playbackAttempt.episode && line == playbackAttempt.line &&
-                                playerRetryEpoch == playbackAttempt.retry) finishFailedPlayback()
+                                playerRetryEpoch == playbackAttempt.retry && activePlaybackId == playbackDiagnosticId)
+                                finishFailedPlayback()
                         },
                         onMediaSpecDetected = { verifiedStreams[streamEvidenceKey] = it },
                         onPlaybackProgress = { position, duration, finished ->
@@ -5025,7 +5042,8 @@ private fun Herrin(startup: StartupPresentation) {
                         LaunchedEffect(playbackAttempt) {
                             val reason = (licensed as? PlaybackResult.Unavailable)?.reason
                             if (screen == "player" && filmId == playbackAttempt.film &&
-                                episode == playbackAttempt.episode && line == playbackAttempt.line) {
+                                episode == playbackAttempt.episode && line == playbackAttempt.line &&
+                                activePlaybackId == playbackDiagnosticId && playerRetryEpoch == playbackAttempt.retry) {
                                 val cancelled = reason == SpiderAuthorizationProtocol.CANCELLED_RESULT
                                 val (stage, fallback) = when {
                                     wrongWork -> "SELECTION" to "WORK_SELECTION_EXPIRED"
@@ -6013,13 +6031,14 @@ private fun Herrin(startup: StartupPresentation) {
                                     Text("当前影视点未返回有效的集数或线路；不会将演示集当作真实播放地址。",
                                         modifier = Modifier.testTag("source-no-playable-episodes"),
                                         color = Color(0xFFD9B78A), fontSize = 14.sp)
-                                } else item { LazyRow(Modifier.fillMaxWidth().drawWithContent { drawContent(); DetailPlaybackMetrics.timeline.episodesDrawn() },
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                } else item(key = DetailEpisodeFocus.ROW) { LazyRow(Modifier.fillMaxWidth().testTag(DetailEpisodeFocus.ROW).drawWithContent { drawContent(); DetailPlaybackMetrics.timeline.episodesDrawn() },
+                                    state = episodeFocus.row, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     if (detailEpisodes.isEmpty()) {
                                         items(film.episodes) { index ->
                                             val n = index + 1
                                             TvButton("第 $n 集", modifier = Modifier.testTag("episode-$n")
-                                                .then(if (n == episode) Modifier.focusRequester(requester("detail-current-episode")) else Modifier)
+                                                .then(episodeFocus.entry(index, entryIndex))
+                                                .onFocusChanged { if (it.isFocused) focusId = "detail-current-episode" }
                                                 .onPreviewKeyEvent { event ->
                                                     event.type == KeyEventType.KeyDown && when (event.nativeKeyEvent.keyCode) {
                                                         android.view.KeyEvent.KEYCODE_DPAD_UP -> returnDetailLine()
@@ -6034,6 +6053,7 @@ private fun Herrin(startup: StartupPresentation) {
                                                     tmdbState.tmdbSourceStatus = "选集已显示，播放授权正在就绪"
                                                 } else {
                                                     episode = n
+                                                    rememberEpisodeEntry("detail-current-episode")
                                                     DetailPlaybackMetrics.timeline.click()
                                                     screen = "player"
                                                 }
@@ -6048,7 +6068,7 @@ private fun Herrin(startup: StartupPresentation) {
                                             }
                                             PlaybackOptionCard(entry.title, null, film.backdropUrl, position,
                                                 modifier = Modifier.testTag("episode-${entry.number}")
-                                                    .then(if (entry.number == episode) Modifier.focusRequester(requester("detail-current-episode")) else Modifier)
+                                                    .then(episodeFocus.entry(i, entryIndex))
                                                     .onPreviewKeyEvent { event ->
                                                         if (event.type != KeyEventType.KeyDown) false
                                                         else when (event.nativeKeyEvent.keyCode) {
@@ -6059,10 +6079,12 @@ private fun Herrin(startup: StartupPresentation) {
                                                             else -> false
                                                         }
                                                     },
-                                                reduced = reduceMotion, selected = episode == entry.number) {
+                                                onFocus = { if (screen == "detail") focusId = "detail-current-episode" },
+                                                reduced = reduceMotion, selected = i == entryIndex) {
                                                 DetailPlaybackMetrics.timeline.click()
                                                 val selected = entry.lines.firstOrNull { it.id == line } ?: entry.lines.firstOrNull()
                                                 if (selected != null && !playDiscoveryEpisode(entry.number, selected.id) && selected.uri.isNotBlank()) {
+                                                    rememberEpisodeEntry("detail-current-episode")
                                                     episode = entry.number
                                                     line = selected.id
                                                     screen = "player"
@@ -6081,7 +6103,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 restoreGroupFocus = false
                             }
                         }
-                        if (displayFilm.people.isNotEmpty()) item {
+                        if (displayFilm.people.isNotEmpty()) item(key = DetailEpisodeFocus.CAST) {
                             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 Text("相关演职人员", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                                 LazyRow(Modifier.testTag("detail-people"),
@@ -6114,7 +6136,7 @@ private fun Herrin(startup: StartupPresentation) {
                                     }
                                 }
                             }
-                        } else if (displayFilm.actors.isNotEmpty()) item {
+                        } else if (displayFilm.actors.isNotEmpty()) item(key = DetailEpisodeFocus.CAST) {
                             Text("主演：${displayFilm.actors.take(8).joinToString(" · ")}",
                                 modifier = Modifier.testTag("detail-people")
                                     .focusRequester(requester("detail-person-0"))
@@ -6284,7 +6306,7 @@ internal fun SeasonBrowser(
     LaunchedEffect(active.number, layout.sections.size) {
         movement[0]?.cancel()
         if (tabState.layoutInfo.visibleItemsInfo.none { it.index == tabIndex }) tabState.scrollToItem(tabIndex)
-        rowState.scrollToItem(episodeIndex)
+        if (rowState.layoutInfo.visibleItemsInfo.none { it.index == episodeIndex }) rowState.scrollToItem(episodeIndex)
     }
     Column(Modifier.fillMaxWidth().testTag("season-browser"),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
