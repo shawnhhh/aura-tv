@@ -27,8 +27,15 @@ public final class Probe extends Spider {
         String query = "do=jar&siteKey=" + siteKey + "&part=";
         JSONObject track = new JSONObject().put("format","vtt").put("lang","zh").put("flag",1)
             .put("name","Controlled").put("url","proxy://" + query + "captions.vtt");
+        // First test the canonical alias and then a site-owned /proxy resource.
+        String prefix = "proxy://";
+        if ("play".equals(id)) {
+            String active = (String) Class.forName("com.github.catvod.Proxy")
+                .getMethod("getUrl", boolean.class).invoke(null, true);
+            prefix = active.replace("/proxy?", "/proxy/video.mp4?") + "&";
+        }
         return new JSONObject().put("parse",0).put("format","mp4")
-            .put("url","proxy://" + query + id + "&signed=a%2Bb%3Dc%26d")
+            .put("url",prefix + query + id + "&signed=a%2Bb%3Dc%26d")
             .put("subs",new JSONArray().put(track)).toString();
     }
     @Override public Object[] proxy(Map<String,String> params) throws Exception {

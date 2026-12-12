@@ -1384,7 +1384,8 @@ private fun Herrin(startup: StartupPresentation) {
     var playbackSelectionParent by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(screen, playbackDiagnosticId) {
         if (screen == "player") RuntimeDiagnostics.record("PLAYBACK", "SELECTION_STARTED",
-            "EPISODE_INDEX" to episode.toLong(), session = playbackDiagnosticId,
+            "EPISODE_INDEX" to episode.toLong(), "VERSION_CODE" to BuildConfig.VERSION_CODE.toLong(),
+            "DEBUGGABLE" to if (BuildConfig.DEBUG) 1L else 0L, session = playbackDiagnosticId,
             parent = playbackSelectionParent, identity = "$filmId|$line")
         if (screen !in setOf("player", "play-intent", "detail")) playbackSelectionParent = null
     }
@@ -5057,6 +5058,16 @@ private fun Herrin(startup: StartupPresentation) {
                                         "PARSE" to "CMS_PARSE_REJECTED"
                                     spiderActive -> "SPIDER_MEDIA" to "SPIDER_RESOLUTION_REJECTED"
                                     else -> "SELECTION" to "RESOURCE_SELECTION_MISSING"
+                                }
+                                if (fallback == "RESOURCE_SELECTION_MISSING") {
+                                    val entry = film.playbackEpisodes.firstOrNull { it.number == episode }
+                                    RuntimeDiagnostics.record("PLAYBACK", "SELECTION_UNAVAILABLE",
+                                        "EPISODES" to film.playbackEpisodes.size.toLong(),
+                                        "HAS_EPISODE" to if (entry != null) 1L else 0L,
+                                        "HAS_LINE" to if (entry?.lines?.any { it.id == line } == true) 1L else 0L,
+                                        "HAS_CMS" to if (activeCmsSite != null) 1L else 0L,
+                                        "HAS_SPIDER_ORIGIN" to if (film.spiderOrigin != null) 1L else 0L,
+                                        session = playbackDiagnosticId)
                                 }
                                 PlaybackTermination.record(playbackDiagnosticId, stage,
                                     if (cancelled) "AUTHORIZATION_CANCELLED" else PlaybackTermination.sourceCode(reason, fallback),

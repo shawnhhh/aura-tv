@@ -129,6 +129,7 @@ public final class NativeFongMiRoute {
             siteKey == null || siteKey.isBlank() || proxy == null) return null;
         if (source.chars().anyMatch(Character::isISOControl)) return null;
         final boolean legacy = source.regionMatches(true, 0, "proxy://", 0, 8);
+        boolean proxySuffix = false;
         final URI uri;
         final String query;
         if (legacy) {
@@ -156,11 +157,16 @@ public final class NativeFongMiRoute {
                 if (host != null && !isLoopbackHost(host)) return source;
                 return null;
             }
-            if (!"/proxy".equals(uri.getRawPath())) return null;
+            proxySuffix = !"/proxy".equals(uri.getRawPath());
+            if (proxySuffix && !proxyResource(uri.getRawPath())) return null;
             query = repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy);
         }
         Map<String, String> params = parse(query);
         if (params == null || params.size() > 32) return null;
+        // A suffix is only a format hint. Dispatch by the same explicit
+        // CatVod arguments as /proxy. Never open the supplied local port.
+        if (proxySuffix && params.getOrDefault("do", "").isBlank() &&
+            params.getOrDefault("siteKey", "").isBlank()) return null;
         String routeSite = params.get("siteKey");
         if (routeSite != null && !siteKey.equals(routeSite)) return null;
         boolean currentPort = !legacy && uri.getPort() == proxy.port();
@@ -188,6 +194,21 @@ public final class NativeFongMiRoute {
         return answer.length() <= MAX_URL ? answer.toString() : null;
     }
 
+    // FongMi/TV 305dff2 server/process/Proxy matches a /proxy prefix and
+    // passes parameters, not the path, to BaseLoader.proxy. Keep only a
+    // resource suffix in that namespace. The canonical listener and health
+    // checks still accept /proxy exclusively, with the real session token.
+    private static boolean proxyResource(String path) {
+        if (path == null || path.length() > 512) return false;
+        if (path.matches("/proxy\\.[A-Za-z0-9]{1,12}")) return true;
+        if (!path.startsWith("/proxy/")) return false;
+        if (path.equals("/proxy/")) return true;
+        for (String component : path.substring(7).split("/", -1)) {
+            if (!component.matches("[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}")) return false;
+        }
+        return true;
+    }
+
     public static String playerContent(String json, String siteKey, NativeFongMiProxy proxy) {
         try {
             JSONObject root = new JSONObject(json);
@@ -213,7 +234,7 @@ public final class NativeFongMiRoute {
                     Object entry = all.opt(i);
                     if (!(entry instanceof String)) return null;
                     String value = ((String) entry).trim();
-                    if (hasMediaScheme(value) || value.startsWith("//")) {
+                    if (hasMediaScheme(value) || encodedMedia(value) || value.startsWith("//")) {
                         String next = mediaUrl(value, siteKey, proxy);
                         if (next == null) return null;
                         all.put(i, next);
@@ -278,13 +299,15 @@ public final class NativeFongMiRoute {
         String url = ((String) value).trim();
         if (url.isEmpty() || "null".equalsIgnoreCase(url)) return "NO_MEDIA";
         if (url.length() > MAX_URL) return "URL_LIMIT";
+        url = unwrapMedia(url);
         if (url.startsWith("//")) url = "https:" + url;
         if (!hasMediaScheme(url)) return "UNSUPPORTED_URL";
         boolean alias = url.regionMatches(true, 0, "proxy://", 0, 8);
         try {
             URI uri = alias ? null : new URI(escapeQuery(url));
             if (!alias && !isLoopback(uri)) return "UNSUPPORTED_URL";
-            if (!alias && !"/proxy".equals(uri.getRawPath())) return "INVALID_PROXY_PATH";
+            if (!alias && !"/proxy".equals(uri.getRawPath()) && !proxyResource(uri.getRawPath()))
+                return "INVALID_PROXY_PATH";
             Map<String, String> args = parse(alias ? url.substring(8).replaceFirst("^/?[?]", "")
                 : repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy));
             if (args == null || args.size() > 32) return "INVALID_QUERY";
@@ -297,6 +320,57 @@ public final class NativeFongMiRoute {
             if (!args.containsKey("siteKey") && !proxy.hasStaticHandler()) return "NO_STATIC_CALLBACK";
             return "INVALID_ROUTE";
         } catch (Exception ignored) { return "INVALID_QUERY"; }
+    }
+
+    /** No raw path, host, operation, query key/value, or plugin message in diagnostics. */
+    public static String routeShape(String json, NativeFongMiProxy proxy) {
+        try {
+            Object raw = new JSONObject(json).opt("url");
+            if (!(raw instanceof String)) return "NON_STRING";
+            String value = ((String) raw).trim();
+            if (value.isEmpty()) return "EMPTY";
+            if (value.length() > MAX_URL) return "OVERSIZE";
+            if (value.chars().anyMatch(Character::isISOControl)) return "CONTROL";
+            if (encodedMedia(value)) return "ENCODED";
+            if (value.startsWith("//")) return "SCHEME_RELATIVE";
+            if (!hasMediaScheme(value)) {
+                if (value.startsWith("/")) return "RELATIVE_PATH";
+                if (value.matches("(?i)^(magnet|ed2k|rtsp|rtmp|ftp|thunder):.*")) return "NON_HTTP";
+                if (value.matches("(?i)^(file|content|data|intent):.*")) return "DEVICE_SCHEME";
+                if (value.startsWith("{") || value.startsWith("[")) return "JSON_STRING";
+                return value.contains("://") ? "OTHER_SCHEME" : "PLAIN_VALUE";
+            }
+            boolean alias = value.regionMatches(true, 0, "proxy://", 0, 8);
+            if (value.contains("#")) return "FRAGMENT";
+            if (value.matches(".*%(?![A-Fa-f0-9]{2}).*")) return "BAD_ESCAPE";
+            String query;
+            if (!alias) {
+                URI uri = new URI(escapeQuery(value));
+                if (uri.getRawUserInfo() != null) return "USER_INFO";
+                if (!isLoopback(uri)) return "EXTERNAL";
+                String path = uri.getRawPath();
+                String owner = uri.getPort() == proxy.port() ? "ACTIVE_" : "OTHER_";
+                if (path == null || path.isEmpty() || path.equals("/")) return owner + "ROOT";
+                if (!"/proxy".equals(path)) {
+                    if (path.startsWith("/proxy")) return owner + "PROXY_SUFFIX";
+                    if (path.matches("(?i).+\\.(m3u8|mp4|ts|mkv|mpd|m4s|mov|webm)")) return owner + "MEDIA_PATH";
+                    return owner + "CUSTOM_PATH";
+                }
+                query = repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy);
+            } else query = value.substring(8).replaceFirst("^/?[?]", "");
+            if (query == null || query.isEmpty()) return "QUERY_EMPTY";
+            java.util.HashSet<String> keys = new java.util.HashSet<>();
+            for (String pair : query.split("&")) {
+                if (pair.isEmpty()) continue;
+                String key = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
+                if (key.isEmpty()) return "QUERY_KEY_EMPTY";
+                if (!keys.add(key)) return "QUERY_DUPLICATE";
+                if (keys.size() > 32) return "QUERY_COUNT_LIMIT";
+                if (URLDecoder.decode(pair, StandardCharsets.UTF_8).chars().anyMatch(Character::isISOControl))
+                    return "QUERY_CONTROL";
+            }
+            return alias ? "ALIAS" : "CANONICAL";
+        } catch (Exception ignored) { return "MALFORMED"; }
     }
 
     private static boolean hasMediaScheme(String value) {
@@ -318,8 +392,22 @@ public final class NativeFongMiRoute {
             lower.startsWith("rtsp:") || lower.startsWith("android-app:"));
     }
 
+    private static boolean encodedMedia(String value) {
+        return value.regionMatches(true, 0, "https%3A%2F%2F", 0, 14) ||
+            value.regionMatches(true, 0, "http%3A%2F%2F", 0, 13) ||
+            value.regionMatches(true, 0, "proxy%3A%2F%2F", 0, 14);
+    }
+
+    private static String unwrapMedia(String value) {
+        if (!encodedMedia(value) || value.length() > MAX_URL) return value;
+        // Unwrap at most one outer encoding. Never decode a regular signed
+        // URL or turn a literal plus into a space. Validate the result normally.
+        try { return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8); }
+        catch (IllegalArgumentException badEncoding) { return value; }
+    }
+
     private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
-        String value = source.trim();
+        String value = unwrapMedia(source.trim());
         if (value.startsWith("//") && value.length() > 4) value = "https:" + value;
         return hasMediaScheme(value) ? url(value, siteKey, proxy) : null;
     }
@@ -378,9 +466,15 @@ public final class NativeFongMiRoute {
                     StandardCharsets.UTF_8);
                 String val = URLDecoder.decode(pair.contains("=") ?
                     pair.substring(pair.indexOf('=') + 1) : "", StandardCharsets.UTF_8);
-                if (key.isEmpty() || out.containsKey(key) ||
-                    key.chars().anyMatch(Character::isISOControl) || val.chars().anyMatch(Character::isISOControl))
-                    return null;
+                if (key.isEmpty() || key.chars().anyMatch(Character::isISOControl) ||
+                    val.chars().anyMatch(Character::isISOControl)) return null;
+                if (out.containsKey(key)) {
+                    // An identical media hint has one unambiguous value. Never
+                    // collapse duplicate authority, dispatch or credential keys.
+                    if (!val.equals(out.get(key)) || !(key.equals("type") || key.equals("format") ||
+                            key.equals("quality") || key.equals("flag"))) return null;
+                    continue;
+                }
                 out.put(key, val);
             }
             return out;

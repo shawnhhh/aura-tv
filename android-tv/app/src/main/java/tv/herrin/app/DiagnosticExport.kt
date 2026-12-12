@@ -31,7 +31,8 @@ internal object DiagnosticExport {
             .put("player", androidx.media3.common.MediaLibraryInfo.VERSION_SLASHY)
             .put("kernel", "Media3 / CatVod compatibility host")
             .put("version", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE)
-            .put("sourceCommit", BuildConfig.SOURCE_COMMIT)
+            .put("sourceCommit", BuildConfig.SOURCE_COMMIT).put("buildType", BuildConfig.BUILD_TYPE)
+            .put("debuggable", BuildConfig.DEBUG)
     }
 
     /** Called on the export worker. No media probe, scanner or provider API is invoked. */
@@ -62,6 +63,7 @@ internal object DiagnosticExport {
             var evictedBytes = 0L
             var unreadableRecords = 0L
             var derivedExceptions = 0
+            val playbackCounts = sortedMapOf<String, Int>()
             val paths = sections.values.associateWith { File(scratch, it) }.toMutableMap()
             paths["runtime.log"] = File(scratch, "runtime.log")
             paths["node_search_coverage.jsonl"] = File(scratch, "node_search_coverage.jsonl")
@@ -99,6 +101,9 @@ internal object DiagnosticExport {
                         writers.getValue("runtime.log").appendLine(line)
                         writers.getValue(file).appendLine(line)
                         val name = event.optString("event")
+                        if (module == "PLAYBACK" && (name.startsWith("ROUTE_") || name.startsWith("ADDRESS_") ||
+                            name in setOf("SELECTION_STARTED", "PLAYER_CONTENT_REJECTED", "FIRST_VIDEO_FRAME", "PLAYBACK_TERMINAL")))
+                            playbackCounts[name] = (playbackCounts[name] ?: 0) + 1
                         if (module == "DETAIL" && (name.startsWith("PLAN_SITE_") || name.startsWith("NODE_") ||
                                 name.startsWith("LOOKUP_"))) {
                             writers.getValue("node_search_coverage.jsonl").appendLine(line)
@@ -150,6 +155,11 @@ internal object DiagnosticExport {
             paths["summary.txt"] = File(scratch, "summary.txt").apply {
                 writeText(buildString {
                     appendLine("HERRIN ${BuildConfig.VERSION_NAME} ${BuildConfig.SOURCE_COMMIT}")
+                    appendLine("导出版本 ${BuildConfig.BUILD_TYPE}")
+                    if (playbackCounts.isNotEmpty()) {
+                        appendLine("播放事件计数，同一会话可含多个事件")
+                        playbackCounts.forEach { (name, count) -> appendLine("$name $count") }
+                    }
                     appendLine("记录范围：${if (session.isEmpty()) "全部保留日志" else "所选会话"}")
                     counts.forEach { (name, count) -> appendLine("$name $count") }
                     appendLine("异常文件：原始模块 ${counts.getValue("EXCEPTIONS")}，其他模块派生 $derivedExceptions")

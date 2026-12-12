@@ -1057,6 +1057,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             ?: run {
                 val reason = NativeFongMiRoute.rejection(raw, siteKey, localProxy)
                 SpiderPlaybackEvidence.rejection(reason)
+                SpiderPlaybackEvidence.routeShape(NativeFongMiRoute.routeShape(raw, localProxy))
                 return PlaybackResult.Unavailable(when (reason) {
                     "INVALID_JSON" -> "PARSE_INVALID_JSON：Spider 播放结果格式错误"
                     "NO_MEDIA" -> "PARSE_NO_MEDIA_URL：该版本未返回播放地址，请核对来源授权"
@@ -1065,6 +1066,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     else -> "NATIVE_PROXY_ROUTE_REJECTED：本机代理无法接受本次线路（$reason）"
                 })
             }
+        val shape = NativeFongMiRoute.routeShape(raw, localProxy)
+        if (shape.endsWith("_PROXY_SUFFIX") || shape == "ENCODED")
+            SpiderPlaybackEvidence.routeShape("BOUND_$shape")
         val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
                 context = context,
                 playerContent = nativeContent,

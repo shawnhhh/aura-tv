@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-12 [0.4.74-alpha / 78 正在开发](android-tv/docs/detail-player/PLAYBACK-0.4.74.md)。新收到的两个 0.4.73 实机包中 56 次选播有 45 次 Spider 拒绝。下面的 0.4.73 受控运行记录保留供对照。
+
 > 2026-12-12 · 0.4.73-alpha / 77 · [本轮台账和验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md)记录 H-089 至 H-095 的开发、实测范围和签名。实际交付 APK 来自 685db7ea。新旧版本证书不同，不能直接覆盖此前的 0.4.72 Perf。
 
 > 本文件作为 Codex、Gemini 及后续 AI 接手 HERRIN Android TV 项目的唯一最新状态入口。历史台账参见 [android-tv/docs/detail-player/PROGRESS.md](android-tv/docs/detail-player/PROGRESS.md)、[android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md](android-tv/docs/detail-player/H-20261202-TCL-HISENSE.md)、[android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md](android-tv/docs/detail-player/H-20261205-PLAYBACK-AND-SEARCH.md) 与 [android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md](android-tv/docs/detail-player/TCL-H-ACCEPTANCE.md)。

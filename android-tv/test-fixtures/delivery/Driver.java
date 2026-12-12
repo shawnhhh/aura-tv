@@ -300,7 +300,7 @@ public final class Driver extends Instrumentation {
         check(startBuffer + bufferChanges > 0);
         step("verify-proxy");
         check(callback400);
-        for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR"}) {
+        for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR","ADDRESS_BOUND_ACTIVE_PROXY_SUFFIX"}) {
             step("check-" + name);
             check(seen.contains(name));
         }
@@ -326,7 +326,10 @@ public final class Driver extends Instrumentation {
             }
         } finally { c.disconnect(); }
         check(entries.size()==4);
-        check(commit.equals(new JSONObject(entries.get("device.json")).getString("sourceCommit")));
+        JSONObject device = new JSONObject(entries.get("device.json"));
+        check(commit.equals(device.getString("sourceCommit")));
+        check(variant.equals(device.getString("buildType")));
+        check(device.getBoolean("debuggable") == variant.equals("debug"));
         step("verify-seeks");
         inspect(entries.get("playback.jsonl") + "\n" + entries.get("subtitles.jsonl"));
     }
