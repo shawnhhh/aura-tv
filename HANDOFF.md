@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> [0.4.75-alpha / 79 进行中](android-tv/docs/detail-player/PLAYBACK-0.4.75.md) 0.4.74 Perf 设备反馈仍有独立本机端口拒绝、Spider 进程连续退出、分类首次进入需加载及字幕选择丢失。上轮受控测试未覆盖全部设备行为。
+
 > 2026-12-12 [0.4.74-alpha / 78 · 实机诊断、交付核验和复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.74.md) 继承 48fffa1d。两份 0.4.73 日志合计 56 次选播，45 次 Spider 拒绝，含 25 次本机路径和 4 次参数拒绝。37918635 补兼容与结构诊断，8dfd2ff3 加入季集标题、本集字幕筛选与失败分类。[全量 CI 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802) 通过，JVM 931/931、TV 347/347、双包受控实装四组全部通过。无法直接覆盖上轮 0.4.73。真实节点待复测。
 
 > 2026-12-12 · 0.4.73-alpha / 77 · [上轮台账和验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md)记录 H-089 至 H-095 的开发、实测范围和签名。实际交付 APK 来自 685db7ea。新旧版本证书不同，不能直接覆盖此前的 0.4.72 Perf。

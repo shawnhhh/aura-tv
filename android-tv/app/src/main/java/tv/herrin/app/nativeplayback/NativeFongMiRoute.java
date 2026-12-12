@@ -184,6 +184,8 @@ public final class NativeFongMiRoute {
         // Proxy.proxy callback. They never execute arbitrary scripts.
         if (routeSite == null && !proxy.hasStaticHandler()) return null;
         if (params.containsKey("__herrin_static")) return null;
+        if (params.containsKey("__herrin_media") && (!currentPort || routeSite == null ||
+            params.size() != 2 || inheritedStatic)) return null;
         StringBuilder answer = new StringBuilder(proxy.baseUrl());
         for (Map.Entry<String, String> entry : params.entrySet()) {
             answer.append('&')
@@ -347,7 +349,11 @@ public final class NativeFongMiRoute {
             if (!alias) {
                 URI uri = new URI(escapeQuery(value));
                 if (uri.getRawUserInfo() != null) return "USER_INFO";
-                if (!isLoopback(uri)) return "EXTERNAL";
+                if (!isLoopback(uri)) {
+                    if (isLoopbackHost(extractExternalHost(value)))
+                        return "https".equalsIgnoreCase(uri.getScheme()) ? "LOCAL_TLS" : "LOCAL_INVALID_AUTHORITY";
+                    return "EXTERNAL";
+                }
                 String path = uri.getRawPath();
                 String owner = uri.getPort() == proxy.port() ? "ACTIVE_" : "OTHER_";
                 if (path == null || path.isEmpty() || path.equals("/")) return owner + "ROOT";
@@ -409,7 +415,12 @@ public final class NativeFongMiRoute {
     private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
         String value = unwrapMedia(source.trim());
         if (value.startsWith("//") && value.length() > 4) value = "https:" + value;
-        return hasMediaScheme(value) ? url(value, siteKey, proxy) : null;
+        if (!hasMediaScheme(value)) return null;
+        String normalized = url(value, siteKey, proxy);
+        if (normalized != null || !value.regionMatches(true, 0, "http://", 0, 7)) return normalized;
+        // Only a playerContent URL can mint a route. Never reinterpret a denied
+        // /proxy, a stale session, or an arbitrary player request as provider media.
+        return proxy.bindOwnedMedia(value, siteKey);
     }
 
     private static boolean isLoopback(URI uri) {

@@ -34,6 +34,23 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         String load(String reference, Map<String, String> requestHeaders) throws Exception;
         @Override void close();
     }
+    /** Only registered by the approved DEX worker. Opaque keys never contain a
+     * provider URL and expire with the host's current playback capability. */
+    public interface OwnedMedia {
+        String bind(String source, String site, String capability);
+        Object[] open(String id, String site, String capability, boolean head,
+                      Map<String, String> headers) throws IOException;
+        String child(String id, String site, String capability, String reference);
+        void clear();
+    }
+    private volatile OwnedMedia ownedMedia;
+    public void setOwnedMedia(OwnedMedia owner) { this.ownedMedia = owner; }
+    public OwnedMedia getOwnedMedia() { return ownedMedia; }
+    public String bindOwnedMedia(String source, String site) {
+        OwnedMedia owner = ownedMedia;
+        return owner != null && hasSite(site) ? owner.bind(source, site, token) : null;
+    }
+
     private volatile ManifestResolver manifestResolver;
     public void setManifestResolver(ManifestResolver resolver) { manifestResolver = resolver; }
 
@@ -119,6 +136,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         byte[] secret = new byte[24];
         new SecureRandom().nextBytes(secret);
         diagnosticBudget.set(16);
+        if (ownedMedia != null) ownedMedia.clear();
         token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         return token;
     }
@@ -233,6 +251,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             if (selectedSite == null || !siteProxies.containsKey(selectedSite)) return error(Response.Status.FORBIDDEN);
             return NanoHTTPD.newFixedLengthResponse(Response.Status.NO_CONTENT, "text/plain", "");
         }
+        final String ownedId = params.get("__herrin_media");
+        final OwnedMedia owner = ownedMedia;
+        if (ownedId != null && (owner == null || selectedSite == null || params.size() != 2))
+            return error(Response.Status.FORBIDDEN);
         SpiderCallback callback = selectedSite == null ? staticJarProxy : siteProxies.get(selectedSite);
         if (callback == null) return error(Response.Status.FORBIDDEN);
         // FongMi forwards HTTP headers as Spider arguments, but host auth
@@ -252,7 +274,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         try {
             String requestSite = selectedSite != null ? selectedSite : siteKey;
             Object[] upstream;
-            try {
+            if (ownedId != null) {
+                upstream = owner.open(ownedId, requestSite, supplied, session.getMethod() == Method.HEAD,
+                    session.getHeaders());
+            } else try {
                 upstream = callback.proxy(params);
             } catch (IOException transientFailure) {
                 // Retry once on stale pooled upstream socket / transient reset for idempotent GET/HEAD.
@@ -266,7 +291,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             else if (!(upstream[0] instanceof Response) && (upstream.length < 3 || !(upstream[0] instanceof Integer)))
                 diagnosticFailure("CALLBACK_INVALID_SHAPE");
             Object[] response = rewriteHls(upstream, session.getHeaders(), supplied,
-                session.getMethod() == Method.HEAD, requestSite);
+                session.getMethod() == Method.HEAD, requestSite, ownedId);
             if (!validToken(supplied)) {
                 // An in-flight callback must not return a playlist signed for the new player.
                 if (response != null && response.length > 2 && response[2] instanceof InputStream input)
@@ -297,7 +322,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
      * pages (HTML/JSON/XML/empty) before Media3 hits a 3003 parsing error.
      */
     private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability,
-                                boolean isHead, String activeSiteKey) throws Exception {
+                                boolean isHead, String activeSiteKey, String ownedId) throws Exception {
         if (response != null && response.length >= 3 && response[1] == null && response[2] instanceof InputStream) {
             response = response.clone();
             response[1] = "application/octet-stream";
@@ -347,7 +372,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
                 }
                 copy[3] = cleaned;
             }
-            return rewriteHls(copy, headers, capability, false, activeSiteKey);
+            return rewriteHls(copy, headers, capability, false, activeSiteKey, ownedId);
         }
         // Peek up to 512 bytes so leading whitespace/BOM or error envelopes are
         // classified accurately without consuming binary MP4/MKV/TS streams.
@@ -436,7 +461,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         String rewritten;
         synchronized (this) {
             if (!validToken(capability)) throw new IOException("Playback capability retired");
-            rewritten = NativeFongMiHls.rewrite(playlist, activeSiteKey, this);
+            OwnedMedia owner = ownedMedia;
+            if (ownedId != null && owner == null) throw new IOException("Playback retired");
+            rewritten = NativeFongMiHls.rewrite(playlist, activeSiteKey, this, ownedId == null ? null :
+                ref -> owner.child(ownedId, activeSiteKey, capability, ref));
         }
         if (rewritten == null) {
             diagnosticFailure("HLS_MANIFEST_REJECTED");
@@ -547,6 +575,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     }
     @Override public void close() {
         diagnostic = null;
+        OwnedMedia owner = ownedMedia;
+        ownedMedia = null;
+        if (owner != null) owner.clear();
         ManifestResolver resolver = manifestResolver;
         manifestResolver = null;
         try { if (resolver != null) resolver.close(); }

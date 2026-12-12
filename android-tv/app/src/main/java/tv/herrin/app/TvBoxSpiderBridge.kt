@@ -885,17 +885,22 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                         SpiderProxyDiagnostics.observe(context) { method.invoke(null, params) as? Array<Any?> }
                     }
                 }
-                NativeFongMiProxy(site.key, callback, staticCallback)
+                NativeFongMiProxy(site.key, callback, staticCallback).also { host ->
+                    host.ownedMedia = SpiderOwnedMedia(host, SpiderPlaybackEvidence::routeShape)
+                }
             }
             try {
                 if (sharedFromCache != null) {
                     sharedFromCache.registerSite(site.key, callback)
                 }
                 installProxy(ticket, localProxy, initializing = ownsProxy)
+                val privateMedia = localProxy.ownedMedia as SpiderOwnedMedia
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.INITIALIZER)
                 val initFailure = if (cached != null) null else runCatching {
-                    val initializer = loader.loadClass("com.github.catvod.spider.Init")
-                    initializer.getMethod("init", Context::class.java).invoke(null, context)
+                    privateMedia.capture(null) {
+                        val initializer = loader.loadClass("com.github.catvod.spider.Init")
+                        initializer.getMethod("init", Context::class.java).invoke(null, context)
+                    }
                 }.exceptionOrNull()
                 initFailure?.let { SpiderInitPolicy.blocking(it)?.let { cause ->
                     initialize { throw cause }
@@ -918,7 +923,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 spiderInstance.local = Local(site.key)
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
                 checkOpen(ticket)
-                initialize { spiderInstance.init(context, site.extension) }
+                initialize { privateMedia.capture(site.key) { spiderInstance.init(context, site.extension) } }
                 val slot = SpiderWarmPool.SiteSlot(
                     key = slotKey,
                     site = site,
@@ -1129,7 +1134,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
                     HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
                     SpiderPlaybackEvidence.enteringContent()
-                    spider.playerContent(selected.title, selected.uri, activeVipFlags)
+                    val local = localProxy.ownedMedia as? SpiderOwnedMedia
+                    if (local == null) spider.playerContent(selected.title, selected.uri, activeVipFlags)
+                    else local.capture(siteKey) { spider.playerContent(selected.title, selected.uri, activeVipFlags) }
                 }
             }
             val firstRaw = invokePlayerContent()

@@ -99,6 +99,11 @@ public final class NativeFongMiHls {
     }
 
     public static String rewrite(String playlist, String siteKey, NativeFongMiProxy proxy) {
+        return rewrite(playlist, siteKey, proxy, null);
+    }
+
+    interface Reference { String bind(String original); }
+    static String rewrite(String playlist, String siteKey, NativeFongMiProxy proxy, Reference mapper) {
         if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
         String header = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
         if (!header.stripLeading().startsWith("#EXTM3U")) return null;
@@ -114,7 +119,7 @@ public final class NativeFongMiHls {
                 Matcher finder = URI_ATTRIBUTE.matcher(plain);
                 StringBuffer output = new StringBuffer();
                 while (finder.find()) {
-                    String bound = translate(finder.group(1), siteKey, proxy);
+                    String bound = mapper == null ? translate(finder.group(1), siteKey, proxy) : mapper.bind(finder.group(1));
                     if (bound == null) return null;
                     finder.appendReplacement(output,
                         Matcher.quoteReplacement("URI=" + (char) 34 + bound + (char) 34));
@@ -124,7 +129,7 @@ public final class NativeFongMiHls {
             } else if (plain.isBlank()) {
                 changed = plain;
             } else {
-                changed = translate(plain, siteKey, proxy);
+                changed = mapper == null ? translate(plain, siteKey, proxy) : mapper.bind(plain.trim());
                 if (changed == null) return null;
             }
             result.append(changed);
