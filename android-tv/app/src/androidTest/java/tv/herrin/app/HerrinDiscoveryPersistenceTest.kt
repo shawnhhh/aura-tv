@@ -17,6 +17,11 @@ class HerrinDiscoveryPersistenceTest {
     private val work = HerrinDiscoveryCache.work(identity, "https://config.example/a")
     private val calls = linkedMapOf<String, Int>()
 
+    // SQLiteOpenHelper.close exists on API 28, but the superclass implements
+    // AutoCloseable only on newer devices. Always close after the assertions.
+    private inline fun <T> HerrinDiscoveryCache.useStore(block: (HerrinDiscoveryCache) -> T): T =
+        try { block(this) } finally { close() }
+
     private fun node(id: String, fingerprint: String = id, query: suspend () -> Boolean) =
         HerrinSourceDiscovery.Node(id, id, HerrinSourceType.TVBOX_CMS, search = {
             calls[id] = calls.getOrDefault(id, 0) + 1
@@ -36,7 +41,7 @@ class HerrinDiscoveryPersistenceTest {
         val name = "discovery-" + UUID.randomUUID() + ".db"
         try {
             repeat(2) { round ->
-                HerrinDiscoveryCache(context, name).use { store ->
+                HerrinDiscoveryCache(context, name).useStore { store ->
                     val layoutNode = node("layout") { true }
                     val resumed = HerrinSourceDiscovery.Node("layout","layout",layoutNode.type,layoutNode.search,
                         details = {
@@ -68,7 +73,7 @@ class HerrinDiscoveryPersistenceTest {
     @Test fun restoresLayoutSelectionAndNegativeResultBeforeResumingOnlyCancelledNode() = runBlocking {
         val name = "discovery-${UUID.randomUUID()}.db"
         try {
-            HerrinDiscoveryCache(context, name).use { store ->
+            HerrinDiscoveryCache(context, name).useStore { store ->
                 val service = HerrinSourceDiscovery(store)
                 val partial = CompletableDeferred<HerrinSourceDiscovery.Snapshot>()
                 val pending = CompletableDeferred<Unit>()
@@ -94,7 +99,7 @@ class HerrinDiscoveryPersistenceTest {
                     }
                 }
             }
-            HerrinDiscoveryCache(context, name).use { store ->
+            HerrinDiscoveryCache(context, name).useStore { store ->
                 val service = HerrinSourceDiscovery(store)
                 val snapshot = mutableListOf<HerrinSourceDiscovery.Snapshot>()
                 service.search("config", listOf(node("ready") { true }, node("empty") { false },
@@ -128,7 +133,7 @@ class HerrinDiscoveryPersistenceTest {
         val name = "discovery-${UUID.randomUUID()}.db"
         var now = 1_000_000L
         try {
-            HerrinDiscoveryCache(context, name) { now }.use { store ->
+            HerrinDiscoveryCache(context, name) { now }.useStore { store ->
                 val service = HerrinSourceDiscovery(store)
                 val stable = node("stable") { true }
                 val edited = node("edited") { true }
@@ -159,7 +164,7 @@ class HerrinDiscoveryPersistenceTest {
     @Test fun limitsCapacityAndIgnoresCorruptedLegacyPayload() {
         val name = "discovery-${UUID.randomUUID()}.db"
         try {
-            HerrinDiscoveryCache(context, name).use { store ->
+            HerrinDiscoveryCache(context, name).useStore { store ->
                 val empty = node("empty") { false }
                 for (i in 0..HerrinDiscoveryCache.MAX_ENTRIES)
                     store.save("work-$i", empty, HerrinSourceDiscovery.Outcome.EMPTY, emptyList(), emptySet(), emptySet())
