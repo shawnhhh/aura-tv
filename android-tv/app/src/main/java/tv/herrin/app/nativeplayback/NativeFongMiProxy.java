@@ -118,6 +118,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     public synchronized String renewPlaybackCapability() {
         byte[] secret = new byte[24];
         new SecureRandom().nextBytes(secret);
+        diagnosticBudget.set(16);
         token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         return token;
     }
@@ -187,7 +188,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
                 }
             }
         }
-        if (!validToken(supplied)) return error(Response.Status.FORBIDDEN);
+        if (!validToken(supplied)) {
+            diagnosticFailure("SESSION_REJECTED");
+            return error(Response.Status.FORBIDDEN);
+        }
         String selectedSite = params.get("siteKey");
         if (selectedSite != null && !siteProxies.containsKey(selectedSite)) {
             return error(Response.Status.FORBIDDEN);
@@ -203,7 +207,13 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         for (Map.Entry<String, String> header : session.getHeaders().entrySet()) {
             if (!header.getKey().equalsIgnoreCase("session") &&
                 !header.getKey().equalsIgnoreCase("siteKey")) {
-                params.put(header.getKey(), header.getValue());
+                // Never let the localhost Host/Connection or a forged do header
+                // replace an upstream authority or the selected operation.
+                String key = header.getKey().toLowerCase(java.util.Locale.ROOT);
+                if (key.equals("host") || key.equals("connection") || key.equals("do") ||
+                    key.equals("remote-addr") || key.equals("http-client-ip")) continue;
+                if (key.equals("range")) params.put(key, header.getValue());
+                else params.putIfAbsent(key, header.getValue());
             }
         }
         try {
@@ -215,6 +225,13 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
                 // Retry once on stale pooled upstream socket / transient reset for idempotent GET/HEAD.
                 upstream = callback.proxy(new LinkedHashMap<>(params));
             }
+            if (upstream == null || upstream.length == 0) diagnosticFailure("CALLBACK_EMPTY");
+            else if (upstream[0] instanceof Integer status && status >= 400)
+                diagnosticFailure("CALLBACK_HTTP_" + (status <= 599 ? status : 0));
+            else if (upstream[0] instanceof Response raw && raw.getStatus().getRequestStatus() >= 400)
+                diagnosticFailure("CALLBACK_RESPONSE_ERROR");
+            else if (!(upstream[0] instanceof Response) && (upstream.length < 3 || !(upstream[0] instanceof Integer)))
+                diagnosticFailure("CALLBACK_INVALID_SHAPE");
             Object[] response = rewriteHls(upstream, session.getHeaders(), supplied,
                 session.getMethod() == Method.HEAD, requestSite);
             if (!validToken(supplied)) {
@@ -229,6 +246,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         } catch (Throwable failure) {
             // Never disclose plugin URLs, credentials or stack traces on wire.
             diagnosticFailure("PROXY_CALLBACK_OR_REWRITE_FAILED");
+            diagnosticFailure("CALLBACK_" + NativeFongMiRoute.healthFailure(failure).name());
             return error(BAD_GATEWAY);
         }
     }
@@ -247,6 +265,10 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
      */
     private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability,
                                 boolean isHead, String activeSiteKey) throws Exception {
+        if (response != null && response.length >= 3 && response[1] == null && response[2] instanceof InputStream) {
+            response = response.clone();
+            response[1] = "application/octet-stream";
+        }
         if (isHead || response == null || response.length < 3 ||
             !(response[0] instanceof Integer) || ((Integer) response[0]) != 200 ||
             !(response[1] instanceof String) || !(response[2] instanceof InputStream)) {
@@ -426,7 +448,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             return error(BAD_GATEWAY);
         }
         int code = (Integer) values[0];
-        boolean emptyBodyAllowed = code == 204 || code == 304 || (code >= 300 && code <= 308);
+        boolean emptyBodyAllowed = (code >= 400 && code <= 599) || code == 204 || code == 304 || (code >= 300 && code <= 308);
         if (!(values[1] instanceof String) && !(values[1] == null && emptyBodyAllowed)) {
             return error(BAD_GATEWAY);
         }
@@ -474,12 +496,15 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     private static Response mark(Response response) {
         if (response.getStatus().getRequestStatus() >= 400) {
             response.addHeader("X-TV-Proxy-Error", "1");
+            response.addHeader("X-TV-Proxy-Origin", "callback");
         }
         return response;
     }
     private static Response error(Response.IStatus status) {
-        return mark(NanoHTTPD.newFixedLengthResponse(
-            status, "text/plain", "Proxy unavailable"));
+        Response local = NanoHTTPD.newFixedLengthResponse(status, "text/plain", "Proxy unavailable");
+        local.addHeader("X-TV-Proxy-Error", "1");
+        local.addHeader("X-TV-Proxy-Origin", "local");
+        return local;
     }
     private static final class CustomStatus implements Response.IStatus {
         private final int code;

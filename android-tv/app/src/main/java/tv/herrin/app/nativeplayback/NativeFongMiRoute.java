@@ -103,20 +103,26 @@ public final class NativeFongMiRoute {
     public static String url(String source, String siteKey, NativeFongMiProxy proxy) {
         if (source == null || source.isBlank() || source.length() > MAX_URL ||
             siteKey == null || siteKey.isBlank() || proxy == null) return null;
+        if (source.chars().anyMatch(Character::isISOControl)) return null;
         final boolean legacy = source.regionMatches(true, 0, "proxy://", 0, 8);
         final URI uri;
         final String query;
         if (legacy) {
             String tail = source.substring(8);
-            if (tail.startsWith("?")) tail = tail.substring(1);
+            if (tail.startsWith("/?")) tail = tail.substring(2);
+            else if (tail.startsWith("?")) tail = tail.substring(1);
             if (tail.startsWith("/") || tail.startsWith("#") || tail.contains("#")) return null;
             query = tail;
             uri = null;
         } else {
             URI parsed = null;
-            try { parsed = new URI(source); } catch (Exception ignored) { /* fallback authority check below */ }
+            try { parsed = new URI(escapeQuery(source)); } catch (Exception ignored) { /* fallback authority check below */ }
             if (parsed != null) {
-                if (!isLoopback(parsed)) return source;
+                if (!isLoopback(parsed)) {
+                    if (isLoopbackHost(extractExternalHost(source))) return null;
+                    return escapeQuery(source);
+                }
+                if (parsed.getRawUserInfo() != null || parsed.getRawFragment() != null) return null;
                 uri = parsed;
             } else {
                 // External URLs from Spider playerContent frequently contain unencoded
@@ -155,7 +161,7 @@ public final class NativeFongMiRoute {
                 .append('=')
                 .append(URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8));
         }
-        return answer.toString();
+        return answer.length() <= MAX_URL ? answer.toString() : null;
     }
 
     public static String playerContent(String json, String siteKey, NativeFongMiProxy proxy) {
@@ -183,7 +189,7 @@ public final class NativeFongMiRoute {
                     Object entry = all.opt(i);
                     if (!(entry instanceof String)) return null;
                     String value = ((String) entry).trim();
-                    if (hasMediaScheme(value)) {
+                    if (hasMediaScheme(value) || value.startsWith("//")) {
                         String next = mediaUrl(value, siteKey, proxy);
                         if (next == null) return null;
                         all.put(i, next);
@@ -213,6 +219,47 @@ public final class NativeFongMiRoute {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    // Quote only illegal literal query characters. Keep existing escapes, +, and
+    // signed query order intact. Authority, fragments and percent errors remain strict.
+    private static String escapeQuery(String value) {
+        int q = value.indexOf('?');
+        if (q < 0) return value;
+        return value.substring(0, q) + value.substring(q).replace(" ", "%20")
+            .replace("|", "%7C").replace("{", "%7B").replace("}", "%7D")
+            .replace("\"", "%22").replace("<", "%3C").replace(">", "%3E");
+    }
+
+    /** Fixed diagnostic classification after a failed conversion. Never return payload data. */
+    public static String rejection(String json, String site, NativeFongMiProxy proxy) {
+        final JSONObject root;
+        try { root = new JSONObject(json); } catch (Exception ignored) { return "INVALID_JSON"; }
+        Object value = root.opt("url");
+        if (root.isNull("url")) return "NO_MEDIA";
+        if (!(value instanceof String)) return "INVALID_SHAPE";
+        String url = ((String) value).trim();
+        if (url.isEmpty() || "null".equalsIgnoreCase(url)) return "NO_MEDIA";
+        if (url.length() > MAX_URL) return "URL_LIMIT";
+        if (url.startsWith("//")) url = "https:" + url;
+        if (!hasMediaScheme(url)) return "UNSUPPORTED_URL";
+        boolean alias = url.regionMatches(true, 0, "proxy://", 0, 8);
+        try {
+            URI uri = alias ? null : new URI(escapeQuery(url));
+            if (!alias && !isLoopback(uri)) return "UNSUPPORTED_URL";
+            if (!alias && !"/proxy".equals(uri.getRawPath())) return "INVALID_PROXY_PATH";
+            Map<String, String> args = parse(alias ? url.substring(8).replaceFirst("^/?[?]", "")
+                : repairSessionDelimiter(uri.getRawQuery(), uri.getPort(), proxy));
+            if (args == null || args.size() > 32) return "INVALID_QUERY";
+            if (args.containsKey("siteKey") && !site.equals(args.get("siteKey"))) return "SITE_MISMATCH";
+            if (args.containsKey("__herrin_static")) return "RESERVED_PARAMETER";
+            if (proxy.port() <= 0) return "SESSION_CLOSED";
+            if (!alias && proxy.port() == uri.getPort() && !proxy.sessionToken().equals(args.get("session")))
+                return "SESSION_EXPIRED";
+            if (args.containsKey("session") && (alias || proxy.port() != uri.getPort())) return "FOREIGN_SESSION";
+            if (!args.containsKey("siteKey") && !proxy.hasStaticHandler()) return "NO_STATIC_CALLBACK";
+            return "INVALID_ROUTE";
+        } catch (Exception ignored) { return "INVALID_QUERY"; }
     }
 
     private static boolean hasMediaScheme(String value) {
@@ -287,13 +334,16 @@ public final class NativeFongMiRoute {
         if (query.isEmpty()) return out;
         try {
             for (String pair : query.split("&", -1)) {
-                if (pair.isEmpty()) return null;
+                // String builders can leave an extra & after the session or at the end.
+                if (pair.isEmpty()) continue;
                 String key = URLDecoder.decode(pair.substring(0,
                     pair.indexOf('=') < 0 ? pair.length() : pair.indexOf('=')),
                     StandardCharsets.UTF_8);
                 String val = URLDecoder.decode(pair.contains("=") ?
                     pair.substring(pair.indexOf('=') + 1) : "", StandardCharsets.UTF_8);
-                if (key.isEmpty() || out.containsKey(key)) return null;
+                if (key.isEmpty() || out.containsKey(key) ||
+                    key.chars().anyMatch(Character::isISOControl) || val.chars().anyMatch(Character::isISOControl))
+                    return null;
                 out.put(key, val);
             }
             return out;

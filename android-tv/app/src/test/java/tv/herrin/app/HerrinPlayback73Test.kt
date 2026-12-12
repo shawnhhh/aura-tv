@@ -1,0 +1,70 @@
+package tv.herrin.app
+
+import okhttp3.Request
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import tv.herrin.app.nativeplayback.NativeFongMiProxy
+import tv.herrin.app.nativeplayback.NativeFongMiRoute
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+class HerrinPlayback73Test {
+    @Test fun signedValuesSurviveRouteAndIpcButExpiredCapabilitiesNeverEnterCache() {
+        val signed = "a%2Bb%3D%26c%252F" + "z".repeat(2500)
+        NativeFongMiProxy("ok", { args ->
+            assertEquals("a+b=&c%2F" + "z".repeat(2500), args["id"])
+            assertEquals("bytes=1-3", args["range"])
+            arrayOf(206, null, ByteArrayInputStream(byteArrayOf(1,2,3)), mapOf("Content-Range" to "bytes 1-3/4"))
+        }, null).use { proxy ->
+            val alias = "proxy:///?do=jar&siteKey=ok&id=$signed&"
+            val uri = requireNotNull(NativeFongMiRoute.url(alias, "ok", proxy))
+            assertEquals(uri, TvBoxUrl.media(uri,true))
+            assertNull(TvBoxUrl.normalize(uri,true))
+            val conn = URL(uri).openConnection() as HttpURLConnection
+            conn.setRequestProperty("Range", "bytes=1-3")
+            assertEquals(206, conn.responseCode)
+            assertEquals("bytes 1-3/4", conn.getHeaderField("Content-Range"))
+            assertArrayEquals(byteArrayOf(1,2,3), conn.inputStream.use { it.readBytes() })
+            conn.disconnect()
+            val cache = PlaybackResolutionCache()
+            cache.put(PlaybackResolutionCache.Key("o","ok","v",1,"l",1,""), PlaybackMedia(uri))
+            assertEquals(0, cache.size())
+            proxy.renewPlaybackCapability()
+            assertNull(NativeFongMiRoute.url(uri,"ok",proxy))
+            assertEquals("SESSION_EXPIRED", NativeFongMiRoute.rejection(JSONObject().put("url",uri).toString(),"ok",proxy))
+            assertEquals("NO_MEDIA", NativeFongMiRoute.rejection("""{"url":"","msg":"private"}""","ok",proxy))
+            assertNull(NativeFongMiRoute.url(alias + "siteKey=other","ok",proxy))
+        }
+    }
+
+    @Test fun callbackStatusIsNotReplacedByGatewayFailure() {
+        NativeFongMiProxy("ok", { arrayOf(403,null,null) }, null).use { proxy ->
+            val c = URL(proxy.siteUrl()).openConnection() as HttpURLConnection
+            assertEquals(403,c.responseCode)
+            assertEquals("callback",c.getHeaderField("X-TV-Proxy-Origin"))
+            c.disconnect()
+        }
+    }
+
+    @Test fun cdnAndSegmentsOnlyInheritPortableHeadersAndMedia3Range() {
+        val transport = SpiderMediaTransport(PlaybackMedia("https://one.example/video",
+            mapOf("Cookie" to "test","X-Signed" to "test","Referer" to "https://one.example/",
+                "User-Agent" to "Agent","Range" to "bytes=0-1","Host" to "wrong")))
+        val req = Request.Builder().url("https://one.example/file").header("Range","bytes=10-").build()
+        val first = transport.scoped(req,true)
+        assertEquals("test",first.header("Cookie"))
+        val next = transport.scoped(first.newBuilder().url("https://two.example/video").build(),true)
+        assertNull(next.header("Cookie"))
+        assertNull(next.header("Host"))
+        assertNull(next.header("X-Signed"))
+        assertEquals("bytes=10-", next.header("Range"))
+        assertEquals("Agent",next.header("User-Agent"))
+        assertEquals("https://one.example/",next.header("Referer"))
+        assertNull(transport.scoped(first,false).header("Cookie"))
+        assertThrows(java.io.IOException::class.java) {
+            transport.scoped(req.newBuilder().url("http://127.0.0.1/proxy").build(),true)
+        }
+    }
+}

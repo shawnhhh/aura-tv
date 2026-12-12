@@ -150,6 +150,7 @@ internal class HerrinRemoteMediaProbe(
                     // Never propagate a NAS/Spider/CMS cookie, token, or signed
                     // source-specific request header to a new CDN origin.
                     // Remote CDN edges may still validate portable Referer headers.
+                    evidence("MEDIA_REDIRECT", "STATUS=${reply.code} HOP=$hop CROSS_ORIGIN=${if (sameOrigin(target, redirected)) 0 else 1}")
                     if (!sameOrigin(target, redirected)) {
                         headers = redirectHeaders(headers, personal)
                     }

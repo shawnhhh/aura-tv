@@ -41,7 +41,11 @@ internal class PlaybackResolutionCache(
 
     @Synchronized
     fun put(key: Key, media: PlaybackMedia) {
-        if (media.uri.isBlank()) return
+        // The UI process cannot prove that a capability in :spider is still live.
+        // Re-resolve locally routed media, including any local alternate, after release.
+        if (media.uri.isBlank() || (media.alternateUris + media.uri).any {
+                tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(it)
+            }) return
         entries[key] = Entry(media, clock() + ttlMs)
     }
 

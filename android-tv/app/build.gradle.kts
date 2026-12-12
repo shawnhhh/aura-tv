@@ -17,8 +17,8 @@ android {
         minSdk = 26
         targetSdk = 35
         buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
-        versionCode = 76
-        versionName = "0.4.72-alpha"
+        versionCode = 77
+        versionName = "0.4.73-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -133,6 +133,7 @@ dependencies {
     // No demo stream or unauthorized provider is bundled.
     val media3 = "1.9.4"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")

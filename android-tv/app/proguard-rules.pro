@@ -48,3 +48,9 @@
 -dontwarn org.checkerframework.**
 -dontwarn org.slf4j.**
 -dontwarn kotlin.annotations.**
+
+# Parse.extUrl()/mixMap() serialize these unannotated field names into CatVod's cat_ext.
+-keepclassmembers class tv.herrin.app.fongmi.parse.Parse$Ext {
+    java.util.List flag;
+    java.util.Map header;
+}

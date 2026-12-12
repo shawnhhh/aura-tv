@@ -41,6 +41,7 @@ internal object SpiderPlaybackEvidence {
             is String -> "HEADER_STRING"; is JSONObject -> "HEADER_OBJECT"; else -> "HEADER_FALLBACK"
         })
     }
+    fun rejection(code: String) = add("SPIDER", "ROUTE_$code")
     fun parser(type: Int) = add("SPIDER", "PARSER_SELECTED", "TYPE=" + type.coerceIn(0, 9))
     fun quality(choices: Int, declaredHeight: Int?) =
         add("SPIDER", "MEDIA_VARIANTS_SELECTED", "COUNT=$choices CLAIMED_HEIGHT=${declaredHeight ?: 0}")

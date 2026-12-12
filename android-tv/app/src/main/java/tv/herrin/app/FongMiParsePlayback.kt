@@ -102,8 +102,8 @@ internal object FongMiParsePlayback {
         }
         val combinedTarget = if (result.playUrl.isNotBlank())
             result.playUrl.removePrefix("json:") + result.url.v() else result.url.v()
-        if (TvBoxUrl.normalize(result.url.v(), allowHttp) == null &&
-            TvBoxUrl.normalize(combinedTarget, allowHttp) == null)
+        if (TvBoxUrl.media(result.url.v(), allowHttp) == null &&
+            TvBoxUrl.media(combinedTarget, allowHttp) == null)
             return PlaybackResult.Unavailable("PARSE_INVALID_URL：待解析地址无效")
         return coroutineScope {
             val browserScope = CoroutineScope(SupervisorJob(coroutineContext[Job]) + Dispatchers.Main.immediate)
@@ -177,14 +177,14 @@ internal object FongMiParsePlayback {
                         override fun onParseSuccess(headers: Map<String, String>, url: String, from: String, alternateUrls: List<String>) {
                             if (!cont.isActive) return
                             val boundUrl = if (normalizeMedia == null) url else normalizeMedia(url)
-                            val normalized = boundUrl?.let { TvBoxUrl.normalize(it, allowHttp) }
+                            val normalized = boundUrl?.let { TvBoxUrl.media(it, allowHttp) }
                             val parserUrl = parsers.firstOrNull { it.name == from }?.url
                                 ?: selected?.url?.takeIf { it.startsWith("http") }
                                 ?: result.playUrl.removePrefix("json:").takeIf { it.startsWith("http") }
                                 ?: result.url.v()
                             val alternates = alternateUrls.mapNotNull { variant ->
                                 val bound = if (normalizeMedia == null) variant else normalizeMedia(variant)
-                                bound?.let { TvBoxUrl.normalize(it, allowHttp) }
+                                bound?.let { TvBoxUrl.media(it, allowHttp) }
                             }.filter { it != normalized }.distinct()
                             cont.resume(if (normalized == null) PlaybackResult.Unavailable("PARSE_INVALID_RESULT_URL：解析器未提供有效媒体地址")
                             else PlaybackResult.Ready(PlaybackMedia(uri = normalized,

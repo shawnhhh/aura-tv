@@ -315,7 +315,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                         "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
                         session = media.diagnosticSessionId, error = error)
                     PlaybackTermination.record(media.diagnosticSessionId,
-                        PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
+                        PlaybackErrorReport.proxyStage(error, failedUrl)
+                            ?: PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
                         PlaybackFailureHints.safeCode(error.errorCodeName))
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
                     latestProgressCallback(currentPosition.coerceAtLeast(0L),

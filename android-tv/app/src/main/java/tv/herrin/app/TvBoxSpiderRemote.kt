@@ -220,7 +220,7 @@ internal object SpiderIpc {
         })
 
     fun readPlayback(response: JSONObject, allowHttp: Boolean): PlaybackResult {
-        val url = TvBoxUrl.normalize(response.optString("uri"), allowHttp)
+        val url = TvBoxUrl.media(response.optString("uri"), allowHttp)
             ?: return PlaybackResult.Unavailable("Spider 播放地址无效")
         val headersObj = response.optJSONObject("headers") ?: JSONObject()
         val headers = buildMap {
@@ -246,7 +246,7 @@ internal object SpiderIpc {
         }
         val alternatives = response.optJSONArray("alternates") ?: JSONArray()
         val urls = (0 until minOf(alternatives.length(), 7)).mapNotNull { index ->
-            TvBoxUrl.normalize(alternatives.optString(index), allowHttp)
+            TvBoxUrl.media(alternatives.optString(index), allowHttp)
         }.filter { it != url }.distinct()
         return PlaybackResult.Ready(PlaybackMedia(url, headers, subtitles, urls,
             response.optBoolean("allowHttpRedirects") && allowHttp,

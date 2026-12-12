@@ -116,7 +116,7 @@ internal object SpiderVodCodec {
                siteHeaders: Map<String, String> = emptyMap()): PlaybackResult {
         val data = JSONObject(json)
         val options = playerUrls(data.opt("url")).mapNotNull { choice ->
-            TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
+            TvBoxUrl.media(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
         }.distinctBy(PlayerUrl::uri).take(16)
         val needsWebParser = data.optInt("parse", 0) != 0 || data.optInt("jx", 0) != 0
         val declaredMime = PlaybackFormatRetry.declaredMime(data.optString("format"))
@@ -231,9 +231,9 @@ internal object SpiderVodCodec {
 
     fun parsedUrls(container: Any?, fallback: String, allowHttp: Boolean, hasHeaders: Boolean): List<String> {
         val options = playerUrls(container).mapNotNull { choice ->
-            TvBoxUrl.normalize(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
+            TvBoxUrl.media(choice.uri, allowHttp)?.let { choice.copy(uri = it) }
         }.distinctBy(PlayerUrl::uri).take(16)
-        val preferred = options.firstOrNull() ?: return listOfNotNull(TvBoxUrl.normalize(fallback, allowHttp))
+        val preferred = options.firstOrNull() ?: return listOfNotNull(TvBoxUrl.media(fallback, allowHttp))
         val best = bestQuality(options, preferred, hasHeaders)
         SpiderPlaybackEvidence.quality(options.size, best.height)
         return listOf(best.uri) + options.filter { it != best && (!hasHeaders || sameMediaOrigin(best.uri, it.uri)) }
@@ -622,7 +622,10 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 HerrinPlaybackDiagnosticJournal.record("PROXY", "HTTP_RESPONSE", "STATUS=$status")
                 if (range) HerrinPlaybackDiagnosticJournal.record("PROXY", "RANGE_REQUEST")
             }
-            override fun failure(code: String) { SpiderProxyDiagnostics.failure(context, code) }
+            override fun failure(code: String) {
+                HerrinPlaybackDiagnosticJournal.record("PROXY", code)
+                SpiderProxyDiagnostics.failure(context, code)
+            }
         })
         proxy.setManifestResolver(SpiderManifestReference(diagnostic = { code -> SpiderProxyDiagnostics.failure(context, code) }))
         if (initializing) initializingProxy = proxy
@@ -1051,8 +1054,17 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         // Pass the original CatVod proxy operation to the selected site's
         // authorized Java Spider. No old do= whitelist or second loopback.
         val nativeContent = NativeFongMiRoute.playerContent(raw, siteKey, localProxy)
-            ?: return PlaybackResult.Unavailable(
-                "FongMi 原生代理拒绝了跨站点或过期的线路（NATIVE_PROXY_ROUTE_REJECTED）")
+            ?: run {
+                val reason = NativeFongMiRoute.rejection(raw, siteKey, localProxy)
+                SpiderPlaybackEvidence.rejection(reason)
+                return PlaybackResult.Unavailable(when (reason) {
+                    "INVALID_JSON" -> "PARSE_INVALID_JSON：Spider 播放结果格式错误"
+                    "NO_MEDIA" -> "PARSE_NO_MEDIA_URL：该版本未返回播放地址，请核对来源授权"
+                    "INVALID_SHAPE" -> "PARSE_INVALID_RESULT：播放结果结构无效"
+                    "UNSUPPORTED_URL", "URL_LIMIT" -> "PARSE_INVALID_URL：播放地址格式无效"
+                    else -> "NATIVE_PROXY_ROUTE_REJECTED：本机代理无法接受本次线路（$reason）"
+                })
+            }
         val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
                 context = context,
                 playerContent = nativeContent,
@@ -1134,6 +1146,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     fun releasePlayback() = synchronized(lifecycle) {
         activeNativeProxy?.let { proxy ->
             CatVodProxy.set(proxy.port(), proxy.renewPlaybackCapability())
+            HerrinPlaybackDiagnosticJournal.record("PROXY", "SESSION_ROTATED")
         }
     }
 

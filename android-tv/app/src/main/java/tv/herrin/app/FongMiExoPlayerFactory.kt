@@ -129,7 +129,11 @@ internal object FongMiExoPlayerFactory {
     }
 
     /** Same HTTP request stack/settings for the player and opt-in real-source diagnostics. */
-    internal fun httpDataSourceFactory(media: PlaybackMedia): DefaultHttpDataSource.Factory =
+    internal fun httpDataSourceFactory(media: PlaybackMedia): HttpDataSource.Factory =
+        if (media.mediaId?.startsWith("spider/") == true ||
+            tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
+            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(SpiderMediaTransport(media).client())
+        else
         DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(media.allowHttpRedirects ||
                 tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
