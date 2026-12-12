@@ -330,7 +330,16 @@ public final class Driver extends Instrumentation {
         hold(KEYCODE_MEDIA_REWIND,5,false);
         sleep(6000);
         press(KEYCODE_MEDIA_PAUSE);
-        node("transport-forward").performAction(ACTION_FOCUS);
+        // Compose accessibility ACTION_FOCUS is not the TV D-pad entry contract.
+        // Enter the controls via the real remote, then traverse the permanent row.
+        // Keep the actual focus assertion: never use an accessibility click to
+        // stand in for the held centre key or bypass a focus regression.
+        step("remote-controls-entry");
+        sendKeyDownUpSync(KEYCODE_DPAD_UP);
+        focused("player-root-focus");
+        sendKeyDownUpSync(KEYCODE_DPAD_DOWN);
+        focused("transport-toggle");
+        sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
         focused("transport-forward");
         hold(KEYCODE_DPAD_CENTER,10,false);
         hold(KEYCODE_MEDIA_REWIND,2,true);
