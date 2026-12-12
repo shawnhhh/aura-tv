@@ -18,9 +18,18 @@ internal fun PlaybackMedia.withSubtitleIdentity(film: Film, episode: Int, line: 
     val tmdb = film.tmdbTvId ?: Regex("^tmdb-(?:movie|tv)-(\\d+)$").matchEntire(film.indexedTmdbKey ?: film.id)
         ?.groupValues?.get(1)?.toIntOrNull()
     val coordinate = SubtitleEpisode.selected(film, episode, line)
+    // A search hit names the selected node and work. Exclude per-episode IDs,
+    // transient signed URLs, diagnostic sessions and Spider proof material.
+    // Indexed library rows have a different file key for each episode.
+    // Keep the connection and displayed edition, not that ephemeral line key.
+    val fileLine = option?.personalConnection != null &&
+        (line.startsWith("personal-file:") || line.startsWith("personal-file-"))
+    val channel = SubtitleKey.digest("channel",catalog,film.id,hit.orEmpty(),
+        film.spiderOrigin?.site.orEmpty(),if (fileLine) "library" else line,
+        option?.title.orEmpty(),option?.personalConnection.orEmpty())
     return copy(subtitleSeason = coordinate?.season, subtitleEpisode = coordinate?.number,
         subtitleEpisodeUnresolved = coordinate == null && SubtitleEpisode.isSeries(film),
-        diagnosticSessionId = diagnostic, displayTitle = film.title, subtitleScope = key,
+        diagnosticSessionId = diagnostic, displayTitle = film.title, subtitleScope = key, subtitleChannel = channel,
         subtitleEdition = edition, subtitleYear = film.year.take(4).toIntOrNull(), subtitleTmdb = tmdb)
 }
 
@@ -47,6 +56,9 @@ internal object SubtitleMatching {
         "theatrical" in s || "院线" in s -> "theatrical"
         else -> null
     }
+
+    fun groupKey(title: String): String =
+        group.find(title)?.groupValues?.get(1)?.let { SubtitleKey.digest(it.lowercase(Locale.ROOT)) }.orEmpty()
 
     data class Match(val score: Int, val evidence: Int, val conflicts: Int, val precise: Boolean)
     fun evaluate(media: SubtitleRelease, item: OnlineSubtitleCandidate): Match {

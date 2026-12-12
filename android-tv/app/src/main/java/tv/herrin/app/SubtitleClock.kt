@@ -75,6 +75,11 @@ internal class SubtitleTimeline private constructor(
  * Keep the native selection intact so switching back does not recreate the source. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal class SubtitleClock(context: Context, private val media: PlaybackMedia) : Player.Listener {
+    private val app = context.applicationContext
+    private val memory = SubtitleMemory(context,media)
+    private var pendingNative: (() -> Boolean)? = null
+    private var manual = false
+    private var restored = false
     private val prefs = context.getSharedPreferences("subtitle-offsets", Context.MODE_PRIVATE)
     private val cache = File(context.cacheDir, "online-subtitles")
     private val handler = Handler(Looper.getMainLooper())
@@ -102,6 +107,7 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
     fun close() {
         generation++
         handler.removeCallbacks(tick)
+        pendingNative = null
         player?.removeListener(this)
         player = null
         output = null
@@ -153,6 +159,13 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
 
     override fun onTracksChanged(tracks: Tracks) {
         if (online == null) selectNativeKey()
+        tryPendingNative()
+    }
+
+    private fun tryPendingNative() {
+        val action = pendingNative ?: return
+        pendingNative = null // setTrack may synchronously call this listener
+        if (!action() && !manual) pendingNative = action
     }
 
     private fun selectNativeKey() {
@@ -182,7 +195,95 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
         publish(nativeCues)
     }
 
-    suspend fun attach(id: String, sub: AuthorizedSubtitle): Boolean {
+    fun manualChoice(): Long {
+        manual = true
+        pendingNative = null
+        return ++generation
+    }
+
+    fun current(ticket: Long) = ticket == generation && player != null
+
+    fun rememberTrack(group: Int, index: Int) {
+        val p = player ?: return
+        val option = PlaybackTransport.options(p,C.TRACK_TYPE_TEXT).firstOrNull {
+            it.groupIndex == group && it.trackIndex == index
+        }
+        if (option == null && (group != -1 || index != -1)) return
+        manualChoice()
+        useNative()
+        memory.saveNative(option?.let { SubtitleMemory.descriptor(media,p,it) })
+    }
+
+    /** Triggered once by the actual first frame, independent of control visibility.
+     * No network until this channel has an explicit online choice. */
+    suspend fun restore(release: SubtitleRelease, select: (Int,Int) -> Boolean,
+        search: suspend (String) -> List<OnlineSubtitleCandidate> = { provider ->
+            OnlineSubtitleSearch.search(release.title,release.original,release.season,release.episode,
+                release = release,provider = provider)
+        },
+        download: suspend (OnlineSubtitleCandidate) -> AuthorizedSubtitle? = { OnlineSubtitleSearch.downloadToCache(app,it) }
+    ) {
+        val p = player ?: return
+        if (manual || restored || media.subtitleChannel.isBlank()) return
+        restored = true
+        val ticket = ++generation
+        val choice = withContext(Dispatchers.IO) { memory.read() } ?: return
+        if (!current(ticket)) return
+        fun report(mode: Long) = RuntimeDiagnostics.record("SUBTITLES","SUBTITLE_RESTORE",
+            "MODE" to mode, session = media.diagnosticSessionId)
+        if (choice.off) {
+            if (select(-1,-1)) report(1)
+            return
+        }
+        choice.native?.let { wanted ->
+            pendingNative = {
+                val tracks = PlaybackTransport.options(p,C.TRACK_TYPE_TEXT).map {
+                    it to SubtitleMemory.descriptor(media,p,it)
+                }
+                val option = SubtitleMemory.find(wanted,tracks)
+                val applied = option != null && select(option.groupIndex,option.trackIndex)
+                if (applied) report(2)
+                applied
+            }
+            tryPendingNative()
+            return
+        }
+        val online = choice.online ?: return
+        if (media.subtitleEpisodeUnresolved || media.subtitleSeason != release.season ||
+            media.subtitleEpisode != release.episode) return
+        val saved = choice.cached
+        if (saved != null) {
+            val file = File(cache,saved.name)
+            val candidate = OnlineSubtitleCandidate("saved:" + saved.id, "上次选择的字幕", online.language,
+                file.extension,"",if (online.provider == "xl") "迅雷" else "SubtitleCat")
+            val sub = AuthorizedSubtitle(online.language,candidate.title,android.net.Uri.fromFile(file).toString(),
+                mimeType = candidate.mimeType)
+            if (attach(candidate.id,sub,cached = saved)) {
+                downloaded[candidate.id] = sub
+                candidates = listOf(candidate)
+                report(3)
+                return
+            }
+            if (manual || player !== p) return
+        }
+        val pending = generation
+        try {
+            val found = search(online.provider)
+            if (!current(pending)) return
+            candidates = found
+            val next = online.match(release,found,saved?.id) ?: return report(0)
+            val sub = download(next) ?: return
+            if (current(pending) && attach(next.id,sub,next)) {
+                downloaded[next.id] = sub
+                report(4)
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) { if (current(pending)) report(0) }
+    }
+
+    suspend fun attach(id: String, sub: AuthorizedSubtitle, candidate: OnlineSubtitleCandidate? = null,
+                       cached: SubtitleMemory.Cached? = null): Boolean {
         val p = player ?: return false
         if (selected == id && online != null) return true
         val ticket = ++generation
@@ -193,12 +294,14 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
                 SubtitleTimeline.parse(file.readBytes(),requireNotNull(sub.mimeType))
             }.getOrNull()
         } ?: return false
-        if (player !== p || ticket != generation) return false
+        if (player !== p || ticket != generation || cached != null && cached.content != timeline.id) return false
         val before = p.currentPosition
         online = timeline
         selected = id
         last = null
-        selectKey(SubtitleKey.digest("online", id, timeline.id))
+        val offsetKey = cached?.offsetKey ?: SubtitleKey.digest("online", id, timeline.id)
+        selectKey(offsetKey)
+        if (candidate != null) memory.saveOnline(candidate, File(java.net.URI(sub.uri)), timeline.id, offsetKey)
         update()
         RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_ATTACHED", "RELOAD" to 0L,
             "BEFORE_MS" to before, "AFTER_MS" to p.currentPosition, "DURATION_MS" to p.duration,

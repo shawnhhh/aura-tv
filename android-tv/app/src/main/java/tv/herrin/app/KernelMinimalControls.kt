@@ -233,6 +233,7 @@ internal fun KernelMinimalControls(
                                     onInteraction()
                                     onlineSubtitleMessage = "无法确认当前季集"
                                 } else if (!onlineSubtitleLoading) {
+                                    captionClock?.manualChoice()
                                     onlineSubtitleLoading = true
                                     onlineSubtitleMessage = null
                                     onInteraction()
@@ -277,11 +278,11 @@ internal fun KernelMinimalControls(
                         focusEnabled = visibility.targetState && closing == null,
                         onSpeed = { session.manager.setSpeed(it); close() },
                         onTrack = { group, track ->
-                            if (name == "字幕") {
-                                captionClock?.useNative()
+                            if (name == "字幕") captionClock?.manualChoice()
+                            if (session.manager.selectTrack(type, group, track) && name == "字幕") {
+                                captionClock?.rememberTrack(group,track)
                                 onlineSubtitleMessage = null
                             }
-                            session.manager.selectTrack(type, group, track)
                             close()
                         },
                         headerActionFocus = if (name == "字幕" && !session.whole &&
@@ -292,17 +293,18 @@ internal fun KernelMinimalControls(
                         onlineSubtitleApplyingId = onlineSubtitleApplyingId,
                         onlineSubtitleMessage = onlineSubtitleMessage,
                         onSelectOnlineSubtitle = if (name == "字幕" && !session.whole) { candidate: OnlineSubtitleCandidate ->
-                            if (onlineSubtitleApplyingId == null && !session.isClosed) {
+                            if (onlineSubtitleApplyingId == null && !session.isClosed && captionClock != null) {
                                 onlineSubtitleMessage = null
                                 onInteraction()
+                                val ticket = captionClock.manualChoice()
                                 onlineSubtitleApplyingId = candidate.id
                                 scope.launch {
                                     try {
-                                        val sub = captionClock?.downloaded?.get(candidate.id)?.takeIf {
+                                        val sub = captionClock.downloaded[candidate.id]?.takeIf {
                                             runCatching { java.io.File(java.net.URI(it.uri)).isFile }.getOrDefault(false)
                                         } ?: OnlineSubtitleSearch.downloadToCache(context, candidate)
-                                        if (session.isClosed || captionClock == null) return@launch
-                                        if (sub != null && captionClock.attach(candidate.id, sub)) {
+                                        if (session.isClosed || !captionClock.current(ticket)) return@launch
+                                        if (sub != null && captionClock.attach(candidate.id, sub, candidate)) {
                                             captionClock.downloaded[candidate.id] = sub
                                             close()
                                         } else onlineSubtitleMessage = "该字幕无效或下载失败，请换一条重试"

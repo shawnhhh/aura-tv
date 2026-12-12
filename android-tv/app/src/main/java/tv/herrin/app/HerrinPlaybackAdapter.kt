@@ -26,8 +26,10 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
         .apply {
             subtitleClock.connect(player)
             if (persistTrackPreferences) {
-                restorePreferredTracks(trackPreferences.load())
-                onTrackPreference = trackPreferences::save
+                // A manual choice on one channel must not change text on unrelated media.
+                val scoped = media.subtitleChannel.isNotBlank()
+                restorePreferredTracks(trackPreferences.load().filterNot { scoped && it.type == C.TRACK_TYPE_TEXT })
+                onTrackPreference = { if (!scoped || it.type != C.TRACK_TYPE_TEXT) trackPreferences.save(it) }
             }
             onDiagnostic = { event, detail ->
                 HerrinPlaybackDiagnosticJournal.record("MEDIA3", event, if (event == "FIRST_FRAME") "MS=${(android.os.SystemClock.elapsedRealtime()-createdAt).coerceAtMost(99999)}" else detail, this@HerrinPlaybackAdapter.media.diagnosticSessionId)

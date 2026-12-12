@@ -35,6 +35,9 @@ class OwnedSpiderMedia75Test {
                     assertNull(bind(root+"/file.mp4?session=foreign"))
                     val bound = requireNotNull(bind(raw)) { "Missing owned route " + codes }
                     assertFalse(bound.contains("file.mp4"))
+                    val manifest = JSONObject().put("url",root + "/folder/index.m3u8?part=1")
+                    assertEquals("m3u8",JSONObject(NativeFongMiRoute.playerContent(
+                        manifest.toString(),"fixture",host)!!).getString("format"))
                     assertTrue(NativeFongMiRoute.isNativeProxy(bound))
                     assertEquals(NativeFongMiRoute.Health.READY, NativeFongMiRoute.probe(bound,"fixture"))
                     server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range","bytes 1-3/4")

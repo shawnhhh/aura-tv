@@ -34,6 +34,7 @@ internal class SpiderOwnedMedia(
     private data class Binding(val site: String, val session: String, val listener: Long, val url: HttpUrl)
     private val listeners = mutableMapOf<Long, String?>()
     private val routes = linkedMapOf<String, Binding>()
+    private val routeIds = hashMapOf<Binding, String>()
     private val calls = mutableSetOf<Call>()
 
     // Duplicate only live sockets. Failure to inspect a descriptor never grants access.
@@ -107,9 +108,9 @@ internal class SpiderOwnedMedia(
 
     @Synchronized private fun register(binding: Binding): String? {
         if (binding.session != proxy.sessionToken() || !proxy.hasSite(binding.site)) return null
-        val id = routes.entries.firstOrNull { it.value == binding }?.key ?: run {
+        val id = routeIds[binding] ?: run {
             if (routes.size >= 8192) return null
-            UUID.randomUUID().toString().also { routes[it] = binding }
+            UUID.randomUUID().toString().also { routes[it] = binding; routeIds[binding] = it }
         }
         return proxy.baseUrl() + "&siteKey=" + java.net.URLEncoder.encode(binding.site, "UTF-8") + "&__herrin_media=" + id
     }
@@ -182,7 +183,7 @@ internal class SpiderOwnedMedia(
     }
 
     override fun clear() {
-        val retiring = synchronized(this) { routes.clear(); calls.toList().also { calls.clear() } }
+        val retiring = synchronized(this) { routes.clear(); routeIds.clear(); calls.toList().also { calls.clear() } }
         retiring.forEach { it.cancel() }
     }
 

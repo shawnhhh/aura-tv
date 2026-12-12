@@ -1586,42 +1586,49 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
-    LaunchedEffect(screen, category, metadataToken, tmdbAuthBlocked, startup.showing, tmdbNetworkEpoch, tmdbState.cacheHydrated) {
-        if (screen != "browse" || startup.showing || !tmdbState.cacheHydrated ||
+    LaunchedEffect(screen, metadataToken, tmdbAuthBlocked, startup.showing, startup.networkReady,
+        tmdbNetworkEpoch, tmdbState.cacheHydrated) {
+        if (screen != "browse" || startup.showing || !startup.networkReady || !tmdbState.cacheHydrated ||
             tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         delay(650)
-        val visible = TmdbBrowsePage.from(category)
-        // A slow visible proof or Top 250 fetch must not starve both categories.
-        // Keep the original single background reader and yield on navigation.
+        // Let a pending first rail finish if the viewer enters that same tab.
+        // The foreground reader shares its existing row lock and fresh page.
+        // Leaving browse, changing account or losing connectivity still cancels it.
         for (target in listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)) {
-            if (target == visible || !startup.networkReady) continue
+            if (target == TmdbBrowsePage.from(category)) continue
             StartupBackgroundWork.backgroundBatch()
             tmdbBrowseState.primeCategory(target, retryFailures = tmdbNetworkEpoch > 0)
         }
-        if (visible != null) snapshotFlow {
-            TmdbRailSpec.forPage(visible).none { tmdbBrowseState.row(it).loading }
-        }.first { it }
-        if (category != "Top 250" && tmdbState.tmdbTop250Films.isEmpty()) {
-            withTimeoutOrNull(15_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
-                ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
-        }
-        val warmed = hashSetOf<String>()
-        for (page in TmdbBrowsePage.entries.filterNot { it == visible }) {
-            StartupBackgroundWork.backgroundBatch()
-            val started = SystemClock.elapsedRealtime()
-            val cached = tmdbBrowseState.films(page).isNotEmpty()
-            tmdbBrowseState.preload(page, retryFailures = tmdbNetworkEpoch > 0)
-            val filmsToWarm = tmdbBrowseState.films(page).take(4)
-            val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
-            withContext(Dispatchers.IO) {
-                val cache = AuthorizedPosterCache(context.applicationContext)
-                for (entry in filmsToWarm) {
-                    val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
-                    if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
-                }
+        var initial = true
+        snapshotFlow { category }.collectLatest { tab ->
+            if (!initial) delay(650)
+            initial = false
+            val visible = TmdbBrowsePage.from(tab)
+            if (visible != null) snapshotFlow {
+                TmdbRailSpec.forPage(visible).none { tmdbBrowseState.row(it).loading }
+            }.first { it }
+            if (tab != "Top 250" && tmdbState.tmdbTop250Films.isEmpty()) {
+                withTimeoutOrNull(15_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
+                    ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
             }
-            HerrinPlaybackDiagnosticJournal.record("CONFIG", "BROWSE_PREFETCH_PAGE",
-                "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}")
+            val warmed = hashSetOf<String>()
+            for (page in TmdbBrowsePage.entries.filterNot { it == visible }) {
+                StartupBackgroundWork.backgroundBatch()
+                val started = SystemClock.elapsedRealtime()
+                val cached = tmdbBrowseState.films(page).isNotEmpty()
+                tmdbBrowseState.preload(page, retryFailures = tmdbNetworkEpoch > 0)
+                val filmsToWarm = tmdbBrowseState.films(page).take(4)
+                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                withContext(Dispatchers.IO) {
+                    val cache = AuthorizedPosterCache(context.applicationContext)
+                    for (entry in filmsToWarm) {
+                        val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
+                        if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
+                    }
+                }
+                HerrinPlaybackDiagnosticJournal.record("CONFIG", "BROWSE_PREFETCH_PAGE",
+                    "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}")
+            }
         }
     }
     var top250RequestedToken by remember { mutableStateOf<String?>(null) }

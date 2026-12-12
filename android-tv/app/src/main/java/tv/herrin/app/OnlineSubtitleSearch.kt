@@ -112,20 +112,21 @@ internal object OnlineSubtitleSearch {
         episode: Int? = null,
         xunleiEndpoint: String = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle",
         subtitleCatBase: String = "https://www.subtitlecat.com",
-        release: SubtitleRelease = SubtitleRelease(title, originalTitle, "", null, null, season, episode, null, null)
+        release: SubtitleRelease = SubtitleRelease(title, originalTitle, "", null, null, season, episode, null, null),
+        provider: String? = null
     ): List<OnlineSubtitleCandidate> = withContext(Dispatchers.IO) {
         val queries = buildQueries(title, originalTitle, season, episode)
         if (queries.isEmpty()) return@withContext emptyList()
         val started = System.nanoTime()
         RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SEARCH_STARTED", "QUERIES" to queries.size.toLong())
         coroutineScope {
-            val xunleiJobs = queries.take(2).map { q ->
+            val xunleiJobs = queries.take(if (provider == null || provider == "xl") 2 else 0).map { q ->
                 async { runCatching { queryXunlei(q, xunleiEndpoint) }.getOrDefault(emptyList()) }
             }
-            val catJob = async {
+            val catJob: kotlinx.coroutines.Deferred<List<OnlineSubtitleCandidate>>? = if (provider == null || provider == "sc") async {
                 runCatching { querySubtitleCat(queries.first(), subtitleCatBase, season, episode) }.getOrDefault(emptyList())
-            }
-            val merged = xunleiJobs.flatMap { it.await() } + catJob.await()
+            } else null
+            val merged = xunleiJobs.flatMap { it.await() } + catJob?.await().orEmpty()
             val ranked = rankCandidates(merged, season, episode, release)
                 .distinctBy { it.downloadUrl }.distinctBy { it.id }
             ranked.firstOrNull()?.let {

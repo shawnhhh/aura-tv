@@ -203,6 +203,13 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     val playback = remember(media.kernelPlayback?.session ?: media, context, lifecycle) {
         HerrinPlayerSession(context, media, persistTrackPreferences = !testDiagnostics)
     }
+    LaunchedEffect(playback,frameSinceSelection) {
+        if (frameSinceSelection && !isLive && !testDiagnostics && !playback.isClosed) {
+            playback.subtitleClock?.restore(
+                playback.subtitleMatch(params.subtitleOriginalTitle,media.subtitleSeason,media.subtitleEpisode),
+                { group,index -> playback.manager.selectTrack(C.TRACK_TYPE_TEXT,group,index) })
+        }
+    }
     var kernelFirstFrame by remember(playback) { mutableStateOf(false) }
     val displayPlayer = remember(playback) { mutableStateOf(playback.player) }
     var currentMediaSession by remember(playback) { mutableStateOf<MediaSession?>(null) }

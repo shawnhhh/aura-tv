@@ -227,6 +227,11 @@ public final class NativeFongMiRoute {
                     if (!parseWithPlayUrl) return null;
                     next = rawUrl;
                 }
+                // The opaque binding hides the original file extension. Retain
+                // an explicit HLS hint for listeners without HEAD support.
+                if (root.optString("format", "").trim().isEmpty() && next.contains("&__herrin_media=")
+                        && isNativeProxy(next) && rawUrl.split("[?]", 2)[0].toLowerCase(java.util.Locale.ROOT).endsWith(".m3u8"))
+                    root.put("format", "m3u8");
                 root.put("url", next);
             } else if (data instanceof JSONArray) {
                 JSONArray all = (JSONArray) data;

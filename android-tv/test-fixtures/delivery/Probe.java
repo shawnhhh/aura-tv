@@ -6,6 +6,7 @@ import android.os.SystemClock;
 import com.github.catvod.crawler.Spider;
 import java.io.*;
 import java.util.*;
+import java.net.*;
 import org.json.*;
 
 public final class Probe extends Spider {
@@ -34,9 +35,59 @@ public final class Probe extends Spider {
                 .getMethod("getUrl", boolean.class).invoke(null, true);
             prefix = active.replace("/proxy?", "/proxy/video.mp4?") + "&";
         }
+        String url = prefix + query + id + "&signed=a%2Bb%3Dc%26d";
+        if ("play".equals(id) && !new File(dir,"probe-uhd").exists()) url = listen();
         return new JSONObject().put("parse",0).put("format","mp4")
-            .put("url",prefix + query + id + "&signed=a%2Bb%3Dc%26d")
+            .put("url",url)
             .put("subs",new JSONArray().put(track)).toString();
+    }
+    // Exercise an actual JAR-owned media service on an unrelated, ephemeral port.
+    // The service exposes only our synthetic fixture. It never resolves a URL.
+    private String listen() throws IOException {
+        ServerSocket local = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+        local.setSoTimeout(120000);
+        new Thread(() -> {
+            try (ServerSocket server = local) {
+                while (!server.isClosed()) {
+                    Socket accepted = server.accept();
+                    new Thread(() -> send(accepted)).start();
+                }
+            } catch (IOException ignored) { }
+        }).start();
+        return "http://127.0.0.1:" + local.getLocalPort() + "/media/private.mp4?signed=a%2Bb%3Dc%26d";
+    }
+    @SuppressWarnings("unchecked")
+    private void send(Socket accepted) {
+        try (Socket socket = accepted) {
+            socket.setSoTimeout(5000);
+            BufferedReader input = new BufferedReader(new InputStreamReader(socket.getInputStream(),"US-ASCII"));
+            String method = input.readLine();
+            if (method == null || !(method.equals("GET /media/private.mp4?signed=a%2Bb%3Dc%26d HTTP/1.1")
+                || method.equals("HEAD /media/private.mp4?signed=a%2Bb%3Dc%26d HTTP/1.1"))) return;
+            Map<String,String> params = new HashMap<>();
+            params.put("siteKey",siteKey);
+            params.put("part","play");
+            params.put("signed","a+b=c&d");
+            for (String line; (line = input.readLine()) != null && !line.isEmpty();) {
+                if (line.regionMatches(true,0,"Range:",0,6)) params.put("range",line.substring(6).trim());
+            }
+            Object[] data = proxy(params);
+            OutputStream out = socket.getOutputStream();
+            if (data.length < 4) {
+                out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes("US-ASCII"));
+                return;
+            }
+            try (InputStream stream = (InputStream)data[2]) {
+                StringBuilder header = new StringBuilder("HTTP/1.1 " + data[0] + " OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n");
+                for (Map.Entry<String,String> field : ((Map<String,String>)data[3]).entrySet())
+                    header.append(field.getKey()).append(": ").append(field.getValue()).append("\r\n");
+                out.write(header.append("\r\n").toString().getBytes("US-ASCII"));
+                out.flush();
+                if (method.startsWith("HEAD")) return;
+                byte[] bytes = new byte[16384];
+                for (int n; (n = stream.read(bytes)) >= 0;) out.write(bytes,0,n);
+            }
+        } catch (Exception ignored) { /* The player can cancel range transfers. */ }
     }
     @Override public Object[] proxy(Map<String,String> params) throws Exception {
         if (!siteKey.equals(params.get("siteKey"))) throw new SecurityException();

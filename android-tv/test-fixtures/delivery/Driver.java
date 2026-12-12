@@ -300,7 +300,8 @@ public final class Driver extends Instrumentation {
         check(startBuffer + bufferChanges > 0);
         step("verify-proxy");
         check(callback400);
-        for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR","ADDRESS_BOUND_ACTIVE_PROXY_SUFFIX"}) {
+        for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR",
+            uhd ? "ADDRESS_BOUND_ACTIVE_PROXY_SUFFIX" : "ADDRESS_LISTENER_BOUND"}) {
             step("check-" + name);
             check(seen.contains(name));
         }
