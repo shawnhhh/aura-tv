@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import android.view.KeyEvent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -133,7 +135,20 @@ internal fun PlayerControlBar(playing: Boolean, speed: Float, whole: Boolean,
                 PlayerControlButton("快退10秒", "transport-rewind", seek, side,
                     Modifier.focusRequester(rewindFocus).neighbours(speedFocus, initialFocus).then(rewindModifier), onRewind) { icon(PlayerSymbol.Rewind, 27f) }
                 PlayerControlButton(if (playing) "暂停" else "播放", if (whole) "kernel-toggle" else "transport-toggle", primary, side,
-                    Modifier.focusRequester(initialFocus).neighbours(rewindFocus, forwardFocus), onToggle) {
+                    Modifier.focusRequester(initialFocus).neighbours(rewindFocus, forwardFocus)
+                        .onPreviewKeyEvent { event ->
+                            val key = event.nativeKeyEvent
+                            val target = when (key.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> rewindFocus
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> forwardFocus
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            // The two adjacent buttons share this permanent row.
+                            // Move on DOWN, without dispatching a playback seek.
+                            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0)
+                                target.requestFocus()
+                            true
+                        }, onToggle) {
                     icon(if (playing) PlayerSymbol.Pause else PlayerSymbol.Play, 28f)
                 }
                 PlayerControlButton("快进10秒", "transport-forward", seek, side,

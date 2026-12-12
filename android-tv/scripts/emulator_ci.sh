@@ -40,7 +40,7 @@ if [[ "${HERRIN_TV_MODE:-full}" == playback-focused ]]; then
     test_classes=(
         SpiderRuntimeActivityTest SpiderAuthorizationPlaybackTest SpiderAuthorizationInstrumentedTest SpiderLocalStorageTest
         M467PlaybackRecoveryTest M457PlaybackFailureRecoveryTest AuthorizedPlaybackJourneyTest
-        PlayerHoldPreviewTest PlaybackSessionIsolationTest PlaybackSubtitlePresentationTest PlaybackButtonsTest
+        PlayerHoldPreviewTest VersionRecovery73Test SubtitleTimeline73Test PlaybackSessionIsolationTest PlaybackSubtitlePresentationTest PlaybackButtonsTest
         P0RecentPlaybackReturnTest M471WebDavRealPlaybackTest M454CmsOneTapRecoveryInstrumentedTest
     )
     classes=$(printf ',tv.herrin.app.%s' "${test_classes[@]}")

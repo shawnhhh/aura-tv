@@ -14,7 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: p0-playback-${{ github.ref }}-${{ github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' && github.sha || 'latest' }}
+  # A delivery-only probe must not cancel an existing TV suite.
+  group: p0-playback-${{ github.ref }}-${{ contains(github.event.head_commit.message, '[delivery-focused]') && 'delivery-' || '' }}${{ github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' || github.ref == 'refs/heads/codex/herrin-responsive-config-20261106' || github.ref == 'refs/heads/codex/herrin-startup-source-health-20261107' }}
 jobs:
   diagnostic-zip:
@@ -112,7 +113,7 @@ jobs:
       build_original_bridge_adapter: true
   emulator:
     needs: [verification-scope, debug, native-bridge-check]
-    if: ${{ !cancelled() && needs['verification-scope'].outputs.startup_only != 'true' && (needs.debug.result == 'success' || (needs.debug.result == 'skipped' && (needs['verification-scope'].outputs.tv_only == 'true' || contains(github.event.head_commit.message, '[playback-focused]')))) }}
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[delivery-focused]') && needs['verification-scope'].outputs.startup_only != 'true' && (needs.debug.result == 'success' || (needs.debug.result == 'skipped' && (needs['verification-scope'].outputs.tv_only == 'true' || contains(github.event.head_commit.message, '[playback-focused]')))) }}
     uses: ./.github/workflows/android-emulator.yml
     with:
       tv_mode: ${{ contains(github.event.head_commit.message, '[playback-focused]') && 'playback-focused' || needs['verification-scope'].outputs.tv_mode }}

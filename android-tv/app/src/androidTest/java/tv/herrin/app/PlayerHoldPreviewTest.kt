@@ -51,7 +51,10 @@ class PlayerHoldPreviewTest {
                 if(button) {
                     inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                     compose.waitUntil(3000) { runCatching { compose.onNodeWithTag("transport-toggle").assertIsFocused() }.isSuccess }
-                    compose.onNodeWithTag("transport-forward").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                    val beforeMove = seeks.get()
+                    inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    compose.waitUntil(3000) { runCatching { compose.onNodeWithTag("transport-forward").assertIsFocused() }.isSuccess }
+                    assertEquals("Horizontal navigation must not seek",beforeMove,seeks.get())
                 }
                 val before=seeks.get()
                 val code=if(button)KeyEvent.KEYCODE_DPAD_CENTER else KeyEvent.KEYCODE_DPAD_RIGHT

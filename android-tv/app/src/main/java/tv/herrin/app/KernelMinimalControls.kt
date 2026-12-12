@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -166,7 +167,9 @@ internal fun KernelMinimalControls(
 
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .onFocusChanged { onTransportFocus(it.hasFocus) }.background(Color(0x55000000))
+            // Observe a single focus target while a D-pad move crosses children.
+            // The player anchor must not reclaim focus between adjacent buttons.
+            .onFocusChanged { onTransportFocus(it.hasFocus) }.focusGroup().background(Color(0x55000000))
             .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

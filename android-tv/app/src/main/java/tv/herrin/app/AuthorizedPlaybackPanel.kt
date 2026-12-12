@@ -707,7 +707,10 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         val activeHoldSeek = !isLive && !kernelPanelOpen && !externalPanelOpen && errorMessage == null &&
             remoteHoldSeek.isHeld && key.keyCode == seekKeyCode &&
             (key.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
-        val directRemoteReady = !isLive && !transportFocused && !kernelPanelOpen &&
+        // The root also receives preview events from focused descendants. Only
+        // a direction originating on the root is a direct seek. The controls
+        // keep their own D-pad navigation even before their group callback runs.
+        val directRemoteReady = !isLive && playerRootFocused && !transportFocused && !kernelPanelOpen &&
             !externalPanelOpen && errorMessage == null
         if (key.keyCode == KeyEvent.KEYCODE_BACK) {
             if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) requestBack("compose-preview", key.downTime)

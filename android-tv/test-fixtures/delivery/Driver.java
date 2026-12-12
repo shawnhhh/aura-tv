@@ -85,8 +85,17 @@ public final class Driver extends Instrumentation {
     private void focused(String id) throws Exception {
         await("focus-" + id,25,() -> {
             AccessibilityNodeInfo n = find(id);
-            return n != null && n.isFocused();
+            // Virtual Compose nodes may retain their pre-move accessibility state.
+            return n != null && n.refresh() && n.isFocused();
         });
+    }
+    private void reportFocus() {
+        // Never print arbitrary descriptions, tag values, URLs or the tree.
+        for (String id : new String[]{"player-root-focus","transport-rewind","transport-toggle",
+                "transport-forward","transport-audio","transport-subtitle","player-menu-popup","player-error"}) {
+            AccessibilityNodeInfo n = find(id);
+            if (n != null && n.refresh()) trace.append(" ").append(id).append(n.isFocused() ? "=focused" : "=present");
+        }
     }
     private void event(long t, int action, int code, int count, boolean cancel) {
         KeyEvent event = new KeyEvent(t, uptimeMillis(), action, code, count, 0, -1, 0,
@@ -243,7 +252,10 @@ public final class Driver extends Instrumentation {
             seen.add(kind);
             if ("MEDIA_HTTP_CALLBACK".equals(kind) && e.getJSONObject("fields").getInt("STATUS")==400)
                 callback400 = true;
-            if (kind.equals("SEEK_FIRST_FRAME")) first++;
+            if (kind.equals("SEEK_FIRST_FRAME")) {
+                first++;
+                trace.append(" release-to-frame-ms=").append(e.getJSONObject("fields").getLong("MS"));
+            }
             boolean cancel = kind.equals("SEEK_CANCEL");
             if (!cancel && !kind.equals("SEEK_RELEASE")) continue;
             JSONObject f = e.getJSONObject("fields");
@@ -339,6 +351,7 @@ public final class Driver extends Instrumentation {
         focused("player-root-focus");
         sendKeyDownUpSync(KEYCODE_DPAD_DOWN);
         focused("transport-toggle");
+        waitForIdleSync();
         sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
         focused("transport-forward");
         hold(KEYCODE_DPAD_CENTER,10,false);
@@ -373,7 +386,15 @@ public final class Driver extends Instrumentation {
             sleep(700);
             configure(server.getListeningPort());
             play();
-            transport();
+            try {
+                transport();
+            } catch (Throwable transportFailure) {
+                String original = stage;
+                try { reportFocus(); export(); }
+                catch (Throwable secondary) { trace.append(" partial-audit=").append(stage); }
+                stage = original;
+                throw transportFailure;
+            }
             export();
             code = Activity.RESULT_OK;
             result.putString("audit","PASS-" + variant);
