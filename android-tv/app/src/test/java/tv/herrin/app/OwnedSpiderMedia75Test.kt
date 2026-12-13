@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OwnedSpiderMedia75Test {
+    @Test fun quoteOnlyLiteralReleaseFilenamesAndRejectInvalidAuthorities() {
+        val host = "http://127.0.0.1:17010"
+        val signed = "?x=%2F%2B%3D+z&b=1&b=2"
+        val address = "$host/episode [WEB-DL]%20(1).mkv$signed"
+        assertEquals("$host/episode%20%5BWEB-DL%5D%20(1).mkv$signed",
+            SpiderOwnedMedia.localTarget(address,8000).toString())
+        for (port in listOf("-1","+17010","17 010","17010@localhost:17010","0","65536","%31%32%33%34")) {
+            assertNull(SpiderOwnedMedia.localTarget("http://127.0.0.1:$port/episode [WEB-DL].mkv",8000))
+        }
+    }
+
     @Test fun neverTreatAnUnapprovedAddressOrHostCapabilityAsAPrivateMediaPath() {
         val host = "http://127.0.0.1:17010"
         val source = "$host/stream/one.mp4?p=a%2Bb+z&signature=a%3Db"

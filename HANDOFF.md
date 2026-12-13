@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-13 [0.4.76-alpha / 80 · 本轮诊断与复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。修复断连重入、失败代理复用与共享监听生命周期，限制初始化故障的重连范围。首批 347ac8e3 通过 224 项定向 JVM。后续补充视频轨、TLS 和选播会话处理、同发布版本跨集字幕恢复与失败提示。361 项定向 JVM 通过，已编译设备测试，尚未交付。
+> 2026-12-13 [0.4.76-alpha / 80 · 本轮诊断与复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。修复断连重入、失败代理复用与共享监听生命周期，限制初始化故障的重连范围。首批 347ac8e3 通过 224 项定向 JVM。后续补充视频轨、TLS 和选播会话处理、同发布版本跨集字幕恢复与失败提示。e10fef10 同批 361 项定向检查、本地非 Samba JVM 941 项及补充回归 53 项通过，设备测试已编译，进入统一验证。
 
 > 2026-12-13 [0.4.75-alpha / 79 · 诊断、交付和真机清单](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)。继承 01b24490。60f0edbf 增加独立端口核验，395257f8 与 9be6db23 修复进程异常后节点复用和电影剧集预取，d662f063 实现字幕选择记忆并交付双包。[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235) JVM 937/937、TV 350/350、实际双包四组通过。原 Run 唯一失败项为 API 28 测试夹具，3c488488 [定向复测 7/7 通过](https://github.com/shawnhhh/aura-tv/actions/runs/49037911890)。旧版签名不同。实网、TCL 和海信未验收。
 
@@ -19,7 +19,7 @@
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
 - 交付源码 [d662f0637dd86ba8e4971a8baeccc832ac646440](https://github.com/shawnhhh/aura-tv/commit/d662f0637dd86ba8e4971a8baeccc832ac646440)，[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235)。后续测试、对照和文档不改变 APK。
 - 上轮交付源码 [8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df](https://github.com/shawnhhh/aura-tv/commit/8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df)，[Run 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802)。此后的检查和文档提交不改 APK。
-- 当前构建为 `versionCode = 79`，`versionName = "0.4.75-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
+- 当前构建为 `versionCode = 80`，`versionName = "0.4.76-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
 
@@ -61,13 +61,13 @@
 
 | 优先级 | 问题编号 / 主题 | 状态 |
 | --- | --- | --- |
-| P0 | H-089 / H-090 | 0.4.74 Perf 选播 21 次，7 个会话出帧，10 次其他本机端口拒绝，2 次外部地址拒绝，2 次未细分失败。受控独立端口已兼容，真实网盘和剩余失败待验证。 |
+| P0 | H-089 / H-090 | 0.4.75 实机选播 27 次有 9 次出帧，3 次视频轨未选中，另有 TLS、地址拒绝、解析与会话问题。0.4.76 增加按阶段处理及视频兼容判定，原始网盘与设备解码待实测。 |
 | P0 | H-091 | 受控 400 后回卡片并更换版本重播已通过，真机多季及个人库组合待核对。 |
-| P1 | H-092 / H-093 / H-094 | 只列本集字幕。同渠道记住内置、外挂、在线与关闭，同集缓存命中免重搜，其他集按季集核对。真实版本匹配待验。 |
+| P1 | H-092 / H-093 / H-094 | 0.4.75 同集恢复获确认，跨集找到本集字幕但未命中自动匹配。0.4.76 增加同发布文件名摘要与失败提示，旧记录可能要手选一次。 |
 | P1 | H-095 | 双包 5/10/20 秒、取消、4K 远程组均通过，真实高码率家庭网络待验。 |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），已采用可编译增强方案 `media3-ffmpeg-decoder:1.9.0+1` 并保留严格依赖门禁 |
 | **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过，真机待验证 |
-| **P0** | H-073、H-079 详情节点搜索 | 0.4.74 Perf 有 119 次进程退出。隔离中断结果，避免缓存误伤。保留已验收的正常检索策略，真机长时间运行待复测。 |
+| **P0** | H-073、H-079 详情节点搜索 | 0.4.75 实机两轮各 30 次激活失败，改选后恢复。0.4.76 修复失效代理、断连重入、共享加载器与受限重连。首配不切站仍待实机复测。 |
 | P1 | 电影与剧集预加载 | 首屏后恢复本地页，提前预取首行并在栏目进入时接续。首装与无缓存的等待时间待验证。 |
 | **P0** | 问题 D：百度 SVIP 仅 200p/260p 与网盘二维码时长/重弹异常 | 代码已完成 + 受控测试通过，真实百度 SVIP 账号待实机验证 |
 | **P0** | H-084 个人库 4K MKV、6ch FLAC 与在线字幕 | 保留 SwitchableAudioSink 及音轨处理，字幕新修复见 H-092～094。家庭 NAS 及电视硬解待验。 |
@@ -83,7 +83,7 @@
 
 ## 5. 当前开发位置
 
-- 0.4.75 继承 0.4.74。见[本轮台账](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)和[上轮台账](android-tv/docs/detail-player/PLAYBACK-0.4.74.md)。下列为更早的历史记录。
+- 0.4.76 继承 3cd4bcb5。见[本轮台账](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)和[上轮台账](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)。下列为更早的历史记录。
   1. **详情页搜不出节点根治（`TvBoxSpiderRemote.kt`、`MainActivity.kt`）**：
      - 诊断证据：首轮详情页 `:spider`（`pid=9576`）成功搜索 11 站（`PLAYABLE: 4`），随后并发搜索取消触发 `TvBoxSpiderService` 强杀进程、`searchExecutor`（4 线程）与 `BROWSE`/`Init.init`（`libftyguard_v8.so`）并发竞争；重建 `:spider` 后 `TvBoxSpiderBridge.browse()` 在 `requests.withLock` 外提前捕获 `sourceSession.snapshot()`，导致 1 号协程 `beginBrowse()` 递增 `epoch` 后 2～4 号协程在 3ms 内全数报 `NODE_ACTIVATE_ACTIVATE_FAILED`；且 `RuntimeDiagnostics.modules` 丢弃了 `"SPIDER"` 模块事件。
      - 修复：`TvBoxSpiderService` 引入公平读写锁 `ReentrantReadWriteLock(true)` 隔离 `BROWSE`（写锁）与 `SEARCH`（读锁、2 线程），并发搜索取消改为 200ms 协作检查仅对真卡死请求杀进程（兼容 `P0SpiderDeadlineRecoveryTest`）；`TvBoxSpiderBridge` 并发度调稳为 2、350ms 协作取消回收、`searchOnly=true` 在 `requests.withLock` 锁内刷新 `effectiveInvocation`/`originSecret`（受 `SpiderSearchAuthority` 保护），并向 `DETAIL` 模块上报脱敏进程退出诊断。

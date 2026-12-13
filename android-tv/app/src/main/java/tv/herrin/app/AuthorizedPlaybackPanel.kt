@@ -333,7 +333,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                         else PlaybackFailureHints.category(error.errorCodeName, httpStatus))
                     failureNotice = when {
                         deadline -> "播放缓冲超时，请稍后重试"
-                        httpStatus != null -> "播放请求失败（HTTP $httpStatus）"
+                        httpStatus != null -> PlaybackTermination.httpNotice(httpStatus)
                         error.errorCode in 3001..3004 -> "无法识别此版本的媒体格式"
                         error.errorCode in 4001..4006 -> "此版本视频解码失败"
                         else -> "暂时无法播放"

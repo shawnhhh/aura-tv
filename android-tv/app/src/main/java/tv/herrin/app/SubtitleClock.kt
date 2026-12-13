@@ -299,7 +299,7 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
                 SubtitleMemory.Reason.LANGUAGE -> "$service 找到${target}字幕，未找到上次的语言"
                 SubtitleMemory.Reason.GROUP -> "$service 找到${target}字幕，未确认上次的发布组"
                 SubtitleMemory.Reason.CONFLICT -> "$service 的${target}字幕与播放版本不符，请手动选择"
-                else -> "$service 找到 ${decision.count} 条${target}字幕，未确认同版，请手动选择"
+                else -> "$service 找到${target}字幕，未确认同版，请手动选择"
             })
             phase = "DOWNLOAD"
             restoreMessage = "正在加载$service 字幕"

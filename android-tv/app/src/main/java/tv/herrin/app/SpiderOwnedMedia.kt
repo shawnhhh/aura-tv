@@ -190,7 +190,19 @@ internal class SpiderOwnedMedia(
     companion object {
         internal fun localTarget(source: String, hostPort: Int): HttpUrl? {
             if (source.length !in 1..8192 || source.any { it.isISOControl() || it == '\\' }) return null
-            val uri = runCatching { URI(NativeFongMiRoute.escapeQuery(source)) }.getOrNull() ?: return null
+            // Some private listeners return a literal filename, including
+            // spaces and release tags in brackets. Quote only that path.
+            // Neither authority nor signed query may be decoded or rebuilt.
+            if (!source.startsWith("http://",ignoreCase = true)) return null
+            val start = source.indexOf('/',7)
+            val end = source.indexOf('?').let { if (it < 0) source.length else it }
+            if (start < 0 || start >= end || '#' in source) return null
+            val port = source.substring(7,start).substringAfterLast(':',"")
+            if (port.length !in 1..5 || port.any { it !in '0'..'9' }) return null
+            val path = source.substring(start,end).replace(" ","%20").replace("[","%5B").replace("]","%5D")
+            val encoded = source.take(start) + path + source.substring(end)
+            if (encoded.length > 8192) return null
+            val uri = runCatching { URI(NativeFongMiRoute.escapeQuery(encoded)) }.getOrNull() ?: return null
             if (!uri.scheme.equals("http", true) || uri.host?.lowercase() !in setOf("127.0.0.1","localhost","[::1]","::1") ||
                 uri.port !in 1024..65535 || uri.port == hostPort || uri.rawUserInfo != null || uri.rawFragment != null ||
                 uri.rawPath.isNullOrBlank() || uri.rawPath == "/" || uri.path.startsWith("/proxy", true) ||

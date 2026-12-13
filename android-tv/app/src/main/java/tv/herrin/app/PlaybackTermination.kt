@@ -27,6 +27,14 @@ internal object PlaybackTermination {
 
     // Only app-owned strings reach the existing notice. Never display raw
     // Spider text, query parameters or credentials.
+    fun httpNotice(status: Int): String = when (status) {
+        401, 403 -> "来源拒绝访问，请检查授权"
+        404, 410 -> "此版本的媒体资源已不可用"
+        429 -> "来源请求过于频繁，请稍后重试"
+        in 500..599 -> "媒体服务暂时无响应，请稍后重试"
+        else -> "来源未接受本次播放请求"
+    }
+
     fun notice(code: String, reason: String?): String = when (code) {
         "PROXY_ROUTE_REJECTED" -> when {
             reason?.contains("INVALID_PROXY_PATH") == true -> "此来源的本机播放路径暂不支持"

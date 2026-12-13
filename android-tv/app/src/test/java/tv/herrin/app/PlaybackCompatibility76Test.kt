@@ -7,6 +7,16 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class PlaybackCompatibility76Test {
+    @Test fun noticesDoNotExposeProtocolOrServerDetails() {
+        assertTrue(PlaybackTermination.httpNotice(403).contains("授权"))
+        assertTrue(PlaybackTermination.httpNotice(404).contains("不可用"))
+        assertNotEquals(PlaybackTermination.httpNotice(400),PlaybackTermination.httpNotice(502))
+        assertFalse(PlaybackTermination.httpNotice(502).contains("502"))
+        assertEquals("MEDIA_PROBE_TLS_ERROR", PlaybackTermination.sourceCode("MEDIA_PROBE_TLS_ERROR","UNKNOWN"))
+        assertNotEquals(PlaybackTermination.notice("MEDIA_PROBE_TLS_ERROR",null),
+            PlaybackTermination.notice("MEDIA_PROBE_TLS_TIMEOUT",null))
+    }
+
     @Test fun neverRetryTrustNameOrTimeoutFailuresAsProtocolNegotiation() {
         assertEquals(PlaybackTls.PEER, PlaybackTls.classify(SSLPeerUnverifiedException("peer")))
         assertEquals(PlaybackTls.TRUST, PlaybackTls.classify(SSLProtocolException("").initCause(CertificateException())))

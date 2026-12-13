@@ -110,12 +110,21 @@ class SubtitleMemory75Test {
             assertEquals(1,searches)
             assertEquals(1,downloads)
             assertNull(second.subtitleClock.restoreMessage)
+
+            // The saved service has episodes 1 and 2 only. Do not attach
+            // either to 3. Explain the empty result and keep manual tracks usable.
+            val third = open(3)
+            restore(third,3)
             compose.runOnUiThread {
-                val item = PlaybackTransport.options(second.player,C.TRACK_TYPE_TEXT).single()
-                assertTrue(PlaybackTransport.select(second.player,C.TRACK_TYPE_TEXT,item.groupIndex,item.trackIndex,second.manager::setTrack))
-                second.subtitleClock.rememberTrack(item.groupIndex,item.trackIndex)
+                assertTrue(third.subtitleClock.candidates.isEmpty())
+                assertTrue(third.subtitleClock.restoreMessage.orEmpty().contains("未找到本集字幕"))
+                assertNull(third.subtitleClock.selected)
+                val item = PlaybackTransport.options(third.player,C.TRACK_TYPE_TEXT).single()
+                assertTrue(PlaybackTransport.select(third.player,C.TRACK_TYPE_TEXT,item.groupIndex,item.trackIndex,third.manager::setTrack))
+                third.subtitleClock.rememberTrack(item.groupIndex,item.trackIndex)
+                assertNull(third.subtitleClock.restoreMessage)
             }
-            expect(second,"Sidecar")
+            expect(third,"Sidecar")
             val native = open(1)
             restore(native,1)
             expect(native,"Sidecar")
@@ -126,9 +135,8 @@ class SubtitleMemory75Test {
             val off = open(2)
             restore(off,2)
             expect(off,null)
-            assertEquals(1,searches)
+            assertEquals(2,searches)
             assertEquals(1,downloads)
-            assertNull(second.subtitleClock.restoreMessage)
         } finally {
             compose.runOnUiThread { view.player = null; adapter?.close() }
             listOf(one,two,sidecar).forEach { File(java.net.URI(it.uri)).delete() }
