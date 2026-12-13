@@ -57,11 +57,13 @@ class PlayerManager(
     private var internalSpeedSwitchInProgress = false
     fun audioOutputMode(): String = audioController?.outputMode() ?: "UNKNOWN"
 
+    class LoadingDeadline : java.util.concurrent.TimeoutException()
+
     private val timeout = Runnable {
         if (!released && player.playbackState == Player.STATE_BUFFERING) {
             player.stop()
             val error = PlaybackException("Playback loading deadline",
-                java.net.SocketTimeoutException(), PlaybackException.ERROR_CODE_TIMEOUT)
+                LoadingDeadline(), PlaybackException.ERROR_CODE_TIMEOUT)
             lastError = error
             onTimeout?.invoke(error)
         }

@@ -31,8 +31,11 @@ public final class ExoMediaSourceFactory implements MediaSource.Factory {
     private final DefaultMediaSourceFactory defaultMediaSourceFactory;
 
     public ExoMediaSourceFactory(DataSource.Factory dataSourceFactory) {
-        defaultMediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory,
-                createDefaultExtractorsFactory());
+        this(dataSourceFactory, createDefaultExtractorsFactory());
+    }
+
+    public ExoMediaSourceFactory(DataSource.Factory dataSourceFactory, androidx.media3.extractor.ExtractorsFactory extractors) {
+        defaultMediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory, extractors);
     }
 
     @NonNull
@@ -67,7 +70,7 @@ public final class ExoMediaSourceFactory implements MediaSource.Factory {
         return builder.build();
     }
 
-    static DefaultExtractorsFactory createDefaultExtractorsFactory() {
+    public static DefaultExtractorsFactory createDefaultExtractorsFactory() {
         return new DefaultExtractorsFactory().setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 10);
     }
 }

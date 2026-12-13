@@ -78,7 +78,8 @@ fun AuthorizedPlaybackPanel(
     onRemoteBack: ((Long?, () -> Unit) -> Unit)? = null,
     skipIntroMetadata: SkipIntroMetadata? = null,
     subtitleOriginalTitle: String = "",
-    showBackExitHint: Boolean = false
+    showBackExitHint: Boolean = false,
+    onFailureNotice: ((String) -> Unit)? = null
 ) {
     // A media replacement owns a fresh composition, including callbacks,
     // effects, focus nodes and native surfaces. No outgoing resource can be
@@ -91,7 +92,7 @@ fun AuthorizedPlaybackPanel(
                 onLineSelection, onEpisodeSelection, onRefreshSource, onTryOtherSource,
                 onFailure, onBack, testDiagnostics, recoverySession, onNextEpisode,
                 onPreviousEpisode, externalPanelOpen, onRetryMedia, onRemoteBack,
-                skipIntroMetadata, subtitleOriginalTitle, showBackExitHint
+                skipIntroMetadata, subtitleOriginalTitle, showBackExitHint, onFailureNotice
             )
         )
     }
@@ -187,8 +188,11 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     // callbacks until its DisposableEffect has persisted and released its player.
     // A single shared State would route old onDispose progress into the new episode.
     val latestFailure by rememberUpdatedState(params.onFailure)
+    val latestNotice by rememberUpdatedState(params.onFailureNotice)
+    var failureNotice by remember(media) { mutableStateOf("暂时无法播放") }
+    var missingVideo by remember(media) { mutableStateOf<androidx.media3.common.Format?>(null) }
     LaunchedEffect(errorMessage != null) {
-        if (errorMessage != null) latestFailure?.invoke()
+        if (errorMessage != null) latestNotice?.invoke(failureNotice) ?: latestFailure?.invoke()
     }
     val latestProgressCallback by rememberUpdatedState(params.onPlaybackProgress)
     val latestMediaSpecCallback by rememberUpdatedState(params.onMediaSpecDetected)
@@ -245,6 +249,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             (0 until group.length).any { group.isTrackSelected(it) } },
                         tracks.groups.any { group -> group.type == C.TRACK_TYPE_AUDIO &&
                             (0 until group.length).any { group.isTrackSelected(it) } })
+                    missingVideo = PlaybackVideoSupport.unselected(tracks)
                     val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "VIDEO_TRACKS_AVAILABLE",
                         "COUNT=${video.sumOf { it.length }} HEIGHT=${video.maxOfOrNull { group ->
@@ -260,7 +265,11 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             "FPS_MILLI" to (format.frameRate * 1_000).toLong(),
                             "SUPPORTED" to if (group.isTrackSupported(index)) 1L else 0L,
                             "SELECTED" to if (group.isTrackSelected(index)) 1L else 0L,
-                            session = media.diagnosticSessionId)
+                            "SUPPORT_CODE" to group.getTrackSupport(index).toLong(),
+                            "DRM" to if (format.drmInitData == null) 0L else 1L,
+                            session = media.diagnosticSessionId, evidence = org.json.JSONObject()
+                                .put("mime",format.sampleMimeType?.takeIf { it.matches(Regex("video/[a-z0-9.+-]{1,36}")) } ?: "unknown")
+                                .put("codecProfileLevel",PlaybackVideoSupport.profile(format.codecs)))
                     }
                     uiEpoch++
                 }
@@ -291,7 +300,12 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                     uiEpoch++
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    if (isReleased || errorMessage != null) return
+                    if (playback.isClosed || isReleased) {
+                        RuntimeDiagnostics.record("PLAYBACK","PLAYER_RELEASE_ERROR","CODE" to error.errorCode.toLong(),
+                            session = media.diagnosticSessionId)
+                        return
+                    }
+                    if (errorMessage != null) return
                     val httpStatus = PlaybackFailureHints.safeHttpStatus(
                         PlaybackFailureHints.causes(error)
                             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
@@ -314,19 +328,29 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             currentPosition.takeIf { !isLive && it > 0L } ?: C.TIME_UNSET)
                         return
                     }
-                    journey.onFailure(PlaybackFailureHints.category(error.errorCodeName, httpStatus))
+                    val deadline = error.cause is com.fongmi.android.tv.player.PlayerManager.LoadingDeadline
+                    journey.onFailure(if (deadline) PlaybackFailureHints.Category.UNKNOWN
+                        else PlaybackFailureHints.category(error.errorCodeName, httpStatus))
+                    failureNotice = when {
+                        deadline -> "播放缓冲超时，请稍后重试"
+                        httpStatus != null -> "播放请求失败（HTTP $httpStatus）"
+                        error.errorCode in 3001..3004 -> "无法识别此版本的媒体格式"
+                        error.errorCode in 4001..4006 -> "此版本视频解码失败"
+                        else -> "暂时无法播放"
+                    }
                     val decoderDiagnostic = (this@apply as? ExoPlayer)?.let { decoderEvidence.report(it, error) }
                     if (decoderDiagnostic != null) android.util.Log.i("HerrinDecoderEvidence", decoderDiagnostic)
                     val failedUrl = PlaybackFailureHints.causes(error)
                         .filterIsInstance<HttpDataSource.HttpDataSourceException>()
                         .firstOrNull()?.dataSpec?.uri?.toString() ?: media.uri
-                    errorMessage = PlaybackErrorReport.media(error.errorCodeName, error.errorCode, httpStatus,
+                    errorMessage = if (deadline) failureNotice else PlaybackErrorReport.media(
+                        error.errorCodeName, error.errorCode, httpStatus,
                         error, failedUrl, 1, candidateCount) + (decoderDiagnostic?.let { "\n$it" } ?: "")
                     RuntimeDiagnostics.record("PLAYBACK", "PLAYBACK_ERROR", "CODE" to error.errorCode.toLong(),
                         "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
                         session = media.diagnosticSessionId, error = error)
                     PlaybackTermination.record(media.diagnosticSessionId,
-                        PlaybackErrorReport.proxyStage(error, failedUrl)
+                        if (deadline) "PLAYER_BUFFER_DEADLINE" else PlaybackErrorReport.proxyStage(error, failedUrl)
                             ?: PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
                         PlaybackFailureHints.safeCode(error.errorCodeName))
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
@@ -371,6 +395,22 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         errorMessage = null
         playback.start(media.uri, initialMime,
             if (!isLive && resumePosition > 0L) resumePosition else C.TIME_UNSET)
+    }
+    LaunchedEffect(player, playbackState, missingVideo, frameSinceSelection, errorMessage != null) {
+        val track = missingVideo ?: return@LaunchedEffect
+        if (isLive || playback.whole || frameSinceSelection || errorMessage != null || playbackState != Player.STATE_READY)
+            return@LaunchedEffect
+        // Audio and video groups can be published separately. Never stop on a
+        // transient empty track list or an already selected OEM decoder.
+        delay(1_500)
+        if (playback.isClosed || player.playbackState != Player.STATE_READY || frameSinceSelection ||
+            errorMessage != null || PlaybackVideoSupport.unselected(player.currentTracks) != track) return@LaunchedEffect
+        journey.onFailure(PlaybackFailureHints.Category.DECODER)
+        PlaybackTermination.record(media.diagnosticSessionId,"VIDEO_SELECTION","AUDIO_WITHOUT_VIDEO")
+        failureNotice = if (track.drmInitData != null) "受保护的视频轨无法播放"
+            else "当前设备未能启用" + PlaybackVideoSupport.label(track.sampleMimeType) + "视频轨"
+        errorMessage = failureNotice
+        playback.manager.stop()
     }
     seekTrace.Observe(player)
     DisposableEffect(player, remoteHoldSeek) {

@@ -40,6 +40,11 @@ internal data class OnlineSubtitleCandidate(
         return SubtitleEpisode.read(title.take(512) + " " + file.take(512))
     }
 
+    internal fun family(): String = SubtitleEpisode.family(title).ifBlank {
+        val file = runCatching { URI(downloadUrl).path?.substringAfterLast('/') }.getOrNull().orEmpty()
+        SubtitleEpisode.family(file)
+    }
+
     val mimeType: String
         get() = when (format.lowercase(Locale.ROOT)) {
             "ass", "ssa" -> "text/x-ssa"
@@ -120,11 +125,20 @@ internal object OnlineSubtitleSearch {
         val started = System.nanoTime()
         RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SEARCH_STARTED", "QUERIES" to queries.size.toLong())
         coroutineScope {
+            val failures = java.util.concurrent.atomic.AtomicInteger()
+            fun query(block: () -> List<OnlineSubtitleCandidate>): List<OnlineSubtitleCandidate> = try {
+                block()
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failures.incrementAndGet()
+                emptyList()
+            }
             val xunleiJobs = queries.take(if (provider == null || provider == "xl") 2 else 0).map { q ->
-                async { runCatching { queryXunlei(q, xunleiEndpoint) }.getOrDefault(emptyList()) }
+                async { query { queryXunlei(q, xunleiEndpoint) } }
             }
             val catJob: kotlinx.coroutines.Deferred<List<OnlineSubtitleCandidate>>? = if (provider == null || provider == "sc") async {
-                runCatching { querySubtitleCat(queries.first(), subtitleCatBase, season, episode) }.getOrDefault(emptyList())
+                query { querySubtitleCat(queries.first(), subtitleCatBase, season, episode) }
             } else null
             val merged = xunleiJobs.flatMap { it.await() } + catJob?.await().orEmpty()
             val ranked = rankCandidates(merged, season, episode, release)
@@ -139,11 +153,13 @@ internal object OnlineSubtitleSearch {
             RuntimeDiagnostics.record(
                 "SUBTITLES",
                 "ONLINE_SEARCH_DONE",
-                "RAW_COUNT" to merged.size.toLong(),
+                "RAW_COUNT" to merged.size.toLong(), "REQUEST_ERRORS" to failures.get().toLong(),
                 "SEASON" to (season ?: -1).toLong(), "EPISODE" to (episode ?: -1).toLong(),
                 "COUNT" to ranked.size.toLong(),
                 "MS" to ((System.nanoTime() - started) / 1_000_000L).coerceAtMost(99_999L)
             )
+            if (provider != null && ranked.isEmpty() && failures.get() > 0)
+                throw java.io.IOException("Subtitle service request failed")
             ranked
         }
     }
@@ -183,8 +199,9 @@ internal object OnlineSubtitleSearch {
         val url = "$endpoint${sep}name=$encoded"
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
+            if (!resp.isSuccessful) throw java.io.IOException("Subtitle search failed")
             val body = resp.body?.string().orEmpty()
+            if (JSONObject(body).optJSONArray("data") == null) throw java.io.IOException("Invalid subtitle response")
             return parseXunleiJson(body)
         }
     }
@@ -229,10 +246,11 @@ internal object OnlineSubtitleSearch {
         val searchUrl = "${baseUrl.trimEnd('/')}/index.php?search=$encoded"
         val req = Request.Builder().url(searchUrl).header("User-Agent", USER_AGENT).build()
         val pages = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
+            if (!resp.isSuccessful) throw java.io.IOException("Subtitle search failed")
             parseSubtitleCatSearchHtml(resp.body?.string().orEmpty(), baseUrl)
         }
         val out = mutableListOf<OnlineSubtitleCandidate>()
+        var detailFailed = false
         for ((pageUrl, pageTitle) in pages.filter { (_, label) ->
             if (episode == null) true else {
                 val hint = SubtitleEpisode.read(label)
@@ -247,14 +265,15 @@ internal object OnlineSubtitleSearch {
                 .build()
             runCatching {
                 client.newCall(detailReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
+                    if (!resp.isSuccessful) detailFailed = true else {
                         out += parseSubtitleCatDetailHtml(resp.body?.string().orEmpty(), baseUrl, pageTitle)
                             .filter { episode == null || it.markers().matches(season, episode) }
                     }
                 }
-            }
+            }.onFailure { detailFailed = true }
             if (out.size >= 6) break
         }
+        if (detailFailed && out.isEmpty()) throw java.io.IOException("Subtitle detail failed")
         return out
     }
 

@@ -355,8 +355,20 @@ public final class NativeFongMiRoute {
                 URI uri = new URI(escapeQuery(value));
                 if (uri.getRawUserInfo() != null) return "USER_INFO";
                 if (!isLoopback(uri)) {
-                    if (isLoopbackHost(extractExternalHost(value)))
-                        return "https".equalsIgnoreCase(uri.getScheme()) ? "LOCAL_TLS" : "LOCAL_INVALID_AUTHORITY";
+                    if (isLoopbackHost(extractExternalHost(value))) {
+                        if ("https".equalsIgnoreCase(uri.getScheme())) return "LOCAL_TLS";
+                        String authorityText = uri.getRawAuthority();
+                        if (authorityText == null) return "LOCAL_NO_AUTHORITY";
+                        if (authorityText.contains("%")) return "LOCAL_ENCODED_AUTHORITY";
+                        int colon = authorityText.lastIndexOf(':');
+                        if (colon > 0) {
+                            String port = authorityText.substring(colon + 1);
+                            if (port.isEmpty()) return "LOCAL_EMPTY_PORT";
+                            if (!port.matches("[0-9]+")) return "LOCAL_NON_DECIMAL_PORT";
+                            if (port.length() > 5 || Integer.parseInt(port) > 65535) return "LOCAL_PORT_RANGE";
+                        }
+                        return "LOCAL_INVALID_AUTHORITY";
+                    }
                     return "EXTERNAL";
                 }
                 String path = uri.getRawPath();

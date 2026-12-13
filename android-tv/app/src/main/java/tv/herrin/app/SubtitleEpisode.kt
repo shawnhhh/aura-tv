@@ -36,6 +36,24 @@ internal object SubtitleEpisode {
         }
     }
 
+    /** Only hash a stable, meaningful title or file stem. A bare episode
+     * marker, format, language, technical suffix or group is not a series. */
+    fun family(label: String): String {
+        val value = Normalizer.normalize(label.take(512), Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+        val markers = read(value)
+        if (markers.multiple || markers.episode == null) return ""
+        val position = listOfNotNull(seasonMarker.find(value),episodeMarker.find(value),cross.find(value))
+            .minOfOrNull { it.range.first } ?: return ""
+        val prefix = value.take(position).replace(Regex("""\[[^\]]{0,80}]|【[^】]{0,80}】"""),"")
+            .replace(Regex("""(?i)\b(?:web[._ -]?dl|bluray|[0-9]{3,4}p|[xh][.]?26[45]|hevc|chs|cht|eng|episode|season|subtitles?)\b"""),"")
+            .filter(Char::isLetter)
+        if (prefix.length < 2 || prefix.all { it in 'a'..'z' } && prefix.length < 4 ||
+            prefix in setOf("简体","繁体","中英","字幕","中文字幕","双语","字幕组")) return ""
+        val normalized = cross.replace(episodeMarker.replace(seasonMarker.replace(value, " "), " "), " ")
+            .filter(Char::isLetterOrDigit)
+        return SubtitleKey.digest("release-family",normalized)
+    }
+
     fun read(label: String): Markers {
         val value = Normalizer.normalize(label.take(1024), Normalizer.Form.NFKC)
         fun collect(rx: Regex) = rx.findAll(value).mapNotNull {

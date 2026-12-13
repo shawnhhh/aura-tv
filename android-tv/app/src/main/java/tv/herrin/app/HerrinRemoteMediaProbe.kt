@@ -33,11 +33,12 @@ internal class HerrinRemoteMediaProbe(
     private val authorizeLocal: suspend (String) -> Boolean = { false },
     private val onHttpFailure: (Int, Long?) -> Unit = { _, _ -> },
     private val strictHttpFailure: Boolean = false,
+    private val selectedSpider: Boolean = false,
     private val evidence: (String, String) -> Unit = { _, _ -> }
 ) {
     enum class Result {
         MEDIA, INVALID_URL, UNAUTHORIZED_LOCAL, HTTP_ERROR, LOGIN_OR_TEXT,
-        INVALID_RANGE, EMPTY_BODY, INVALID_MANIFEST, NETWORK_ERROR
+        INVALID_RANGE, EMPTY_BODY, INVALID_MANIFEST, NETWORK_ERROR, TLS_ERROR, TLS_TIMEOUT
     }
 
     suspend fun canRead(media: PlaybackMedia): Boolean = probe(media) == Result.MEDIA
@@ -52,7 +53,7 @@ internal class HerrinRemoteMediaProbe(
 
     private suspend fun prepare(media: PlaybackMedia, personal: Boolean): Pair<Result, PlaybackMedia?> {
         var prepared: PlaybackMedia? = null
-        val result = inspect(media, personal = personal) { address, headers, mime ->
+        val result = inspect(media, personal = personal) { address, headers, mime, http11 ->
             val inferredMime = mime ?: PlaybackFormatRetry.initialMime(address)
             val urlExtensionMime = PlaybackFormatRetry.initialMime(address)
             val effectiveDeclaredMime = media.declaredMime ?: when {
@@ -61,13 +62,13 @@ internal class HerrinRemoteMediaProbe(
                 else -> null
             }
             prepared = media.copy(uri = address, headers = headers,
-                declaredMime = effectiveDeclaredMime)
+                declaredMime = effectiveDeclaredMime, spiderHttp11 = http11)
         }
         return result to prepared
     }
 
     private suspend fun inspect(media: PlaybackMedia, personal: Boolean = false,
-        verified: (String, Map<String, String>, String?) -> Unit = { _, _, _ -> }): Result {
+        verified: (String, Map<String, String>, String?, Boolean) -> Unit = { _, _, _, _ -> }): Result {
         require(media.kernelPlayback == null) { "Whole-kernel selections must not enter the legacy media probe" }
         val began = System.nanoTime()
         val ioPhase = java.util.concurrent.atomic.AtomicReference("NO_CONNECT_EVENT")
@@ -105,6 +106,22 @@ internal class HerrinRemoteMediaProbe(
         // requests. A signed result may include a stale Host or a previous range.
         var headers = if (personal) media.headers
             else media.headers.filterKeys { it.lowercase() !in SpiderMediaTransport.managed }
+        var http11 = media.spiderHttp11
+        suspend fun readSelected(request: Request, read: (okhttp3.Response) -> Result?): Result? {
+            fun compatible() = observedClient.newBuilder().protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                .retryOnConnectionFailure(false).build()
+            try {
+                return readSourceResponse(if (http11) compatible() else observedClient, request, read)
+            } catch (error: java.io.IOException) {
+                if (!selectedSpider || personal || http11 || ioPhase.get() != "TLS" ||
+                    !request.url.isHttps || PlaybackTls.classify(error) != PlaybackTls.PROTOCOL) throw error
+                // No request headers have been sent. Only ALPN changes, once
+                // within the caller's original deadline and the same hop.
+                http11 = true
+                evidence("MEDIA_TLS_PROTOCOL_HTTP11", "")
+                return readSourceResponse(compatible(), request, read)
+            }
+        }
         val hops = 5
         repeat(hops) { hop ->
             val target = runCatching { URI(url) }.getOrNull() ?: return Result.INVALID_URL
@@ -135,7 +152,7 @@ internal class HerrinRemoteMediaProbe(
             evidence("MEDIA_REQUEST", "HOP=$hop")
             evidence(if (isLoopback(target)) "MEDIA_TARGET_PROXY" else "MEDIA_TARGET_REMOTE", "")
             var declaredMime: String? = null
-            val result = try { readSourceResponse(observedClient,request) { reply ->
+            val result = try { readSelected(request) readSourceResponse@ { reply ->
                 evidence("MEDIA_HEADERS", "MS=${((System.nanoTime()-began)/1_000_000).coerceAtMost(99999)}")
                 evidence("MEDIA_HTTP", "STATUS=${reply.code}")
                 evidence(if (reply.header("Transfer-Encoding").equals("chunked", true)) "MEDIA_CHUNKED" else "MEDIA_NOT_CHUNKED", "")
@@ -244,11 +261,16 @@ internal class HerrinRemoteMediaProbe(
             } } catch(cancel:CancellationException){evidence("MEDIA_CANCELLED_CALLER", "");throw cancel} catch(error:Exception){
                 evidence("MEDIA_FAILURE_" + ioPhase.get(), "")
                 evidence("MEDIA_IO_" + ioCode(error), "")
+                if (selectedSpider && ioPhase.get() == "TLS") {
+                    val kind = PlaybackTls.classify(error)
+                    evidence("MEDIA_TLS_" + kind.name,"")
+                    return if (kind == PlaybackTls.TIMEOUT) Result.TLS_TIMEOUT else Result.TLS_ERROR
+                }
                 if(strictHttpFailure &&error is SourceHttpFailure)throw error
                 return Result.NETWORK_ERROR
             }
             if (result != null) {
-                if (result == Result.MEDIA) verified(url, headers, declaredMime)
+                if (result == Result.MEDIA) verified(url, headers, declaredMime, http11)
                 return result
             }
         }
@@ -320,7 +342,7 @@ internal class HerrinRemoteMediaProbe(
             authorizeLocal: suspend (String) -> Boolean,
             evidence: (String, String) -> Unit
         ): HerrinRemoteMediaProbe = HerrinRemoteMediaProbe(
-            client = selectedPlaybackClient,
+            client = selectedPlaybackClient, selectedSpider = true,
             authorizeLocal = authorizeLocal,
             evidence = evidence
         )

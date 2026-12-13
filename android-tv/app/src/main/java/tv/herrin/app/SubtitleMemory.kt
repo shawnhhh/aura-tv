@@ -16,23 +16,49 @@ internal class SubtitleMemory(context: Context, media: PlaybackMedia) {
         fun value() = "track|$kind|$identity"
     }
 
-    data class Online(val provider: String, val language: String, val group: String) {
-        fun value() = "online|$provider|$language|$group"
+    enum class Reason { SAVED, FAMILY, TITLE, EMPTY, LANGUAGE, GROUP, UNCONFIRMED, CONFLICT }
+    data class Decision(val candidate: OnlineSubtitleCandidate?, val reason: Reason, val count: Int,
+                        val languageCount: Int, val groupCount: Int, val familyCount: Int)
 
-        fun match(release: SubtitleRelease, items: List<OnlineSubtitleCandidate>, last: String?): OnlineSubtitleCandidate? {
-            val candidates = items.filter { candidate ->
-                candidate.id.startsWith("$provider:") && language == candidate.language &&
-                    candidate.markers().matches(release.season,release.episode)
+    data class Online(val provider: String, val language: String, val group: String, val family: String = "") {
+        // The four-field key remains compatible with 0.4.75 episode caches.
+        fun base() = "online|$provider|$language|$group"
+        fun value() = if (family.isBlank()) base() else base() + "|" + family
+
+        fun match(release: SubtitleRelease, items: List<OnlineSubtitleCandidate>, last: String?) =
+            decide(release,items,last).candidate
+
+        fun decide(release: SubtitleRelease, items: List<OnlineSubtitleCandidate>, last: String?): Decision {
+            val episodes = items.filter {
+                it.id.startsWith("$provider:") && it.markers().matches(release.season,release.episode)
             }
-            candidates.firstOrNull { last != null && SubtitleKey.digest(it.id) == last }?.let { return it }
-            // A movie without the saved ID requires strong edition evidence.
-            // An episode needs explicit coordinates and title/ID with no conflicting evidence.
-            return candidates.filter { candidate ->
-                val result = SubtitleMatching.evaluate(release,candidate)
-                val sameGroup = group.isEmpty() || group == SubtitleMatching.groupKey(candidate.title)
-                sameGroup && (result.precise || release.episode != null && result.evidence and 3 != 0 &&
-                    result.conflicts == 0 && language != "und")
-            }.maxByOrNull { SubtitleMatching.evaluate(release,it).score }
+            val languages = episodes.filter { language == it.language }
+            val groups = languages.filter { group.isEmpty() || group == SubtitleMatching.groupKey(it.title) }
+            val evaluated = groups.map { it to SubtitleMatching.evaluate(release,it) }
+            val same = evaluated.filter { (candidate,_) ->
+                release.episode != null && family.isNotBlank() && family == candidate.family()
+            }
+            fun decision(reason: Reason, item: OnlineSubtitleCandidate? = null) =
+                Decision(item,reason,episodes.size,languages.size,groups.size,same.size)
+            if (last != null) languages.firstOrNull { SubtitleKey.digest(it.id) == last }?.let {
+                return decision(Reason.SAVED,it)
+            }
+            same.filter { it.second.conflicts == 0 }.maxByOrNull { it.second.score }?.let {
+                return decision(Reason.FAMILY,it.first)
+            }
+            // No release template in 0.4.75. An explicit title or TMDB identity
+            // can still confirm a non-conflicting episode on the saved service.
+            evaluated.filter { (_,result) ->
+                result.precise || release.episode != null && result.evidence and 3 != 0 &&
+                    result.conflicts == 0 && language != "und"
+            }.maxByOrNull { it.second.score }?.let { return decision(Reason.TITLE,it.first) }
+            return decision(when {
+                episodes.isEmpty() -> Reason.EMPTY
+                languages.isEmpty() -> Reason.LANGUAGE
+                groups.isEmpty() -> Reason.GROUP
+                evaluated.all { it.second.conflicts != 0 } -> Reason.CONFLICT
+                else -> Reason.UNCONFIRMED
+            })
         }
     }
 
@@ -47,29 +73,33 @@ internal class SubtitleMemory(context: Context, media: PlaybackMedia) {
         val flag = prefs.getString(channel,null) ?: return null
         if (flag == "off") return Choice(off = true)
         val fields = flag.split('|')
-        val exact = prefs.getString(episode,null)?.takeIf { it.startsWith("$flag|") }
-            ?.removePrefix("$flag|")?.split('|')
+        val base = if (fields.first() == "online") fields.take(4).joinToString("|") else flag
+        val exact = prefs.getString(episode,null)?.takeIf { it.startsWith("$base|") }
+            ?.removePrefix("$base|")?.split('|')
         if (fields.size == 3 && fields.first() == "track")
             return Choice(native = Native(fields[1], fields[2], exact?.singleOrNull().orEmpty()))
-        if (fields.size != 4 || fields.first() != "online" || fields[1] !in providers) return null
+        if (fields.size !in 4..5 || fields.first() != "online" || fields[1] !in providers) return null
+        val family = fields.getOrNull(4)?.takeIf(hex::matches).orEmpty()
         val file = exact?.takeIf { it.size == 4 && cacheName.matches(it[0]) && it.drop(1).all(hex::matches) }
             ?.let { Cached(it[0],it[1],it[2],it[3]) }
-        return Choice(online = Online(fields[1],fields[2],fields[3]), cached = file)
+        return Choice(online = Online(fields[1],fields[2],fields[3],family), cached = file)
     }
 
     fun saveNative(value: Native?) = save(value?.value() ?: "off", value?.track)
-    fun saveOnline(candidate: OnlineSubtitleCandidate, file: File, content: String, offsetKey: String) {
+    fun saveOnline(candidate: OnlineSubtitleCandidate, file: File, content: String, offsetKey: String,
+                   restoring: Online? = null) {
         val provider = candidate.id.substringBefore(':')
         if (provider !in providers || !cacheName.matches(file.name) ||
             !candidate.language.matches(Regex("[a-z]{2,3}(-[a-z]{2,4})?"))) return
-        val pref = Online(provider,candidate.language,SubtitleMatching.groupKey(candidate.title))
-        save(pref.value(),Cached(file.name,content,SubtitleKey.digest(candidate.id),offsetKey).value())
+        val pref = restoring?.takeIf { it.family.isNotEmpty() } ?:
+            Online(provider,candidate.language,SubtitleMatching.groupKey(candidate.title),candidate.family())
+        save(pref.value(),Cached(file.name,content,SubtitleKey.digest(candidate.id),offsetKey).value(),pref.base())
     }
 
-    private fun save(flag: String, detail: String?) {
+    private fun save(flag: String, detail: String?, base: String = flag) {
         if (!enabled) return
         val editor = prefs.edit().putString(channel,flag)
-        if (detail != null) editor.putString(episode,"$flag|$detail") else editor.remove(episode)
+        if (detail != null) editor.putString(episode,"$base|$detail") else editor.remove(episode)
         val keys = prefs.getString("recent",null).orEmpty().split(',').filter { it.isNotEmpty() }
         val recent = (listOf(channel,episode) + keys).distinct()
         recent.drop(384).forEach { editor.remove(it) }

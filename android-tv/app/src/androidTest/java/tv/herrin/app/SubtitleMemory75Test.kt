@@ -40,7 +40,7 @@ class SubtitleMemory75Test {
             subtitleScope = SubtitleKey.digest("ep",ep.toString()), subtitleChannel = channel,
             subtitleSeason = 1,subtitleEpisode = ep)
         fun release(ep: Int) = SubtitleRelease("Test Show","","",null,null,1,ep,null,null)
-        fun sub(ep: Int) = OnlineSubtitleCandidate("xl:test$ep","Test Show S01E0$ep","zh","srt",
+        fun sub(ep: Int) = OnlineSubtitleCandidate("xl:test$ep","Other.Release.S01E0$ep.WEB-DL","zh","srt",
             "https://example.org/test.srt","fixture",selectedSeason = 1,selectedEpisode = ep)
         var adapter: HerrinPlaybackAdapter? = null
         lateinit var view: PlayerView
@@ -109,6 +109,7 @@ class SubtitleMemory75Test {
             assertEquals(0L,second.subtitleClock.offset)
             assertEquals(1,searches)
             assertEquals(1,downloads)
+            assertNull(second.subtitleClock.restoreMessage)
             compose.runOnUiThread {
                 val item = PlaybackTransport.options(second.player,C.TRACK_TYPE_TEXT).single()
                 assertTrue(PlaybackTransport.select(second.player,C.TRACK_TYPE_TEXT,item.groupIndex,item.trackIndex,second.manager::setTrack))
@@ -127,6 +128,7 @@ class SubtitleMemory75Test {
             expect(off,null)
             assertEquals(1,searches)
             assertEquals(1,downloads)
+            assertNull(second.subtitleClock.restoreMessage)
         } finally {
             compose.runOnUiThread { view.player = null; adapter?.close() }
             listOf(one,two,sidecar).forEach { File(java.net.URI(it.uri)).delete() }

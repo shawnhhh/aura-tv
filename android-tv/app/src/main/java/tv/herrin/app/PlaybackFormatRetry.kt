@@ -45,6 +45,10 @@ internal object PlaybackFormatRetry {
 
     /** Only ambiguous, extensionless HTTP(S) sources need a pre-play format lookup. */
     fun needsInitialMimeProbe(uri: String): Boolean {
+        // A Spider-owned listener can be GET-only. A speculative HEAD on
+        // the opaque capability has no reliable connection to its container.
+        if (uri.contains("&__herrin_media=") &&
+            tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(uri)) return false
         val parsed = runCatching { java.net.URI(uri) }.getOrNull() ?: return false
         val scheme = parsed.scheme?.lowercase(java.util.Locale.ROOT)
         if (scheme !in setOf("http", "https") || parsed.host == null || parsed.userInfo != null) return false

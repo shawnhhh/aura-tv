@@ -35,6 +35,31 @@ class P0SpiderDeadlineRecoveryTest {
         file.delete();file.writeBytes(bytes);check(file.setReadOnly())
         return file to "https://example.invalid/original-fixture.jar;md5;$hash"
     }
+    @Test fun firstBrokenSiteDoesNotLeaveNextApprovedSiteWithAClosedProxy() = runBlocking {
+        val context = inst.targetContext
+        val (file,jar) = cacheJar(context)
+        val first = TvBoxSite("missing",true,key="missing",spiderApi="csp_AbsentFromFixture")
+        val second = TvBoxSite("approved",true,key="sibling",spiderApi="csp_Fixture")
+        val config = TvBoxConfig.Single(listOf(first,second),emptyList(),true,spiderJar=jar)
+        val worker = TvBoxSpiderWorker(context)
+        try {
+            val failure = worker.browse(first,config,loadHome=false) as SpiderResult.Failure
+            assertEquals(SpiderBootFault.CLASS_MISSING,failure.bootFault)
+            assertTrue(worker.browse(second,config,loadHome=false) is SpiderResult.Ready)
+            val found = (worker.search(second,"Original synthetic fixture") as SpiderResult.Ready).value.single()
+            val film = (worker.details(found) as SpiderResult.Ready).value
+            for (episode in 1..2) {
+                val ready = worker.play(film,episode,"spider-0",true) as PlaybackResult.Ready
+                val request = java.net.URL(ready.media.uri).openConnection() as java.net.HttpURLConnection
+                try {
+                    request.connectTimeout = 3000
+                    request.readTimeout = 3000
+                    assertEquals(200,request.responseCode)
+                    assertTrue(request.inputStream.use { it.read() } >= 0)
+                } finally { request.disconnect() }
+            }
+        } finally { worker.close(); file.delete() }
+    }
     @Test fun searchActivationNeverCallsHomeAndStillPublishesSignedSearchResults()=runBlocking {
         val state=ConcurrentHashMap<String,Any>().apply{listOf("inits","destroys","homes","searches","bootstraps").forEach{put(it,AtomicInteger())}}
         val context=object:ContextWrapper(inst.targetContext){override fun getSystemService(name:String):Any?=

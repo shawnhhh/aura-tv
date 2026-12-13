@@ -162,7 +162,7 @@ internal class SpiderOwnedMedia(
         try {
             val response = call.execute()
             val metadata = linkedMapOf<String, String>()
-            for (key in listOf("Accept-Ranges", "Content-Range", "Content-Length", "Last-Modified", "ETag"))
+            for (key in listOf("Accept-Ranges", "Content-Range", "Content-Length", "Last-Modified", "ETag", "Content-Encoding"))
                 response.header(key)?.let { metadata[key] = it }
             if (response.isRedirect) {
                 val next = response.header("Location")?.let { child(id, site, capability, it) }

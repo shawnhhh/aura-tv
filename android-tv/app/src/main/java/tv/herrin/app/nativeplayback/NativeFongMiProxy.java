@@ -283,7 +283,8 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
             if (upstream == null || upstream.length == 0) diagnosticFailure("CALLBACK_EMPTY");
             else if (upstream[0] instanceof Integer status && status >= 400)
-                diagnosticFailure("CALLBACK_HTTP_" + (status <= 599 ? status : 0));
+                diagnosticFailure((session.getMethod() == Method.HEAD ? "CALLBACK_HEAD_HTTP_" :
+                    ownedId != null ? "LISTENER_GET_HTTP_" : "CALLBACK_HTTP_") + (status <= 599 ? status : 0));
             else if (upstream[0] instanceof Response raw && raw.getStatus().getRequestStatus() >= 400)
                 diagnosticFailure("CALLBACK_RESPONSE_ERROR");
             else if (!(upstream[0] instanceof Response) && (upstream.length < 3 || !(upstream[0] instanceof Integer)))

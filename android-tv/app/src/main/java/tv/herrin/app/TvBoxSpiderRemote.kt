@@ -1134,9 +1134,11 @@ internal class TvBoxSpiderBridge(context: Context) {
                 }
             }
             if (!sourceSession.isCurrent(invocation))
-                return@withLock SpiderResult.Failure("Spider 会话已结束或变化，已取消操作")
+                return@withLock SpiderResult.Failure("Spider 会话已结束或变化，已取消操作",
+                    expiredBeforePlay = operation == SpiderIpc.PLAY)
             val remembered = lastBrowse
-                ?: return@withLock SpiderResult.Failure("Spider 站点尚未就绪，请重新应用站点")
+                ?: return@withLock SpiderResult.Failure("Spider 站点尚未就绪，请重新应用站点",
+                    expiredBeforePlay = operation == SpiderIpc.PLAY)
             for (attempt in 0..1) {
                 if (!sourceSession.isCurrent(invocation))
                     return@withLock SpiderResult.Failure("Spider 会话已结束或变化，已取消恢复")
@@ -1434,14 +1436,24 @@ internal class TvBoxSpiderBridge(context: Context) {
         kernelPages?.let { return it.media(film, episode, line) }
         val lease = playbackLease.incrementAndGet()
         val invocation = sourceSession.snapshot()
-        if (!ownsFilm(film, invocation))
-            return PlaybackResult.Unavailable("Spider 影片或选集来源已失效，请重新查找片源")
+        if (!ownsFilm(film, invocation)) {
+            HerrinPlaybackDiagnosticJournal.record("SPIDER","PLAY_SOURCE_PROOF_EXPIRED")
+            return PlaybackResult.Unavailable("Spider 影片或选集来源已失效，请重新查找片源", expiredBeforePlay = true)
+        }
         val payload = JSONObject().put("film", SpiderIpc.film(film))
             .put("episode", episode).put("line", line).put("allowHttp", allowHttp)
             .put("foregroundPlayback", foregroundPlayback &&
                 kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget] == null)
         return when (val response = request(SpiderIpc.PLAY, payload, invocation)) {
-            is SpiderResult.Failure -> PlaybackResult.Unavailable(response.message)
+            is SpiderResult.Failure -> {
+                HerrinPlaybackDiagnosticJournal.record("SPIDER", when {
+                    response.authorizationEnded -> "PLAY_AUTH_ENDED"
+                    response.expiredBeforePlay -> "PLAY_SOURCE_EXPIRED_IN_QUEUE"
+                    !sourceSession.isCurrent(invocation) -> "PLAY_SESSION_CHANGED"
+                    else -> "PLAY_RESOLVE_FAILED"
+                })
+                PlaybackResult.Unavailable(response.message,expiredBeforePlay = response.expiredBeforePlay)
+            }
             is SpiderResult.Ready -> try {
                 val ready = SpiderIpc.readPlayback(response.value, allowHttp)
                 val authorizedSiteKey = film.spiderOrigin?.site?.takeIf { it.isNotBlank() } ?: runCatching {

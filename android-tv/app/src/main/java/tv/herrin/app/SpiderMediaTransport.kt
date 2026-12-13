@@ -19,7 +19,9 @@ internal class SpiderMediaTransport(private val media: PlaybackMedia) : Intercep
     private val proxy = NativeFongMiRoute.isNativeProxy(media.uri)
     private val budget = AtomicInteger(16)
 
-    fun client(): OkHttpClient = base.newBuilder().addInterceptor(this).build()
+    fun client(): OkHttpClient = base.newBuilder().apply {
+        if (media.spiderHttp11) protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+    }.addInterceptor(this).build()
 
     private fun sameOrigin(a: HttpUrl, b: HttpUrl) =
         a.scheme == b.scheme && a.host == b.host && a.port == b.port

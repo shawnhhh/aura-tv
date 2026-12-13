@@ -67,7 +67,8 @@ internal class AuthorizedPlaybackParams(
     val onRemoteBack: ((Long?, () -> Unit) -> Unit)?,
     val skipIntroMetadata: SkipIntroMetadata?,
     val subtitleOriginalTitle: String,
-    val showBackExitHint: Boolean
+    val showBackExitHint: Boolean,
+    val onFailureNotice: ((String) -> Unit)?
 )
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])

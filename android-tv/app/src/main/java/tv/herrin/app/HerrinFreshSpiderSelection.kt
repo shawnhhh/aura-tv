@@ -17,3 +17,16 @@ internal suspend fun refreshSpiderSelection(original:Film,config:TvBoxConfig.Sin
     val detail=(bridge.details(fresh.film) as? SpiderResult.Ready)?.value?:return null
     return detail.takeIf{HerrinFilmIdentityMatch.matches(request,fresh.copy(film=it))}
 }
+
+/** Check the selected release as well as the route index after reauthorization.
+ * A refreshed expiring URI and its new signed proof may legitimately differ. */
+internal fun sameSpiderSelection(old: Film, fresh: Film, episode: Int, line: String): Boolean {
+    val origin = old.spiderOrigin ?: return false
+    if (old.spiderVodId.isNullOrBlank() || old.spiderVodId != fresh.spiderVodId ||
+        origin.site != fresh.spiderOrigin?.site || origin.runtime != fresh.spiderOrigin.runtime) return false
+    fun pick(film: Film) = film.playbackEpisodes.singleOrNull { it.number == episode }?.let { item ->
+        item.lines.singleOrNull { it.id == line }?.let { it.title to (it.episodeTitle ?: item.title) }
+    }
+    val selected = pick(fresh) ?: return false
+    return old.playbackEpisodes.isEmpty() || selected == pick(old)
+}

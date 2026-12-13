@@ -96,6 +96,8 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
     var selected by mutableStateOf<String?>(null)
         private set
     var candidates by mutableStateOf<List<OnlineSubtitleCandidate>>(emptyList())
+    var restoreMessage by mutableStateOf<String?>(null)
+        private set
     val downloaded = mutableMapOf<String, AuthorizedSubtitle>()
     @Volatile private var nativeDelayUs = 0L
 
@@ -196,6 +198,7 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
     }
 
     fun manualChoice(): Long {
+        restoreMessage = null
         manual = true
         pendingNative = null
         return ++generation
@@ -242,6 +245,7 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
                 }
                 val option = SubtitleMemory.find(wanted,tracks)
                 val applied = option != null && select(option.groupIndex,option.trackIndex)
+                restoreMessage = if (applied) null else "本集没有可确认的上次字幕轨，请手动选择"
                 if (applied) report(2)
                 applied
             }
@@ -250,7 +254,10 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
         }
         val online = choice.online ?: return
         if (media.subtitleEpisodeUnresolved || media.subtitleSeason != release.season ||
-            media.subtitleEpisode != release.episode) return
+            media.subtitleEpisode != release.episode) {
+            restoreMessage = "无法确认当前季集，未自动加载字幕"
+            return
+        }
         val saved = choice.cached
         if (saved != null) {
             val file = File(cache,saved.name)
@@ -267,23 +274,55 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
             if (manual || player !== p) return
         }
         val pending = generation
+        val service = if (online.provider == "xl") "迅雷" else "SubtitleCat"
+        val target = if (release.episode == null) "本片" else "本集"
+        var phase = "SEARCH"
+        fun failed(reason: String, message: String) {
+            if (manual || player !== p) return
+            restoreMessage = message
+            RuntimeDiagnostics.record("SUBTITLES","RESTORE_" + reason,session = media.diagnosticSessionId)
+            report(0)
+        }
+        restoreMessage = "正在从$service 查找" + target + "字幕"
         try {
             val found = search(online.provider)
             if (!current(pending)) return
-            candidates = found
-            val next = online.match(release,found,saved?.id) ?: return report(0)
-            val sub = download(next) ?: return
-            if (current(pending) && attach(next.id,sub,next)) {
+            candidates = found.filter { it.markers().matches(release.season,release.episode) }
+            val decision = withContext(Dispatchers.Default) { online.decide(release,found,saved?.id) }
+            if (!current(pending)) return
+            RuntimeDiagnostics.record("SUBTITLES","RESTORE_MATCH",
+                "CANDIDATES" to decision.count.toLong(), "SAME_LANGUAGE" to decision.languageCount.toLong(),
+                "GROUP_ELIGIBLE" to decision.groupCount.toLong(), "SAME_FAMILY" to decision.familyCount.toLong(),
+                session = media.diagnosticSessionId, evidence = org.json.JSONObject().put("reason",decision.reason.name))
+            val next = decision.candidate ?: return failed("NO_SELECTION",when (decision.reason) {
+                SubtitleMemory.Reason.EMPTY -> "$service 未找到${target}字幕"
+                SubtitleMemory.Reason.LANGUAGE -> "$service 找到${target}字幕，未找到上次的语言"
+                SubtitleMemory.Reason.GROUP -> "$service 找到${target}字幕，未确认上次的发布组"
+                SubtitleMemory.Reason.CONFLICT -> "$service 的${target}字幕与播放版本不符，请手动选择"
+                else -> "$service 找到 ${decision.count} 条${target}字幕，未确认同版，请手动选择"
+            })
+            phase = "DOWNLOAD"
+            restoreMessage = "正在加载$service 字幕"
+            val sub = download(next) ?: return failed("DOWNLOAD_FAILED","$service 字幕下载失败，请手动选择")
+            if (!current(pending)) return
+            phase = "ATTACH"
+            if (attach(next.id,sub,next,restoring = online)) {
                 downloaded[next.id] = sub
                 report(4)
-            }
+            } else failed("ATTACH_FAILED","$service 字幕无法解析，请手动选择")
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
-        } catch (_: Exception) { if (current(pending)) report(0) }
+        } catch (_: Exception) {
+            failed(phase + "_FAILED",when (phase) {
+                "SEARCH" -> "$service 查询失败，请稍后重试"
+                "DOWNLOAD" -> "$service 字幕下载失败，请手动选择"
+                else -> "$service 字幕无法解析，请手动选择"
+            })
+        }
     }
 
     suspend fun attach(id: String, sub: AuthorizedSubtitle, candidate: OnlineSubtitleCandidate? = null,
-                       cached: SubtitleMemory.Cached? = null): Boolean {
+                       cached: SubtitleMemory.Cached? = null, restoring: SubtitleMemory.Online? = null): Boolean {
         val p = player ?: return false
         if (selected == id && online != null) return true
         val ticket = ++generation
@@ -296,12 +335,13 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
         } ?: return false
         if (player !== p || ticket != generation || cached != null && cached.content != timeline.id) return false
         val before = p.currentPosition
+        restoreMessage = null
         online = timeline
         selected = id
         last = null
         val offsetKey = cached?.offsetKey ?: SubtitleKey.digest("online", id, timeline.id)
         selectKey(offsetKey)
-        if (candidate != null) memory.saveOnline(candidate, File(java.net.URI(sub.uri)), timeline.id, offsetKey)
+        if (candidate != null) memory.saveOnline(candidate, File(java.net.URI(sub.uri)), timeline.id, offsetKey, restoring)
         update()
         RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_ATTACHED", "RELOAD" to 0L,
             "BEFORE_MS" to before, "AFTER_MS" to p.currentPosition, "DURATION_MS" to p.duration,

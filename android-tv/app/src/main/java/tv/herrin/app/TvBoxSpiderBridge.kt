@@ -34,7 +34,7 @@ internal sealed interface SpiderResult<out T> {
     data class Ready<T>(val value: T) : SpiderResult<T>
     data class Failure(val message: String, val authorizationEnded: Boolean = false,
                        val workerLost: Boolean = false, val retryWarmup: Boolean = false,
-                       val bootFault: SpiderBootFault? = null) : SpiderResult<Nothing>
+                       val bootFault: SpiderBootFault? = null, val expiredBeforePlay: Boolean = false) : SpiderResult<Nothing>
 }
 
 internal object SpiderVodCodec {

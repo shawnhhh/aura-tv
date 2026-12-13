@@ -2916,22 +2916,28 @@ private fun Herrin(startup: StartupPresentation) {
                 return@withContext
             }
             var playableFilm: Film = sourceFilm
-            if(!withContext(Dispatchers.IO){spiderBridge.isApprovedSourceFilm(playableFilm)}){
+            var refreshedSelection = false
+            suspend fun renewSelectedSource(): Boolean {
+                if (refreshedSelection || selectionConsent != spiderBridge.configurationTicket()) return false
+                refreshedSelection = true
                 val fresh=withTimeoutOrNull(20_000){withContext(Dispatchers.IO+SpiderRequestBudget(9_000)+SpiderSearchAuthority(selectionConsent)){
                     refreshSpiderSelection(playableFilm,tvBoxSingle,spiderBridge){site->
                         runtimeApproved(site, tvBoxSingle)
                     }
                 }}
-                if(fresh==null ||fresh.playbackEpisodes.none{ep->ep.number==episode &&ep.lines.any{it.id==line}}){
-                    spiderResolved=PlaybackResult.Unavailable("来源会话或选集已变化，请返回详情重新选择")
-                    return@withContext
-                }
+                if (fresh == null || selectionConsent != spiderBridge.configurationTicket() ||
+                    !sameSpiderSelection(playableFilm, fresh, episode, line)) return false
                 playableFilm=fresh
                 if(film.id.startsWith("tmdb-") || routedSourceFilm != null){
                     tmdbState.tmdbPlaybackRoutes.spider(film.id,requireNotNull(fresh.spiderOrigin).site,fresh)
                     tmdbState.tmdbResolved[film.id]?.let{metadata->tmdbState.tmdbResolved[film.id]=metadata.copy(
                         spiderVodId=fresh.spiderVodId,playbackEpisodes=fresh.playbackEpisodes,episodes=fresh.playbackEpisodes.size)}
                 }else providerFilms=providerFilms?.map{if(it.id==film.id)FilmMetadataEnrichment.mergeSourceDetails(it,fresh) else it}
+                return true
+            }
+            if (!withContext(Dispatchers.IO) { spiderBridge.isApprovedSourceFilm(playableFilm) } && !renewSelectedSource()) {
+                spiderResolved=PlaybackResult.Unavailable("来源会话或选集已变化，请返回详情重新选择")
+                return@withContext
             }
             // Load missing episode metadata IN the full-screen loading surface.
             // Do not bounce a film-card click to a technical Spider detail page.
@@ -2980,7 +2986,13 @@ private fun Herrin(startup: StartupPresentation) {
             val parsed = if (cachedReady != null) {
                 PlaybackResult.Ready(cachedReady)
             } else {
-                spiderBridge.play(playableFilm, episode, line, tvBoxAllowHttp, foregroundPlayback = true)
+                val result = spiderBridge.play(playableFilm, episode, line, tvBoxAllowHttp, foregroundPlayback = true)
+                // A queued activation may retire a grant before PLAY was sent.
+                // Never replay a dispatched operation or accept a provider string as this signal.
+                if (result is PlaybackResult.Unavailable && result.expiredBeforePlay && renewSelectedSource()) {
+                    HerrinPlaybackDiagnosticJournal.record("SPIDER","PLAY_SELECTION_REVALIDATED","",diagnosticSession)
+                    spiderBridge.play(playableFilm, episode, line, tvBoxAllowHttp, foregroundPlayback = true)
+                } else result
             }
             spiderResolved = if(parsed is PlaybackResult.Ready && parsed.media.kernelPlayback != null) {
                 HerrinPlaybackDiagnosticJournal.record("SOURCE", "KERNEL_MEDIA_VALIDATION_DEFERRED")
@@ -5011,11 +5023,11 @@ private fun Herrin(startup: StartupPresentation) {
                         externalPanelOpen = playbackPicker != null,
                         onLineSelection = if (film.playbackEpisodes.isNotEmpty()) ({ playbackPicker = "lines" }) else null,
                         onEpisodeSelection = { playbackPicker = if (film.category == "电影") "lines" else "episodes" },
-                        onFailure = {
+                        onFailureNotice = { notice ->
                             if (screen == "player" && filmId == playbackAttempt.film &&
                                 episode == playbackAttempt.episode && line == playbackAttempt.line &&
                                 playerRetryEpoch == playbackAttempt.retry && activePlaybackId == playbackDiagnosticId)
-                                finishFailedPlayback()
+                                finishFailedPlayback(notice = notice)
                         },
                         onMediaSpecDetected = { verifiedStreams[streamEvidenceKey] = it },
                         onPlaybackProgress = { position, duration, finished ->

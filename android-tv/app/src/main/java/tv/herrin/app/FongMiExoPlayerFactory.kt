@@ -119,7 +119,11 @@ internal object FongMiExoPlayerFactory {
     fun mediaSourceFactory(context: Context, media: PlaybackMedia): ExoMediaSourceFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
-        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media))).apply {
+        val standard = ExoMediaSourceFactory.createDefaultExtractorsFactory()
+        val extractors = if (media.mediaId?.startsWith("spider/") == true ||
+            tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
+            PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId) else standard
+        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)), extractors).apply {
             setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(4) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                     val status = PlaybackFailureHints.causes(info.exception)

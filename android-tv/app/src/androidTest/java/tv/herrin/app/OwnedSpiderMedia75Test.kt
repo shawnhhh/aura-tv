@@ -1,5 +1,6 @@
 package tv.herrin.app
 
+import androidx.media3.common.*
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
@@ -12,6 +13,19 @@ import tv.herrin.app.nativeplayback.NativeFongMiProxy
 import tv.herrin.app.nativeplayback.NativeFongMiRoute
 
 class OwnedSpiderMedia75Test {
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    @Test fun unsupportedIsDifferentFromUnselectedAndAudioOnlyIsNotAVideoFailure() {
+        val video = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setWidth(3840).setHeight(1608).build()
+        val audio = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_E_AC3).build()
+        fun group(format: Format, selected: Boolean, support: Int) =
+            Tracks.Group(TrackGroup(format),false,intArrayOf(support),booleanArrayOf(selected))
+        val sound = group(audio,true,C.FORMAT_HANDLED)
+        assertNull(PlaybackVideoSupport.unselected(Tracks(listOf(sound))))
+        assertNull(PlaybackVideoSupport.unselected(Tracks(listOf(sound,group(video,true,C.FORMAT_EXCEEDS_CAPABILITIES)))))
+        assertEquals(video,PlaybackVideoSupport.unselected(Tracks(listOf(sound,group(video,false,C.FORMAT_UNSUPPORTED_SUBTYPE)))))
+        assertNull(PlaybackVideoSupport.unselected(Tracks.EMPTY))
+    }
+
     @Test fun onlyTheApprovedListenerReceivesRequestsAndTheSessionExpires() {
         NativeFongMiProxy("fixture", { error("not a callback") }, null).use { host ->
             val codes = mutableListOf<String>()

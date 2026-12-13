@@ -521,6 +521,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             RuntimeDiagnostics.record("DETAIL", "NODE_COMPLETED_" + (finalSnapshot.outcomes[node.id]?.name ?: "PENDING"),
                 "RAW" to hits.size.toLong(), "READY" to (readyByNode[node.id] ?: 0).toLong(),
                 "CONFIRMED" to hits.count { it.relevance == SourceRelevance.CONFIRMED }.toLong(),
+                "POSSIBLE" to hits.count { it.relevance == SourceRelevance.POSSIBLE }.toLong(),
+                "OTHER" to hits.count { it.relevance == SourceRelevance.OTHER }.toLong(),
                 "LAYOUT_FAILURES" to hits.count { it.key in finalSnapshot.failedDetails }.toLong(), identity = node.id)
         }
         RuntimeDiagnostics.record("DETAIL", "LOOKUP_COVERAGE", "PLANNED" to known.size.toLong(),

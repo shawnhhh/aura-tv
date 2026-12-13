@@ -60,10 +60,11 @@ data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emp
                          internal val subtitleSeason: Int? = null,
                          internal val subtitleEpisode: Int? = null,
                          internal val subtitleEpisodeUnresolved: Boolean = false,
-                         internal val subtitleChannel: String = "")
+                         internal val subtitleChannel: String = "",
+                         internal val spiderHttp11: Boolean = false)
 sealed interface PlaybackResult {
     data class Ready(val media: PlaybackMedia) : PlaybackResult
-    data class Unavailable(val reason: String) : PlaybackResult
+    data class Unavailable(val reason: String, internal val expiredBeforePlay: Boolean = false) : PlaybackResult
 }
 interface PlaybackSource { suspend fun resolve(request: PlaybackRequest): PlaybackResult }
 class DemoPlaybackSource : PlaybackSource {

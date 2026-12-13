@@ -291,7 +291,7 @@ internal fun KernelMinimalControls(
                         selectedOnlineSubtitleId = activeExternalCandidateId,
                         onlineSubtitleLoading = onlineSubtitleLoading,
                         onlineSubtitleApplyingId = onlineSubtitleApplyingId,
-                        onlineSubtitleMessage = onlineSubtitleMessage,
+                        onlineSubtitleMessage = onlineSubtitleMessage ?: captionClock?.restoreMessage,
                         onSelectOnlineSubtitle = if (name == "字幕" && !session.whole) { candidate: OnlineSubtitleCandidate ->
                             if (onlineSubtitleApplyingId == null && !session.isClosed && captionClock != null) {
                                 onlineSubtitleMessage = null
