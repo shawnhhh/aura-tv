@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-13 [0.4.76-alpha / 80 · 本轮诊断与复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。修复断连重入、失败代理复用与共享监听生命周期，限制初始化故障的重连范围。224 项定向 JVM 通过，已编译设备测试。播放与字幕继续处理，尚未交付。
+
 > 2026-12-13 [0.4.75-alpha / 79 · 诊断、交付和真机清单](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)。继承 01b24490。60f0edbf 增加独立端口核验，395257f8 与 9be6db23 修复进程异常后节点复用和电影剧集预取，d662f063 实现字幕选择记忆并交付双包。[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235) JVM 937/937、TV 350/350、实际双包四组通过。原 Run 唯一失败项为 API 28 测试夹具，3c488488 [定向复测 7/7 通过](https://github.com/shawnhhh/aura-tv/actions/runs/49037911890)。旧版签名不同。实网、TCL 和海信未验收。
 
 > 2026-12-12 [0.4.74-alpha / 78 · 实机诊断、交付核验和复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.74.md) 继承 48fffa1d。两份 0.4.73 日志合计 56 次选播，45 次 Spider 拒绝，含 25 次本机路径和 4 次参数拒绝。37918635 补兼容与结构诊断，8dfd2ff3 加入季集标题、本集字幕筛选与失败分类。[全量 CI 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802) 通过，JVM 931/931、TV 347/347、双包受控实装四组全部通过。无法直接覆盖上轮 0.4.73。真实节点待复测。

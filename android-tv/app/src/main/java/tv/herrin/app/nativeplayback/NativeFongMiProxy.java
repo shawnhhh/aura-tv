@@ -56,7 +56,6 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
 
     private final String siteKey;
     private volatile String token;
-    private final SpiderCallback siteProxy;
     private final SpiderCallback staticJarProxy;
     private final java.util.concurrent.ConcurrentHashMap<String, SpiderCallback> siteProxies =
         new java.util.concurrent.ConcurrentHashMap<>();
@@ -105,7 +104,6 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         if (siteKey == null || siteKey.trim().isEmpty() || siteKey.length() > 128 ||
             siteProxy == null) throw new IllegalArgumentException("Approved Spider required");
         this.siteKey = siteKey;
-        this.siteProxy = siteProxy;
         this.staticJarProxy = staticJarProxy;
         this.siteProxies.put(siteKey, siteProxy);
         renewPlaybackCapability();
@@ -121,7 +119,7 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     }
 
     public void unregisterSite(String key) {
-        if (key != null && !siteKey.equals(key)) {
+        if (key != null) {
             siteProxies.remove(key);
         }
     }

@@ -32,10 +32,10 @@ internal class SpiderWarmPool(private val maxEntries: Int = MAX_SLOTS) {
         var siteHeaders: Map<String, String> = emptyMap(),
         var siteClick: String = ""
     ) {
-        fun release(closeProxy: Boolean = true) {
+        fun release(closeProxy: Boolean, unregister: Boolean) {
             val tasks = mutableListOf<() -> Unit>()
-            if (closeProxy && ownsProxy) tasks += { proxy.close() }
-            else tasks += { proxy.unregisterSite(site.key) }
+            if (closeProxy) tasks += { proxy.close() }
+            else if (unregister) tasks += { proxy.unregisterSite(site.key) }
             tasks += { SpiderRuntimeCompat.dispose(spider) }
             tasks += { scriptRuntime?.close(); Unit }
             tasks += { httpHost.clear(); Unit }
@@ -56,6 +56,18 @@ internal class SpiderWarmPool(private val maxEntries: Int = MAX_SLOTS) {
     @Synchronized
     fun findBySite(siteKey: String, originSecret: String): SiteSlot? =
         entries.values.firstOrNull { it.site.key == siteKey && it.key.originSecret == originSecret }
+
+    @Synchronized
+    fun loadedJar(jar: String, grant: String): SiteSlot? = entries.values.lastOrNull {
+        it.jar == jar && it.key.originSecret == grant && it.loader != null && it.proxy.port() > 0
+    }
+
+    // The first site to open a proxy may leave the LRU before its siblings.
+    // The last user closes it, even when that slot didn't create it.
+    fun releaseEvicted(slot: SiteSlot) {
+        val remaining = synchronized(this) { entries.values.filter { it.proxy === slot.proxy } }
+        slot.release(closeProxy = remaining.isEmpty(), unregister = remaining.none { it.site.key == slot.site.key })
+    }
 
     @Synchronized
     fun put(slot: SiteSlot): SiteSlot? {
