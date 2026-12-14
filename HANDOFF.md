@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-14 [0.4.76-alpha / 80 · 本轮诊断与复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。修复断连重入、失败代理复用与共享监听生命周期，限制初始化故障的重连范围。347ac8e3、e10fef10、2d78e997 处理播放和字幕。首轮双包黑盒通过，TV 复测发现字幕恢复线程错误，待验证修正版。
+> 2026-12-14 [0.4.76-alpha / 80 · 诊断、双包交付和真机复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。347ac8e3、e10fef10、2d78e997 修复首次导入的失效代理与断连重入，处理视频未选轨、请求兼容及跨集字幕。d6b8cbf5 修复字幕恢复线程错误并交付。[Run 49188310302](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302) 在 API 31 模拟器系统进程异常后定向复测，最终通过。JVM 949/949，TV 352/352，实际 Perf 与 Debug 四组通过。[与 0.4.72 同机对照](https://github.com/shawnhhh/aura-tv/actions/runs/49197953012)完成。签名与旧批次不同。真实网盘、TCL、海信均待验。
 
 > 2026-12-13 [0.4.75-alpha / 79 · 诊断、交付和真机清单](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)。继承 01b24490。60f0edbf 增加独立端口核验，395257f8 与 9be6db23 修复进程异常后节点复用和电影剧集预取，d662f063 实现字幕选择记忆并交付双包。[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235) JVM 937/937、TV 350/350、实际双包四组通过。原 Run 唯一失败项为 API 28 测试夹具，3c488488 [定向复测 7/7 通过](https://github.com/shawnhhh/aura-tv/actions/runs/49037911890)。旧版签名不同。实网、TCL 和海信未验收。
 
@@ -17,8 +17,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- 交付源码 [d662f0637dd86ba8e4971a8baeccc832ac646440](https://github.com/shawnhhh/aura-tv/commit/d662f0637dd86ba8e4971a8baeccc832ac646440)，[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235)。后续测试、对照和文档不改变 APK。
-- 上轮交付源码 [8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df](https://github.com/shawnhhh/aura-tv/commit/8dfd2ff31a6dd553e806a7bd7d41a9372c1d87df)，[Run 48964014802](https://github.com/shawnhhh/aura-tv/actions/runs/48964014802)。此后的检查和文档提交不改 APK。
+- 交付源码 [d6b8cbf5ba562e2401efdf52109b54c26f450503](https://github.com/shawnhhh/aura-tv/commit/d6b8cbf5ba562e2401efdf52109b54c26f450503)，[Run 49188310302](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302)。后续对照和文档不改变 APK。
+- 上轮交付源码 [d662f0637dd86ba8e4971a8baeccc832ac646440](https://github.com/shawnhhh/aura-tv/commit/d662f0637dd86ba8e4971a8baeccc832ac646440)，[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235)。后续测试、对照和文档不改变 APK。
 - 当前构建为 `versionCode = 80`，`versionName = "0.4.76-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
@@ -42,6 +42,8 @@
 
 ## 3. 验收状态与历史基线
 
+- 0.4.76 两个签名交付包通过独立驱动实装验证。TV 主套件已覆盖首配直接检索、首站初始化失败后继续搜索、播放失败回卡片和跨集字幕。实网、真机与旧数据迁移未验收。
+
 - 0.4.75 实际双包在获准插件独立端口和原有代理资源后缀路径上均已到达首帧。Android 9 与 TV 覆盖字幕重开、换集、切回外挂和关闭记忆。真实插件归属、进程稳定性及家庭库仍待验证。
 
 - 0.4.74 的两个交付 APK 均在受信代理资源路径上播放至首帧。API 28 与 30 已验证只返回本集，无匹配项时列表为空。真实网盘仍须逐项核对。
@@ -53,7 +55,7 @@
   - JVM 单元测试 `904/904` 通过（含新增 5 项 `HerrinBatch8FixesTest` 覆盖 `SwitchableAudioSink` `CODE=1004`、`OnlineSubtitleSearch` BOM/HTML 拦截/格式探测与轨道 ID、`SpiderSourceSession` 顺序刷新与 `WordmarkFrameClock` 交接；仅 5 项需 Samba `smbd` 的 `SmbProtocolIntegrationTest` 交由 CI `debug` 执行）。
   - `:app:compileDebugAndroidTestKotlin`、`:app:compilePerfKotlin`、`:app:lintVitalPerf`、`:app:lintDebug` 全绿。
 - **早期 CI 记录（`a503fc30` / Run `48576276464`）**：`verification-scope`、`debug`、`emulator`（`424/424`）、`diagnostic-api28`、`diagnostic-api34`、`startup-api31`、`tmdb-abba` 全绿。
-- 0.4.73 和 0.4.74 仍有真实源失败，分层结果见历次台账。0.4.75 的真实网盘、真实字幕服务、家庭 NAS、TCL 和海信待验。
+- 0.4.73 至 0.4.75 仍有真实源失败，分层结果见历次台账。0.4.76 的真实网盘、真实字幕服务、家庭 NAS、TCL 和海信待验。
 
 ---
 
@@ -63,7 +65,7 @@
 | --- | --- | --- |
 | P0 | H-089 / H-090 | 0.4.75 实机选播 27 次有 9 次出帧，3 次视频轨未选中，另有 TLS、地址拒绝、解析与会话问题。0.4.76 增加按阶段处理及视频兼容判定，原始网盘与设备解码待实测。 |
 | P0 | H-091 | 受控 400 后回卡片并更换版本重播已通过，真机多季及个人库组合待核对。 |
-| P1 | H-092 / H-093 / H-094 | 0.4.75 同集恢复获确认，跨集找到本集字幕但未命中自动匹配。0.4.76 增加同发布文件名摘要与失败提示，旧记录可能要手选一次。 |
+| P1 | H-092 / H-093 / H-094 | 0.4.75 同集恢复获确认，跨集找到本集字幕但未命中自动匹配。0.4.76 增加同发布文件名摘要与失败提示，修复播放器线程访问。定向及 TV 回归通过，旧记录可能要手选一次。 |
 | P1 | H-095 | 双包 5/10/20 秒、取消、4K 远程组均通过，真实高码率家庭网络待验。 |
 | **P0** | 问题 A：完整 FongMi 播放核心移植 | 外部依赖阻塞（见第 9 节），已采用可编译增强方案 `media3-ffmpeg-decoder:1.9.0+1` 并保留严格依赖门禁 |
 | **P0** | 问题 B（H-069～H-072）：3003 容器错误、`STALE_EPISODE_SELECTION`、失败分类治理 | 代码已完成 + 受控测试通过，真机待验证 |
@@ -152,6 +154,12 @@
 
 ## 10. 最近测试及 CI 结果
 
+- [0.4.76 最终验证](android-tv/docs/detail-player/PLAYBACK-0.4.76.md#最终源码的验证)来自 d6b8cbf5。JVM 949/949，Lint 0 错误、70 警告，TV 主套件 352/352 及 93 次前置和专项，API 28 为 8/8，API 34 为 13/13。API 31 首次采样因模拟器系统导航栏进程崩溃中断，同一 Debug 在新环境复测通过。全量 CI 最终成功。
+- [交付包实装](android-tv/docs/detail-player/PLAYBACK-0.4.76.md#交付包实装)覆盖独立插件监听端口、远程 4K、失败返回与重播首帧、字幕、弱网长按及 ZIP。两包 16 次手势在预览期间均无 seek，12 次松开各一次，4 次取消均为零。
+- [与 0.4.72 同机对照](android-tv/docs/detail-player/PLAYBACK-0.4.76.md#性能复核)中四项 Debug 均值未见变慢。真实节点与 R8 电视体感需另测。
+
+**0.4.75 历史记录**
+
 - d662f063 实际安装双包，独立插件服务与受控远程 4K 四组通过，含焦点、出帧、弱网长按、字幕及导出。JVM 937/937，Lint 0 错误、70 警告，TV 350/350 另有 92 次前置和专项，API 34 十二项及 API 31 启动通过。API 28 原 Run 因测试使用 AutoCloseable 失败，3c488488 仅修测试及台账，定向复测 7/7。原 Run 未全绿。
 - [相对 0.4.72 的同机对照](android-tv/docs/detail-player/PLAYBACK-0.4.75.md#性能复核)已完成。首次绘制、首页及缓存切换均值降低，120 个遥控事件至获焦均值增加 163 ms，保留真机复核。
 
@@ -171,8 +179,8 @@
 
 ## 11. 最新 APK 信息
 
-- [0.4.75 R8 性能版 · 主包](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235/artifacts/16644326366) 和 [Debug 完整诊断版](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235/artifacts/16644486128)。同包名、同签、同源、同版本。归档有效期至 2026-12-26。
-- [双包 SHA-256、证书、大小与构建时间](android-tv/docs/detail-player/PLAYBACK-0.4.75.md#交付核验)。签名与上轮 0.4.74 两包均不匹配。请保留旧应用和数据。
+- [0.4.76 R8 性能版 · 主包](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302/artifacts/16708106811) 和 [Debug 完整诊断版](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302/artifacts/16707648517)。同包名、同签、同源、同版本。归档有效期至 2026-12-28。
+- [双包 SHA-256、证书、大小与构建时间](android-tv/docs/detail-player/PLAYBACK-0.4.76.md#交付核验)。同批 Perf 到 Debug 已在模拟器覆盖安装。上次交付的 0.4.75 和首批 0.4.76 候选签名均与本批不同，不能直接覆盖。请保留旧应用和数据。
 - **默认验证影视源配置地址**：`http://www.饭太硬.net/tv`（IDN `http://www.xn--sss604efuw.net/tv`，本次保持受控 HTTP/IDN/图片尾部解码与协议测试，真实在线源链路仍待真机实网确认）。
 
 ---
@@ -203,7 +211,7 @@
 
 ## 14. TCL T7L Ultra 与海信 C2 真机待验证事项
 
-本轮操作步骤见[复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.75.md#真机复测清单)，其余用例见[上轮验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md#本轮真机验收清单)。安装前确认签名和数据保留方案。
+本轮操作步骤见[复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md#真机复测清单)，其余用例见[上轮验收清单](android-tv/docs/detail-player/H-089-H-095-20261212.md#本轮真机验收清单)。安装前确认签名和数据保留方案。
 - 使用有效授权确认玩偶哥哥等网盘节点是否能完成授权并在原清晰度出首帧。
 - 此前报「暂时无法播放」的在线节点与个人库 WebDAV 4K 视频是否恢复正常播放（不再出现 `CODE=1004` 或代理误报 `502`）。
 - 播放中无需先展开底部弹窗，直接按遥控器 OK 立即暂停/恢复、直接按左右键立即 ±10s 与长按高速快进（确认长按全片快进速度充足且不因缓冲中途卡停），按 下键 展开底部控制栏。

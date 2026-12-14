@@ -1,6 +1,6 @@
 # HERRIN 详情与播放器优化：开发与交接进度
 
-> 2026-12-14 [0.4.76-alpha / 80 · 本轮诊断与复测清单](PLAYBACK-0.4.76.md)。继承 3cd4bcb5。修复断连重入、失败代理复用与共享监听生命周期，限制初始化故障的重连范围。347ac8e3、e10fef10、2d78e997 处理播放和字幕。首轮双包黑盒通过，TV 复测发现字幕恢复线程错误，待验证修正版。
+> 2026-12-14 [0.4.76-alpha / 80 · 诊断、双包交付和真机复测清单](PLAYBACK-0.4.76.md)。继承 3cd4bcb5。347ac8e3、e10fef10、2d78e997 修复首次导入的失效代理与断连重入，处理视频未选轨、请求兼容及跨集字幕。d6b8cbf5 修复字幕恢复线程错误并交付。[Run 49188310302](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302) 在 API 31 模拟器系统进程异常后定向复测，最终通过。JVM 949/949，TV 352/352，实际 Perf 与 Debug 四组通过。[与 0.4.72 同机对照](https://github.com/shawnhhh/aura-tv/actions/runs/49197953012)完成。签名与旧批次不同。真实网盘、TCL、海信均待验。
 
 > 2026-12-13 [0.4.75-alpha / 79 · 诊断、交付和真机清单](PLAYBACK-0.4.75.md)。继承 01b24490。60f0edbf 增加独立端口核验，395257f8 与 9be6db23 修复进程异常后节点复用和电影剧集预取，d662f063 实现字幕选择记忆并交付双包。[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235) JVM 937/937、TV 350/350、实际双包四组通过。原 Run 唯一失败项为 API 28 测试夹具，3c488488 [定向复测 7/7 通过](https://github.com/shawnhhh/aura-tv/actions/runs/49037911890)。[已验收基线对照](https://github.com/shawnhhh/aura-tv/actions/runs/49044056347)完成，连按获焦均值增加 163 ms。旧版签名不同。实网、TCL 和海信未验收。
 
