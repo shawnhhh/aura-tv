@@ -5,11 +5,11 @@
 ## 兼容策略
 
 - 所有使用当前 ExoPlayer 的授权节点、直播和个人库共用 Media3 1.9.4。保留正常平台解码和现有音轨、字幕、倍速、遥控逻辑。未改节点调度、首页或冷启动。
-- 引入 [NextLib 视频桥接](../../vendor/nextlib-video/README.md)，使用 FFmpeg 和 dav1d 处理未加密、非 HDR 的 AVC、HEVC、AV1、VP8、VP9 及 MPEG-2。通过 JNI 查询实际可用解码器。继续使用 Jellyfin FFmpeg 音频扩展及现有直通策略。音频解码成功不代表功放已收到 Atmos 或 DTS:X。
+- 引入 [NextLib 音视频桥接](../../vendor/nextlib-video/README.md)，使用 FFmpeg 和 dav1d 处理未加密、非 HDR 的 AVC、HEVC、AV1、VP8、VP9 及 MPEG-2。通过 JNI 查询实际可用解码器。保留平台优先和直通，音频软解与视频共用新 FFmpeg，沿用原 AudioSink 和变速逻辑。音频解码成功不代表功放已收到 Atmos 或 DTS:X。
 - 同一次选播只对 MediaCodec 渲染器的 4001～4005 错误评估换解码器。每类流最多恢复一次。优先使用该格式可用的软件解码器，需走平台时仅在已发现其他候选的情况下排除出错实现。沿用原播放器和媒体项，保留播放位置、暂停、倍速和选轨参数。网络、解析、DRM 及软件解码错误不触发这个恢复。软件解码启动和实际视频首帧分开记录。
 - 未向 SDR 解码器声明支持杜比视界、PQ、HLG 或带 HDR 静态元数据的内容。扩展既有 Profile 7 校验到 MKV 和 MP4 系列文件及个人库。只在有明确兼容基层证据、原生杜比无法处理且设备有 HEVC Main10 硬解时才使用基层。Profile 5 无此通用路径。Profile 8 交给 Media3 和设备的兼容解码能力判断。
 - 不引入第二个播放器，不切线路或主动降低清晰度。新库增加安装包体积。低端电视 CPU 是否能实时软解高码率 4K 需要实测。完整 FongMi 原版定制 Media3、lib-mpvplayer 和 lib-decoder-ffmpeg 缺件状态不变。
 
 ## 验证
 
-九个自制音视频样本由 scripts/generate_decoder_samples.sh 生成，只进入测试 APK。DecoderMatrix78Test 的缺解码器场景在测试端排除平台视频解码器，要求实际输出视频首帧、至少 3 帧和音频缓冲，音视频 MIME 必须匹配。另以不存在的测试组件名触发平台初始化失败，校验同项恢复。普通自动选路和受保护、HDR、杜比拒绝条件独立检查。
+九个自制音视频样本由 scripts/generate_decoder_samples.sh 生成，只进入测试 APK。DecoderMatrix78Test 的缺解码器场景在测试端排除平台音视频解码器，要求实际输出视频首帧、至少 3 帧和音频缓冲，音视频 MIME 必须匹配。另以不存在的测试组件名触发平台初始化失败，校验同项恢复。普通自动选路和受保护、HDR、杜比拒绝条件独立检查。

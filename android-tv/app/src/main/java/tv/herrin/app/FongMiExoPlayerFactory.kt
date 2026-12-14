@@ -10,6 +10,7 @@ package tv.herrin.app
 
 import android.content.Context
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
 import tv.herrin.app.nativeplayback.FongMiPlaybackAdapter
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
@@ -77,6 +78,18 @@ internal object FongMiExoPlayerFactory {
                 // Leave platform codecs first, including OEM HDR and secure paths.
                 out.add(FfmpegVideoRenderer(
                     joiningMs, handler, listener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
+            }
+
+            override fun buildAudioRenderers(
+                context: Context, mode: Int,
+                selector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                fallback: Boolean, sink: AudioSink, handler: android.os.Handler,
+                listener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
+                out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                super.buildAudioRenderers(context, mode, selector, fallback, sink, handler, listener, out)
+                // Keep hardware and passthrough first. PCM uses the same sink and speed controller.
+                out.add(FfmpegAudioRenderer(handler, listener, sink))
             }
 
             override fun buildTextRenderers(

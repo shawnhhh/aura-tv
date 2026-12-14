@@ -24,7 +24,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** All fixtures are generated from testsrc2 and a sine wave. Only the test
- * selector removes platform video codecs to model a TV without that decoder. */
+ * selector removes platform audio/video codecs to model a TV without that decoder. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class DecoderMatrix78Test {
     @Test fun high10AvcAndAacWithSeek() = decode("high10.mp4", MimeTypes.VIDEO_H264, MimeTypes.AUDIO_AAC, seek = true)
@@ -75,7 +75,9 @@ class DecoderMatrix78Test {
                 val platform = MediaCodecSelector { mime, secure, tunnel ->
                     val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunnel)
                     when {
-                        !MimeTypes.isVideo(mime) || secure || tunnel || automatic -> codecs
+                        secure || tunnel || automatic -> codecs
+                        MimeTypes.isAudio(mime) && !breakInit -> emptyList()
+                        !MimeTypes.isVideo(mime) -> codecs
                         !breakInit -> emptyList()
                         // Advertise actual capabilities under a nonexistent test-only
                         // name. Android will reject initialization, firing a renderer error.
@@ -89,6 +91,7 @@ class DecoderMatrix78Test {
                 val media = PlaybackMedia(Uri.fromFile(sample).toString())
                 lateinit var p: ExoPlayer
                 var name = ""
+                var audioDecoder = ""
                 var first = 0
                 var retries = 0
                 var terminal = 0
@@ -103,6 +106,10 @@ class DecoderMatrix78Test {
                         override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
                                                                initializedTimestampMs: Long, initializationDurationMs: Long) {
                             name = decoderName
+                        }
+                        override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
+                                                               initializedTimestampMs: Long, initializationDurationMs: Long) {
+                            audioDecoder = decoderName
                         }
                     })
                     p.addListener(object : Player.Listener {
@@ -134,13 +141,14 @@ class DecoderMatrix78Test {
                         }
                         if (!done) SystemClock.sleep(30)
                     }
-                    val evidence = "$asset decoder=$name first=$first frames=$frames audio=$sound error=$terminal recoveries=$retries"
+                    val evidence = "$asset decoder=$name first=$first frames=$frames audio=$sound audioDecoder=$audioDecoder error=$terminal recoveries=$retries"
                     android.util.Log.i("HerrinFixtureAudit",evidence)
                     assertEquals(evidence,0,terminal)
                     assertTrue(evidence,done)
                     assertEquals(evidence,video,actualVideo)
                     assertEquals(evidence,audio,actualAudio)
                     if (!automatic) assertTrue(evidence,name.startsWith("ffmpeg",true))
+                    if (!automatic && !breakInit) assertTrue(evidence,audioDecoder.startsWith("ffmpeg",true))
                     if (breakInit) assertEquals(evidence,1,retries)
                     scenario.onActivity {
                         assertEquals(Uri.fromFile(sample),p.currentMediaItem?.localConfiguration?.uri)

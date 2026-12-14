@@ -1,5 +1,5 @@
 /* NextLib v1.11.1-0.17.0 (Anil Kumar Beesetti and contributors), GPL-3.0.
- * HERRIN 2026-12-14, Media3 1.9 video integration. See vendor/nextlib-video/README.md.
+ * HERRIN 2026-12-14, Media3 1.9 audio/video integration. See vendor/nextlib-video/README.md.
  */
 package io.github.anilbeesetti.nextlib.media3ext.ffdecoder;
 
@@ -16,7 +16,7 @@ import androidx.media3.common.util.UnstableApi;
 public final class FfmpegLibrary {
 
   static {
-    MediaLibraryInfo.registerModule("herrin.nextlib.video");
+    MediaLibraryInfo.registerModule("herrin.nextlib");
   }
 
   private static final String TAG = "FfmpegLibrary";

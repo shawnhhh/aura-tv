@@ -12,34 +12,34 @@ val herrinSourceCommit = providers.exec {
 }.standardOutput.asText.map { it.trim().takeIf { value -> value.matches(Regex("[0-9a-f]{40}")) } ?: "unknown" }
 
 // Only the four Android native builds are consumed from this GPL source project.
-// Compile the video bridge against the app's existing Media3 ABI. No second
+// Compile the decoder bridge against the app's existing Media3 ABI. No second
 // ExoPlayer, Java classes, manifest, dependencies or subtitle stack from the AAR.
-val videoNative by configurations.creating {
+val decoderNative by configurations.creating {
     isCanBeConsumed = false
     isTransitive = false
 }
-val videoDir = layout.buildDirectory.dir("generated/nextlib")
-val unpackVideoNative by tasks.registering {
+val decoderDir = layout.buildDirectory.dir("generated/nextlib")
+val unpackDecoderNative by tasks.registering {
     val checksum = "792e782e082ed4281f9c583465b46a3cd5cbef8b988186fa8c633e0d8b864c5c"
     val abis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
     val libraries = listOf("media3ext", "avcodec", "avutil", "swresample", "swscale")
     val entries = abis.flatMap { abi -> libraries.map { "jni/$abi/lib$it.so" } }
-    inputs.files(videoNative)
+    inputs.files(decoderNative)
     inputs.property("expectedSha256", checksum)
     inputs.property("entries", entries)
-    outputs.dir(videoDir)
+    outputs.dir(decoderDir)
     doLast {
-        val archive = videoNative.singleFile
+        val archive = decoderNative.singleFile
         val digest = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
         check(digest.joinToString("") { "%02x".format(it) } == checksum) { "Unexpected NextLib native archive" }
         project.sync {
             from(zipTree(archive)) { include(entries) }
-            into(videoDir)
+            into(decoderDir)
         }
-        check(entries.all { videoDir.get().file(it).asFile.length() > 0L }) { "Incomplete video decoder ABI" }
+        check(entries.all { decoderDir.get().file(it).asFile.length() > 0L }) { "Incomplete decoder ABI" }
     }
 }
-tasks.named("preBuild").configure { dependsOn(unpackVideoNative) }
+tasks.named("preBuild").configure { dependsOn(unpackDecoderNative) }
 
 android {
     namespace = "tv.herrin.app"
@@ -55,7 +55,7 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("main").java.srcDir("../vendor/nextlib-video/src")
-    sourceSets.getByName("main").jniLibs.srcDir(videoDir.map { it.dir("jni") })
+    sourceSets.getByName("main").jniLibs.srcDir(decoderDir.map { it.dir("jni") })
     // Compile the exact Apache-2.0 Sardine v0.9 sources instead of relying on
     // a JitPack-produced AAR. Preserve its public Java ABI and consumer rules.
     sourceSets.getByName("main").java.srcDir("../vendor/sardine-android/src/main/java")
@@ -172,10 +172,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
-    // Authentic open-source FFmpeg audio decoder (jellyfin/jellyfin-androidx-media v1.9.0+1)
-    // enabling PCM decoding for DTS/DTS-HD/AC3/EAC3/TrueHD/FLAC and reliable variable-speed playback.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
-    videoNative("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.17.0@aar")
+    // One FFmpeg runtime for both Media3 software renderers, including PCM at variable speed.
+    decoderNative("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.17.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

@@ -6,7 +6,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.decoder.ffmpeg.FfmpegLibrary as AudioLibrary
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -88,6 +88,9 @@ internal class SessionDecoders(
     override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
                                            initializedTimestampMs: Long, initializationDurationMs: Long) {
         audioCodec = decoderName
+        if (decoderName.startsWith("ffmpeg", ignoreCase = true))
+            RuntimeDiagnostics.record("PLAYBACK", "AUDIO_SOFTWARE_INITIALIZED", "MS" to initializationDurationMs,
+                session = session)
     }
 
     fun handled(error: PlaybackException) = recovered === error
@@ -104,7 +107,7 @@ internal class SessionDecoders(
         if (error.rendererName != expected || protected(format) || attempts.current(video) != null) return false
         val alternate = MediaCodecUtil.getAlternativeCodecMimeType(format)
         val candidates = available[mime].orEmpty() + alternate?.let { available[it] }.orEmpty()
-        val software = if (video) FfmpegVideoRenderer.canDecode(format) else AudioLibrary.supportsFormat(mime)
+        val software = if (video) FfmpegVideoRenderer.canDecode(format) else FfmpegLibrary.supportsFormat(mime)
         val change = attempts.choose(video, error.errorCode, mime, protected(format), error.rendererName == expected,
             software, if (video) videoCodec else audioCodec, candidates) ?: return false
         if (!video && change.software) audio.setAllowPassthrough(false)

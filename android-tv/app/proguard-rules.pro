@@ -23,12 +23,15 @@
 -keep class com.thegrizzlylabs.sardineandroid.** { *; }
 -keep class org.simpleframework.xml.** { *; }
 
-# Keep Media3 + Jellyfin FFmpeg native JNI bridges and extension renderers.
--keep class org.jellyfin.media3.** { *; }
--keep class androidx.media3.decoder.ffmpeg.** { *; }
+# Keep the existing Media3 extension ABI.
 -keep class androidx.media3.exoplayer.** { *; }
 
-# Video JNI looks these classes/field names up by their Java ABI.
+# NextLib JNI looks up these classes, methods and fields by their Java ABI.
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioDecoder {
+    native <methods>;
+    java.nio.ByteBuffer growOutputBuffer(androidx.media3.decoder.SimpleDecoderOutputBuffer, int);
+}
+-keepnames class androidx.media3.decoder.SimpleDecoderOutputBuffer
 -keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoDecoder { native <methods>; }
 -keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary { native <methods>; }
 -keep class androidx.media3.decoder.VideoDecoderOutputBuffer { *; }
