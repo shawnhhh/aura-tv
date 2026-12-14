@@ -225,6 +225,17 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
                 release = release,provider = provider)
         },
         download: suspend (OnlineSubtitleCandidate) -> AuthorizedSubtitle? = { OnlineSubtitleSearch.downloadToCache(app,it) }
+    ) = withContext(Dispatchers.Main.immediate) {
+        // A caller's continuation interceptor need not resume on ExoPlayer's
+        // looper after reading preferences. Bind the whole state transition,
+        // including the off and embedded-track callbacks, to the UI player.
+        restoreOnPlayerThread(release,select,search,download)
+    }
+
+    private suspend fun restoreOnPlayerThread(
+        release: SubtitleRelease, select: (Int,Int) -> Boolean,
+        search: suspend (String) -> List<OnlineSubtitleCandidate>,
+        download: suspend (OnlineSubtitleCandidate) -> AuthorizedSubtitle?
     ) {
         val p = player ?: return
         if (manual || restored || media.subtitleChannel.isBlank()) return
@@ -322,7 +333,13 @@ internal class SubtitleClock(context: Context, private val media: PlaybackMedia)
     }
 
     suspend fun attach(id: String, sub: AuthorizedSubtitle, candidate: OnlineSubtitleCandidate? = null,
-                       cached: SubtitleMemory.Cached? = null, restoring: SubtitleMemory.Online? = null): Boolean {
+                       cached: SubtitleMemory.Cached? = null, restoring: SubtitleMemory.Online? = null): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            attachOnPlayerThread(id,sub,candidate,cached,restoring)
+        }
+
+    private suspend fun attachOnPlayerThread(id: String, sub: AuthorizedSubtitle, candidate: OnlineSubtitleCandidate?,
+                                            cached: SubtitleMemory.Cached?, restoring: SubtitleMemory.Online?): Boolean {
         val p = player ?: return false
         if (selected == id && online != null) return true
         val ticket = ++generation

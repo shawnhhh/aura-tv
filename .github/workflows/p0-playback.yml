@@ -23,7 +23,7 @@ jobs:
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: ${{ contains(github.event.head_commit.message, '[api28]') && 28 || 30 }}
-      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
+      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.MinimalPlayerGeometryTest#openSubtitlePanelKeepsVideoRunningAndTransportHidesAfterClosing,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
   diagnostic-api28:
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
@@ -35,7 +35,7 @@ jobs:
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: 34
-      test_classes: tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest,tv.herrin.app.RemoteInteractionDiagnosticTest,tv.herrin.app.DecemberThreeLibraryTest,tv.herrin.app.DecemberThreeDetailTest,tv.herrin.app.P0StartupFrameProbeTest#recreatingActivityUsesANewExportableSessionAndLeavesColdTimingUnset,tv.herrin.app.P0ExitAndEntryTest#firstPhoneImportSearchesAllApprovedJavaSitesWithoutSelectingAnySite,tv.herrin.app.PlayerControlsUiTest#replacedAndDismissedMenusFocusOnlyMountedTracks,tv.herrin.app.HevcMain10PlaybackTest
+      test_classes: tv.herrin.app.MinimalPlayerGeometryTest#openSubtitlePanelKeepsVideoRunningAndTransportHidesAfterClosing,tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.M443RemoteBurstWithoutIdleTest,tv.herrin.app.RemoteInteractionDiagnosticTest,tv.herrin.app.DecemberThreeLibraryTest,tv.herrin.app.DecemberThreeDetailTest,tv.herrin.app.P0StartupFrameProbeTest#recreatingActivityUsesANewExportableSessionAndLeavesColdTimingUnset,tv.herrin.app.P0ExitAndEntryTest#firstPhoneImportSearchesAllApprovedJavaSitesWithoutSelectingAnySite,tv.herrin.app.PlayerControlsUiTest#replacedAndDismissedMenusFocusOnlyMountedTracks,tv.herrin.app.HevcMain10PlaybackTest
   verification-scope:
     if: github.ref != 'refs/heads/codex/herrin-p0-live-playback-20261110' || !contains(github.event.head_commit.message, '[diagnostic-zip]')
     runs-on: ubuntu-latest

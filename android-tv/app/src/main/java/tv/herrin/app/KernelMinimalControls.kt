@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -237,7 +238,7 @@ internal fun KernelMinimalControls(
                                     onlineSubtitleLoading = true
                                     onlineSubtitleMessage = null
                                     onInteraction()
-                                    scope.launch {
+                                    scope.launch(Dispatchers.Main.immediate) {
                                         val found = runCatching {
                                             OnlineSubtitleSearch.search(
                                                 title = title,
@@ -298,7 +299,7 @@ internal fun KernelMinimalControls(
                                 onInteraction()
                                 val ticket = captionClock.manualChoice()
                                 onlineSubtitleApplyingId = candidate.id
-                                scope.launch {
+                                scope.launch(Dispatchers.Main.immediate) {
                                     try {
                                         val sub = captionClock.downloaded[candidate.id]?.takeIf {
                                             runCatching { java.io.File(java.net.URI(it.uri)).isFile }.getOrDefault(false)

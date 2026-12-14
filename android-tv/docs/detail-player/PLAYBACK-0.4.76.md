@@ -20,6 +20,15 @@
 
 - H-073、079。增加未确认和其他结果计数，保留原有身份过滤、调度及缓存。私有监听服务中含空格和方括号的文件路径在解析前按路径转义，严格检查端口，保留已编码参数。播放与字幕菜单按用户可采取的操作提示，数量和技术代码留在诊断记录中。
 
-## 验证过程
+## 首轮验证及纠正
 
 - 347ac8e3 搜索、代理与 Spider 定向 JVM 224 项通过。e10fef10 同批的播放、代理、字幕等 361 项定向测试通过。合并改动本地非 Samba JVM 941 项通过，Lint 0 错误、54 个警告。补充文件名和提示用例后 53 项定向 JVM 通过，设备测试已编译。Perf 保留原有 R8 配置，Debug 保留调试能力。未调整启动、首页、检索并发或快进曲线。
+- 首轮候选 2d78e997 未交付。[构建和 JVM](https://github.com/shawnhhh/aura-tv/actions/runs/49121581965/job/151103928188)完成 949 项，零失败、零跳过，Lint 0 错误、70 个警告。报告中有 6 项真实 Samba 协议测试，覆盖 SMB2、加密 SMB3、大文件、断连和鉴权。另有 8 项 WebDAV 个人源与传输测试。[测试报告](https://github.com/shawnhhh/aura-tv/actions/runs/49121581965/artifacts/16680051601)。
+- [API 28](https://github.com/shawnhhh/aura-tv/actions/runs/49121581965/job/151103883477) 8/8。核对 XML，含合法监听来源、会话失效、视频轨状态、同集离线恢复、仅凭同发布特征匹配外文命名的下一集、无对应集的提示、手选外挂和关闭、手机配对下载 ZIP。这是模拟器实际字幕显示与构造的轨道状态测试，不涉及真机未知编码。
+- [API 34](https://github.com/shawnhhh/aura-tv/actions/runs/49121581965/job/151103883522) 12/12。包括手机首次配置后不手动选站即检索全部已批准 Java 节点、受控 HEVC Main10 MKV 平台解码、焦点、媒体库与诊断。两项跨 API 作业各自编译 Debug，并非交付 Perf 的运行证据。
+
+- [首次运行 49121581965](https://github.com/shawnhhh/aura-tv/actions/runs/49121581965) 的双包黑盒均通过，TV 预检实际通过 21 项，但脚本仅接受旧的 20 项，未进入主套件。6e8db5fe 修正数量并显式检查首个站点损坏后同 JAR 另一站点的断言。回放日志及四个反例均按预期处理。
+- [独立 TV 复测 49124849948](https://github.com/shawnhhh/aura-tv/actions/runs/49124849948/job/151114209031) 前置 93 项通过，主套件 351/352，仅 MinimalPlayerGeometryTest.openSubtitlePanelKeepsVideoRunningAndTransportHidesAfterClosing 失败。读取关闭字幕偏好后从 DefaultDispatcher-worker-4 执行播放器选轨，调用栈由 SubtitleClock.restore 经 PlaybackTransport.select 到 ExoPlayerImpl.verifyApplicationThread。[脱敏核验](https://github.com/shawnhhh/aura-tv/actions/runs/49187930860/job/151315958566)查到 1 条播放器线程错误。同次唯一 AndroidRuntime 致命异常属于模拟器 com.google.android.tvlauncher，HERRIN 进程没有该类崩溃。两个问题分开记录。
+- 12 月 14 日修复。让字幕恢复、手选及挂载的播放器访问在主线程执行，包括挂起后读取位置、切轨和字幕输出。文件和网络仍走 IO，版本比对仍走后台。测试预先存储关闭选项并检查实际轨道禁用，另从工作线程发起字幕挂载和跨集恢复，验证回调在主线程执行。保留同集缓存、换集出帧、缺集提示和手动覆盖断言。
+- 首轮[已验收基线对照](https://github.com/shawnhhh/aura-tv/actions/runs/49126167007/job/151118307506)使用 f299e502 和 2d78e997。首绘均值 498.5 → 466 ms，首页 5159 → 4986.5 ms，缓存切页 3118.5 → 2293 ms。该次 APK 仅留作历史记录。
+- 线程修正后本地定向 JVM 183/183，已编译 Android 测试，验证范围脚本的 14 项测试通过。将此前失败用例加入 API 34 前置回归，API 28 增加后台恢复与挂载断言。应用字节码改变，重新执行最终双包验证。

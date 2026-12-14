@@ -91,12 +91,20 @@ class MinimalPlayerGeometryTest {
                     listOf(PlaybackLine("s2","第2季","local",episodeTitle="第4集")))))
             val media = PlaybackMedia(server.url("/baseline.mp4").toString())
                 .withSubtitleIdentity(series,18,"s2","test",null,java.util.UUID.randomUUID().toString())
+            // Exercise the saved-off restore path on the first run as well
+            // as after a prior test. Do not rely on incidental emulator state.
+            SubtitleMemory(inst.targetContext,media).saveNative(null)
             val player = java.util.concurrent.atomic.AtomicReference<androidx.media3.exoplayer.ExoPlayer>()
             compose.setContent { AuthorizedPlaybackPanel(media, onPlayer = { player.set(it) }, onBack = {}) }
             var frames = 0
             compose.waitUntil(15000) {
-                compose.runOnIdle { frames = player.get()?.videoDecoderCounters?.renderedOutputBufferCount ?: 0 }
-                frames > 0
+                var restored = false
+                compose.runOnIdle {
+                    frames = player.get()?.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                    restored = player.get()?.trackSelectionParameters?.disabledTrackTypes
+                        ?.contains(androidx.media3.common.C.TRACK_TYPE_TEXT) == true
+                }
+                frames > 0 && restored
             }
             inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             compose.onNodeWithTag("player-title").assertTextEquals(series.title).assertIsDisplayed()

@@ -77,8 +77,10 @@ class SubtitleMemory75Test {
         var searches = 0
         var downloads = 0
         fun restore(a: HerrinPlaybackAdapter, ep: Int) = runBlocking {
-            withContext(Dispatchers.Main) {
+            // An IO continuation must not touch ExoPlayer on the calling worker.
+            withContext(Dispatchers.Default) {
                 a.subtitleClock.restore(release(ep),{ group,index ->
+                    assertSame(android.os.Looper.getMainLooper(),android.os.Looper.myLooper())
                     PlaybackTransport.select(a.player,C.TRACK_TYPE_TEXT,group,index,a.manager::setTrack)
                 },search = { service ->
                     assertEquals("xl",service)
@@ -93,10 +95,12 @@ class SubtitleMemory75Test {
         }
         try {
             val initial = open(1)
-            runBlocking { withContext(Dispatchers.Main) {
-                assertTrue(initial.subtitleClock.attach(sub(1).id,one,sub(1)))
-                initial.subtitleClock.adjust(-500)
-            } }
+            runBlocking {
+                withContext(Dispatchers.Default) {
+                    assertTrue(initial.subtitleClock.attach(sub(1).id,one,sub(1)))
+                }
+                withContext(Dispatchers.Main) { initial.subtitleClock.adjust(-500) }
+            }
             expect(initial,"One")
             val repeat = open(1)
             restore(repeat,1)
