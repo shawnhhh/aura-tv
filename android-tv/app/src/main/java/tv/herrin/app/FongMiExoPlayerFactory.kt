@@ -9,6 +9,7 @@
 package tv.herrin.app
 
 import android.content.Context
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 import tv.herrin.app.nativeplayback.FongMiPlaybackAdapter
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
@@ -36,8 +37,7 @@ internal object FongMiExoPlayerFactory {
         val preferAac: Boolean = false,
         val tunneling: Boolean = false,
         val preferredTextLanguages: List<String> = listOf("zh", "zho", "chi"),
-        // Retains Herrin's real vendor-codec fallback while the native module is absent.
-        // This tries installed platform codecs and must never be advertised as FFmpeg.
+        // MediaCodec initialization fallback is independent of the software renderers.
         val platformDecoderFallback: Boolean = true
     ) {
         init { require(bufferMultiplier in 1..10) }
@@ -48,7 +48,8 @@ internal object FongMiExoPlayerFactory {
         media: PlaybackMedia,
         settings: Settings = Settings(),
         audioController: AudioSpeedController? = null,
-        subtitles: SubtitleClock? = null
+        subtitles: SubtitleClock? = null,
+        decoders: SessionDecoders = SessionDecoders(media.diagnosticSessionId)
     ): ExoPlayer {
         // The existing Compose surface, MediaSession, remote controls and
         // recovery retain sole ownership of this player. Reuse the native
@@ -64,6 +65,20 @@ internal object FongMiExoPlayerFactory {
         }
         val appContext = context.applicationContext
         val renderers = object : DefaultRenderersFactory(appContext) {
+            override fun buildVideoRenderers(
+                context: Context, mode: Int,
+                selector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                fallback: Boolean, handler: android.os.Handler,
+                listener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                joiningMs: Long, out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                super.buildVideoRenderers(context, mode, selector, fallback, handler, listener, joiningMs, out)
+                // Media3 maps a handled track to the first capable renderer.
+                // Leave platform codecs first, including OEM HDR and secure paths.
+                out.add(FfmpegVideoRenderer(
+                    joiningMs, handler, listener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
+            }
+
             override fun buildTextRenderers(
                 context: Context, output: androidx.media3.exoplayer.text.TextOutput, looper: android.os.Looper,
                 mode: Int, out: ArrayList<androidx.media3.exoplayer.Renderer>
@@ -84,6 +99,7 @@ internal object FongMiExoPlayerFactory {
                 return if (audioController != null) SwitchableAudioSink(sink, audioController) else sink
             }
         }
+            .setMediaCodecSelector(decoders)
             .setEnableDecoderFallback(settings.platformDecoderFallback)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         val selector = DefaultTrackSelector(appContext)
@@ -110,6 +126,7 @@ internal object FongMiExoPlayerFactory {
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory(appContext, media))
             .build().apply {
+                addAnalyticsListener(decoders)
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
                 setHandleAudioBecomingNoisy(true)
                 playWhenReady = true
@@ -120,9 +137,7 @@ internal object FongMiExoPlayerFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
         val standard = ExoMediaSourceFactory.createDefaultExtractorsFactory()
-        val extractors = if (media.mediaId?.startsWith("spider/") == true ||
-            tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
-            PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId) else standard
+        val extractors = PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId)
         return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)), extractors).apply {
             setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(4) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {

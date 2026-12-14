@@ -28,6 +28,12 @@
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 -keep class androidx.media3.exoplayer.** { *; }
 
+# Video JNI looks these classes/field names up by their Java ABI.
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoDecoder { native <methods>; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary { native <methods>; }
+-keep class androidx.media3.decoder.VideoDecoderOutputBuffer { *; }
+-keepclassmembers class androidx.media3.decoder.DecoderOutputBuffer { long timeUs; }
+
 # Keep SMBJ / BouncyCastle / ASN.1 reflection classes.
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.** { *; }

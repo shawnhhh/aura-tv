@@ -44,6 +44,7 @@ class PlayerManager(
     var videoSize: VideoSize = VideoSize.UNKNOWN; private set
     var tracks: Tracks = Tracks.EMPTY; private set
     var lastError: PlaybackException? = null; private set
+    internal var recoverDecoder: ((PlaybackException) -> Boolean)? = null
     var onTimeout: ((PlaybackException) -> Unit)? = null
     var onDiagnostic: ((String, String) -> Unit)? = null
     var onTrackPreference: ((Track) -> Unit)? = null
@@ -165,7 +166,8 @@ class PlayerManager(
             onDiagnostic?.invoke("FIRST_FRAME", "")
         }
         override fun onPlayerError(error: PlaybackException) {
-            lastError = error; handler.removeCallbacks(timeout)
+            handler.removeCallbacks(timeout)
+            lastError = if (!released && recoverDecoder?.invoke(error) == true) null else error
         }
     }
     init {

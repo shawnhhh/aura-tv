@@ -305,7 +305,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             session = media.diagnosticSessionId)
                         return
                     }
-                    if (errorMessage != null) return
+                    if (errorMessage != null || playback.recovering(error)) return
                     val httpStatus = PlaybackFailureHints.safeHttpStatus(
                         PlaybackFailureHints.causes(error)
                             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
@@ -335,7 +335,11 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                         deadline -> "播放缓冲超时，请稍后重试"
                         httpStatus != null -> PlaybackTermination.httpNotice(httpStatus)
                         error.errorCode in 3001..3004 -> "无法识别此版本的媒体格式"
-                        error.errorCode in 4001..4006 -> "此版本视频解码失败"
+                        error.errorCode in 4001..4006 -> {
+                            val format = (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
+                            if (androidx.media3.common.MimeTypes.isAudio(format?.sampleMimeType))
+                                "此版本音频解码失败" else "此版本视频解码失败"
+                        }
                         else -> "暂时无法播放"
                     }
                     val decoderDiagnostic = (this@apply as? ExoPlayer)?.let { decoderEvidence.report(it, error) }

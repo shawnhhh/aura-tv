@@ -12,6 +12,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.extractor.*
 import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 
 /** Keep capability checks separate from actual frame evidence. An OEM codec can
  * exceed its declared limits and still render every frame. */
@@ -27,6 +29,9 @@ internal object PlaybackVideoSupport {
         MimeTypes.VIDEO_H265 -> "HEVC"
         MimeTypes.VIDEO_H264 -> "H.264"
         MimeTypes.VIDEO_VP9 -> "VP9"
+        MimeTypes.VIDEO_VP8 -> "VP8"
+        MimeTypes.VIDEO_MPEG2 -> "MPEG-2"
+        MimeTypes.VIDEO_MP4V -> "MPEG-4"
         else -> "此"
     }
 
@@ -94,7 +99,9 @@ internal class PlaybackVideoExtractors(
         wrap(upstream.createExtractors(uri,responseHeaders))
 
     private fun wrap(extractors: Array<Extractor>): Array<Extractor> = extractors.map { extractor ->
-        if (extractor.underlyingImplementation !is MatroskaExtractor) extractor else object : ForwardingExtractor(extractor) {
+        val targetExtractor = extractor.underlyingImplementation
+        if (targetExtractor !is MatroskaExtractor && targetExtractor !is Mp4Extractor &&
+            targetExtractor !is FragmentedMp4Extractor) extractor else object : ForwardingExtractor(extractor) {
             override fun init(output: ExtractorOutput) {
                 super.init(object : ForwardingExtractorOutput(output) {
                     override fun track(id: Int, type: Int): TrackOutput {

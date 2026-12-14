@@ -63,8 +63,11 @@ internal data class DeviceMediaCapabilitySnapshot(
 
 /** Stable numeric Android HDR values, independently testable without an Android runtime. */
 internal object DeviceMediaCapabilities {
-    val videoMimes = setOf("video/hevc", "video/dolby-vision", "video/av01")
-    val audioMimes = setOf("audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/true-hd", "audio/vnd.dts", "audio/vnd.dts.hd")
+    val videoMimes = setOf("video/avc", "video/hevc", "video/dolby-vision", "video/av01",
+        "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/mpeg2", "video/mp4v-es", "video/3gpp")
+    val audioMimes = setOf("audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/true-hd",
+        "audio/vnd.dts", "audio/vnd.dts.hd", "audio/mp4a-latm", "audio/mpeg", "audio/opus",
+        "audio/vorbis", "audio/flac", "audio/alac", "audio/raw")
 
     fun hdrFormats(types: IntArray): Set<DeviceHdrFormat> = types.asSequence().mapNotNull { type ->
         when (type) {

@@ -20,11 +20,13 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     private val trackPreferences = PlaybackTrackPreferences(context)
     private val createdAt = android.os.SystemClock.elapsedRealtime()
     private val audioController = AudioSpeedController()
+    internal val decoders = SessionDecoders(media.diagnosticSessionId)
     internal val subtitleClock = SubtitleClock(context, media)
     val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController,
-        subtitles = subtitleClock), audioController)
+        subtitles = subtitleClock, decoders = decoders), audioController)
         .apply {
             subtitleClock.connect(player)
+            recoverDecoder = { error -> decoders.recover(player, error, this@HerrinPlaybackAdapter.audioController) }
             if (persistTrackPreferences) {
                 // A manual choice on one channel must not change text on unrelated media.
                 val scoped = media.subtitleChannel.isNotBlank()
@@ -39,6 +41,7 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     fun item(uri: String = media.uri, mime: String? = media.declaredMime): MediaItem =
         MediaItemFactory.from(PlaySpec(mediaId, media, uri, mime))
     fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) {
+        decoders.reset()
         manager.start(PlaySpec(mediaId, media, uri, mime), position)
     }
     fun play() = manager.play()
@@ -46,6 +49,7 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     fun seekTo(position: Long) = manager.seekTo(position)
     fun prepareRemote(mediaId: String, url: String, mime: String?) {
         tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)
+        decoders.reset()
         manager.start(PlaySpec(mediaId, media, url, mime))
     }
     override fun close() { subtitleClock.close(); manager.close() }
