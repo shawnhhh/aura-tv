@@ -21,6 +21,7 @@ fi
 cert_digest() {
     "$sdk/apksigner" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest: / {print $NF}'
 }
+python3 scripts/verify_decoder_bundle.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/perf/app-perf.apk
 debug_cert=$(cert_digest "$PWD/app/build/outputs/apk/debug/app-debug.apk")
 perf_cert=$(cert_digest "$PWD/app/build/outputs/apk/perf/app-perf.apk")
 [[ "$debug_cert" =~ ^[[:xdigit:]]{64}$ && "$debug_cert" == "$perf_cert" ]] || { echo "Delivery APK signer mismatch" >&2; exit 1; }
@@ -29,6 +30,7 @@ zxing=$(find "$lib/com.google.zxing/core/3.5.4" -name core-3.5.4.jar -print -qui
 http=$(find "$lib/org.nanohttpd/nanohttpd/2.3.1" -name nanohttpd-2.3.1.jar -print -quit)
 javac --release 8 -cp "$api" -d "$work/plugin" test-fixtures/m467/stubs/com/github/catvod/crawler/Spider.java "$src/"{Init,Probe}.java
 javac --release 8 -cp "$api:$zxing:$http" -d "$work/classes" "$src/Driver.java"
+cp app/src/androidTest/assets/decoders/* "$work/assets/"
 cd "$work"
 "$sdk/d8" --lib "$api" --min-api 26 --classpath plugin --output assets/probe.jar plugin/com/github/catvod/spider/*.class
 "$sdk/d8" --lib "$api" --min-api 26 --output dex classes/tv/herrin/audit/*.class "$zxing" "$http"

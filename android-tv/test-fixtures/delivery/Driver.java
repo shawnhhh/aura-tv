@@ -37,13 +37,19 @@ public final class Driver extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private final Set<String> seen = new TreeSet<>();
     private File scratch;
-    private boolean uhd;
+    private boolean uhd, codecs;
+    private static final String[] samples = {
+        "high10.mp4", "main10.mkv", "av1.mkv", "vp8.webm", "vp9.webm",
+        "mpeg2.ts", "avc-flac.mkv", "avc-truehd.mkv", "avc-mp3.mkv"
+    };
+    private final Set<String> codecSessions = new HashSet<>();
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         variant = args.getString("variant");
         commit = args.getString("commit");
         uhd = "true".equals(args.getString("uhd"));
+        codecs = "codecs".equals(args.getString("uhd"));
         start();
     }
     private void step(String name) {
@@ -150,7 +156,13 @@ public final class Driver extends Instrumentation {
             out.write(dex);
         }
         scratch = getTargetContext().getCacheDir();
-        if (uhd) {
+        if (codecs) {
+            for (int i = 0; i < samples.length; i++) {
+                try (FileOutputStream out = new FileOutputStream(new File(scratch, "codec" + i))) {
+                    out.write(asset(samples[i]));
+                }
+            }
+        } else if (uhd) {
             step("remote-3840x2160");
             check(new File(scratch,"probe-uhd").createNewFile());
         } else try (FileOutputStream out = new FileOutputStream(new File(scratch,"probe.mp4"))) {
@@ -227,6 +239,10 @@ public final class Driver extends Instrumentation {
             sleep(300);
             return false;
         });
+        if (codecs) {
+            playSamples();
+            return;
+        }
         click("episode-1");
         await("callback400",25,() -> new File(scratch,"probe-failure").exists());
         focused("episode-1");
@@ -256,6 +272,67 @@ public final class Driver extends Instrumentation {
             String current = videoSession();
             return !current.isEmpty() && !current.equals(firstSession[0]);
         });
+    }
+    private void playSamples() throws Exception {
+        for (int i=0; i<samples.length; i++) {
+            String card = "episode-" + (i+1);
+            step("matrix-" + (i+1));
+            if (i==0) click(card);
+            else {
+                sendKeyDownUpSync(KEYCODE_DPAD_RIGHT);
+                focused(card);
+                sendKeyDownUpSync(KEYCODE_DPAD_CENTER);
+            }
+            node("player-root-focus");
+            await("sample-frame",22,() -> {
+                String id = videoSession();
+                return !id.isEmpty() && codecSessions.add(id);
+            });
+            sleep(350);
+            if (i+1 < samples.length) {
+                sendKeyDownUpSync(KEYCODE_BACK);
+                sleep(360);
+                sendKeyDownUpSync(KEYCODE_BACK);
+                focused(card);
+            }
+        }
+    }
+    private void checkSamples(String rows) throws Exception {
+        // Check only fixed format labels and session IDs. Never emit metadata.
+        Set<String> audio = new HashSet<>(), soft = new HashSet<>(), softAudio = new HashSet<>();
+        Map<String,String> pictures = new HashMap<>(), sound = new HashMap<>();
+        for (String row : rows.split("\n")) {
+            if (row.trim().isEmpty()) continue;
+            JSONObject event = new JSONObject(row);
+            String id = event.optString("session");
+            if (!codecSessions.contains(id)) continue;
+            switch (event.getString("event")) {
+                case "VIDEO_SOFTWARE_INITIALIZED": soft.add(id); break;
+                case "AUDIO_SOFTWARE_INITIALIZED": softAudio.add(id); break;
+                case "AUDIO_OUTPUT_MODE": audio.add(id); break;
+                case "VIDEO_TRACK_FORMAT": pictures.put(id,event.getJSONObject("evidence").getString("mime")); break;
+                case "AUDIO_TRACK_FORMAT": sound.put(id,event.getJSONObject("evidence").getString("mime")); break;
+                case "PLAYBACK_TERMINAL": throw new AssertionError();
+            }
+        }
+        Set<String> observed = new HashSet<>();
+        for (String sessionId : codecSessions)
+            observed.add(pictures.get(sessionId) + " " + sound.get(sessionId));
+        trace.append(" samples=").append(codecSessions.size()).append(" audio=").append(audio.size())
+            .append(" software=").append(soft.size()).append(" software-audio=").append(softAudio.size());
+        check(codecSessions.size()==samples.length && audio.equals(codecSessions));
+        for (String pair : new String[]{
+            "video/avc audio/mp4a-latm", "video/hevc audio/vnd.dts", "video/av01 audio/eac3",
+            "video/x-vnd.on2.vp8 audio/vorbis", "video/x-vnd.on2.vp9 audio/opus",
+            "video/mpeg2 audio/ac3", "video/avc audio/flac", "video/avc audio/true-hd", "video/avc audio/mpeg"
+        }) {
+            step("expect-" + pair.replace(" ","+"));
+            check(observed.contains(pair));
+        }
+        // An ordinary AVC High 10 stream is outside this TV image's AVC profiles.
+        // This protects the optimized JNI path without modifying the APK's selector.
+        step("software-renderer");
+        check(!soft.isEmpty() && !softAudio.isEmpty());
     }
     private String videoSession() throws Exception {
         sleep(500);
@@ -357,6 +434,11 @@ public final class Driver extends Instrumentation {
         check(commit.equals(device.getString("sourceCommit")));
         check(variant.equals(device.getString("buildType")));
         check(device.getBoolean("debuggable") == variant.equals("debug"));
+        if (codecs) {
+            step("verify-codecs");
+            checkSamples(entries.get("playback.jsonl"));
+            return;
+        }
         step("verify-seeks");
         inspect(entries.get("playback.jsonl") + "\n" + entries.get("subtitles.jsonl"));
     }
@@ -461,6 +543,12 @@ public final class Driver extends Instrumentation {
             sleep(700);
             configure(server.getListeningPort());
             play();
+            if (codecs) {
+                export();
+                code = Activity.RESULT_OK;
+                result.putString("audit","PASS-codecs-" + variant);
+                return;
+            }
             try {
                 transport();
             } catch (Throwable transportFailure) {

@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-14 [0.4.78-alpha / 82 · 统一解码兼容性](android-tv/docs/detail-player/PLAYBACK-0.4.78.md)。继承 4ed50293。平台优先，补充 FFmpeg 和 dav1d 视频软解与同一媒体恢复，继续使用 Jellyfin 音频。样本和交付验证进行中，上一轮已验证版本为 0.4.77。
+> 2026-12-14 [0.4.78-alpha / 82 · 统一解码兼容性](android-tv/docs/detail-player/PLAYBACK-0.4.78.md)。继承 4ed50293。平台优先，补充 FFmpeg 和 dav1d 视频软解与同一媒体恢复。首测 TrueHD 只出画面，c32a39b5 让音视频共用新 FFmpeg。API 30 定向复测 21/21，九组均有音视频输出。待全量和交付包复核。
 
 > 2026-12-14 [0.4.77-alpha / 81 · 海信日志、双包核验与真机复测](android-tv/docs/detail-player/PLAYBACK-0.4.77.md)。继承 1a54b10e。8f1d7be8 处理重播、代理及缓冲时限，7ce0401d 修复 WebDAV 首次建库。fc1625f2 处理新节点等待、取消误判并交付。[Run 49315947432](https://github.com/shawnhhh/aura-tv/actions/runs/49315947432) 首次电视作业受 Maven 429 影响，定向复测后全部通过。JVM 959/959，TV 352/352，双包四组小样和 4K 测试均有两次独立视频首帧。[相同设备对照](https://github.com/shawnhhh/aura-tv/actions/runs/49334663268)中连按时间波动，最终焦点均正确。旧版签名不同。真实网盘、家庭 NAS、TCL 及海信待复测。
 

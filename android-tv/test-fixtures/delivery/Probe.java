@@ -21,11 +21,18 @@ public final class Probe extends Spider {
     }
     @Override public String searchContent(String query, boolean quick) { return homeContent(false); }
     @Override public String detailContent(List<String> ids) {
+        String versions = new File(dir, "codec0").isFile()
+            ? "A$codec0#B$codec1#C$codec2#D$codec3#E$codec4#F$codec5#G$codec6#H$codec7#I$codec8"
+            : "Fail$fail#Play$play";
         return "{\"list\":[{\"vod_id\":\"probe\",\"vod_name\":\"" + TITLE +
-            "\",\"vod_play_from\":\"Controlled\",\"vod_play_url\":\"Fail$fail#Play$play\"}]}";
+            "\",\"vod_play_from\":\"Controlled\",\"vod_play_url\":\"" + versions + "\"}]}";
     }
     @Override public String playerContent(String flag, String id, List<String> vip) throws Exception {
         String query = "do=jar&siteKey=" + siteKey + "&part=";
+        if (id.matches("codec[0-8]")) {
+            return new JSONObject().put("parse",0).put("format",mime(id))
+                .put("url","proxy://" + query + id + "&signed=a%2Bb%3Dc%26d").toString();
+        }
         JSONObject track = new JSONObject().put("format","vtt").put("lang","zh").put("flag",1)
             .put("name","Controlled").put("url","proxy://" + query + "captions.vtt");
         // Exercise a symbolic CatVod callback, an independently bound listener
@@ -90,6 +97,12 @@ public final class Probe extends Spider {
             }
         } catch (Exception ignored) { /* The player can cancel range transfers. */ }
     }
+    private String mime(String part) {
+        if ("codec3".equals(part) || "codec4".equals(part)) return "video/webm";
+        if ("codec5".equals(part)) return "video/mp2t";
+        if ("codec0".equals(part) || "play".equals(part)) return "video/mp4";
+        return "video/x-matroska";
+    }
     @Override public Object[] proxy(Map<String,String> params) throws Exception {
         if (!siteKey.equals(params.get("siteKey"))) throw new SecurityException();
         String part = params.get("part");
@@ -102,8 +115,8 @@ public final class Probe extends Spider {
             new File(dir,"probe-failure").createNewFile();
             return new Object[]{400,null,null};
         }
-        if (!"play".equals(part)) throw new IOException();
-        File file = new File(dir,"probe.mp4");
+        if (!"play".equals(part) && (part==null || !part.matches("codec[0-8]"))) throw new IOException();
+        File file = new File(dir,"play".equals(part) ? "probe.mp4" : part);
         String range = params.get("range");
         if (range == null) range = params.get("Range");
         boolean ranged = range != null && range.matches("bytes=[0-9]+-.*");
@@ -118,7 +131,7 @@ public final class Probe extends Spider {
         in.getChannel().position(start);
         final boolean slow = start > 0 && new File(dir,"probe-slow").exists();
         if (slow) new File(dir,"probe-range").createNewFile();
-        return new Object[]{ranged ? 206 : 200,"video/mp4",new FilterInputStream(in) {
+        return new Object[]{ranged ? 206 : 200,mime(part),new FilterInputStream(in) {
             int reads;
             @Override public int read(byte[] bytes,int off,int count) throws IOException {
                 // Delayed first byte, restricted throughput, then a short stall after a seek.

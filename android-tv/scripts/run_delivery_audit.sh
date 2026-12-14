@@ -30,9 +30,10 @@ for variant in perf debug; do
     test -n "$p"
     adb pull "$p" "build/audit/$variant-installed.apk"
     cmp "$apk" "build/audit/$variant-installed.apk"
-    for uhd in false true; do
+    for uhd in false true codecs; do
         label="$variant"
         if [[ "$uhd" == true ]]; then label="4K-$variant"; fi
+        if [[ "$uhd" == codecs ]]; then label="codecs-$variant"; fi
         adb shell pm clear tv.herrin.app | grep Success
         file="build/delivery-evidence/$label.txt"
         sha256sum "$apk" | tee "$file"

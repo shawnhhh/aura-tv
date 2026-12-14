@@ -13,3 +13,9 @@
 ## 验证
 
 九个自制音视频样本由 scripts/generate_decoder_samples.sh 生成，只进入测试 APK。DecoderMatrix78Test 的缺解码器场景在测试端排除平台音视频解码器，要求实际输出视频首帧、至少 3 帧和音频缓冲，音视频 MIME 必须匹配。另以不存在的测试组件名触发平台初始化失败，校验同项恢复。普通自动选路和受保护、HDR、杜比拒绝条件独立检查。
+
+### 针对性验证
+
+- 20aa430a 增加视频解码路径，d3cdf8cc 增加样本。[首轮 API 30](https://github.com/shawnhhh/aura-tv/actions/runs/49412539241) 20/21。AVC 加 TrueHD 样本出现 40 帧视频、零音频输出，旧扩展反复在 avcodec_send_packet 报无效数据，播放器错误码为零。相同原始音轨在本地新版 libavcodec 中，无论逐帧还是每组 16 个访问单元都解出 4800 个音频帧。此证据限于合成样本。
+- c32a39b5 移除旧的独立音频 FFmpeg，保留原有音频 MIME 覆盖及 FLAC 初始化信息。[API 30 定向复测](https://github.com/shawnhhh/aura-tv/actions/runs/49416190827) 21/21。视频、音频都强制走软件的九组在 1.25 倍速取得输出。原失败样本在取证点已有 3 帧视频和 53 个音频输出缓冲。高位深 AVC 跳转后取得第二次首帧，故障注入后仅恢复一次。默认选路的 AVC High 10 使用 FFmpeg 视频和平台 AAC。
+- 本地 JVM 针对性测试 112/112，实际 R8 和 Debug 的 4 个 ABI 共 20 个解码库逐个 SHA-256 一致。交付测试由独立 APK 操作，不替换应用的解码选择器。九组均要求独立首帧会话、对应音视频 MIME 和音频输出初始化，并检查确实走过音频和视频软解。
