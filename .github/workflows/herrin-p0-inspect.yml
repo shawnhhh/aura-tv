@@ -68,6 +68,11 @@ jobs:
                       frames.append((frame[1], frame[2]))
               reports.append((process, types[:8], frames[:16]))
           print("log marker count", sum('FATAL EXCEPTION' in row for row in rows))
+          # Instrumentation can catch Media3 looper errors without a process crash.
+          # Report only a count, keeping exception messages and player data private.
+          print("wrong-thread log markers", sum("Player is accessed on the wrong thread" in row for row in rows))
+          print("HERRIN process crashes", sum(process == "tv.herrin.app" or
+                str(process).startswith("tv.herrin.app:") for process, _, _ in reports))
           print("AndroidRuntime crashes", len(reports))
           for process, types, frames in reports[:12]:
               print("runtime process", process, "exception classes", types, "stack", frames)
