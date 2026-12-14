@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-14 [0.4.77-alpha / 81 · 海信复测与修复](android-tv/docs/detail-player/PLAYBACK-0.4.77.md)。继承 1a54b10e。8f1d7be8 处理重播、代理及缓冲时限，随后修复 WebDAV 首次建库。节点等待与最终双包验证进行中。
+
 > 2026-12-14 [0.4.76-alpha / 80 · 诊断、双包交付和真机复测清单](android-tv/docs/detail-player/PLAYBACK-0.4.76.md)。继承 3cd4bcb5。347ac8e3、e10fef10、2d78e997 修复首次导入的失效代理与断连重入，处理视频未选轨、请求兼容及跨集字幕。d6b8cbf5 修复字幕恢复线程错误并交付。[Run 49188310302](https://github.com/shawnhhh/aura-tv/actions/runs/49188310302) 在 API 31 模拟器系统进程异常后定向复测，最终通过。JVM 949/949，TV 352/352，实际 Perf 与 Debug 四组通过。[与 0.4.72 同机对照](https://github.com/shawnhhh/aura-tv/actions/runs/49197953012)完成。签名与旧批次不同。真实网盘、TCL、海信均待验。
 
 > 2026-12-13 [0.4.75-alpha / 79 · 诊断、交付和真机清单](android-tv/docs/detail-player/PLAYBACK-0.4.75.md)。继承 01b24490。60f0edbf 增加独立端口核验，395257f8 与 9be6db23 修复进程异常后节点复用和电影剧集预取，d662f063 实现字幕选择记忆并交付双包。[Run 49036996235](https://github.com/shawnhhh/aura-tv/actions/runs/49036996235) JVM 937/937、TV 350/350、实际双包四组通过。原 Run 唯一失败项为 API 28 测试夹具，3c488488 [定向复测 7/7 通过](https://github.com/shawnhhh/aura-tv/actions/runs/49037911890)。旧版签名不同。实网、TCL 和海信未验收。

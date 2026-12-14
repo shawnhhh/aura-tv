@@ -87,7 +87,8 @@ internal class PersonalLibraryApi(context: Context) {
                 // "Add" validates and imports precisely the chosen subtree.
                 // Root enumeration is not implicit consent to scan an entire drive.
                 val folderId = library.index.folder(saved.id, folder, "auto")
-                library.refresh(folderId)
+                val validated = ValidatedDirectory(candidate.copy(id = saved.id, name = candidate.name.trim()), available)
+                library.refresh(folderId, validated)
                 return directories(available, 0).put("id", saved.id).put("path", folder).put("folderId", folderId)
             }
             "/personal/delete" -> {

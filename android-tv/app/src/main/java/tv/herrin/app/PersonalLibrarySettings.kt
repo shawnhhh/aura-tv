@@ -37,8 +37,8 @@ internal fun PersonalLibrarySettings(tab: String, nameFocus: FocusRequester? = n
         BackHandler(selection != null && confirm == null) { selection = null }
 
         suspend fun loadSettings() = withContext(Dispatchers.IO) { api.handle("/personal", JSONObject()) }
-        LaunchedEffect(Unit) {
-            try { data = loadSettings() }
+        LaunchedEffect(api) {
+            try { PersonalLibrary.revisions.collect { data = loadSettings() } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 android.util.Log.w("HerrinPersonal", "Settings read failed: " + failure.javaClass.simpleName)
@@ -100,6 +100,14 @@ internal fun PersonalLibrarySettings(tab: String, nameFocus: FocusRequester? = n
                     TvButton("编辑") { formRevision++; input = JSONObject(entry.toString()); selection = null }
                     if (enabled) TvButton("浏览目录", Modifier.testTag("personal-browse-$id")) {
                         selection = if (browsing == null) DirectorySelection(id, entry.optString("path")) else null
+                    }
+                    val folders = data.optJSONArray("folders")
+                    val failed = (0 until (folders?.length() ?: 0)).asSequence()
+                        .mapNotNull { folders?.optJSONObject(it) }
+                        .firstOrNull { it.optString("connection") == id && it.optBoolean("enabled") &&
+                            scanFailureNotice(listOf(it.optString("state"))) != null }
+                    if (enabled && failed != null) TvButton("重新扫描") {
+                        execute("/personal/refresh", JSONObject().put("id", failed.getString("id")))
                     }
                     TvButton(if (enabled) "停用" else "启用") { execute("/personal/toggle", JSONObject().put("id", id)) }
                     TvButton("删除") { confirm = id }

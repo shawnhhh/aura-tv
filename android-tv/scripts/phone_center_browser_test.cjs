@@ -49,6 +49,10 @@ fs.mkdirSync(evidence,{recursive:true});
     if(!folders.some(f=>f.connection===id&&f.path===item.path))folders.push({id:'folder-'+folders.length,connection:id,path:item.path,type:'auto',enabled:true});
     response={ok:true,id,path:item.path,folderId:folders.find(f=>f.connection===id&&f.path===item.path).id,files:[{name:'Movies',path:'Movies'}],total:1};
    }
+   if(url.pathname==='/personal/refresh'){
+    const existing=folders.find(folder=>folder.id===body.id);
+    if(existing)existing.state='scanning';
+   }
    if(url.pathname==='/personal/browse'){
     if(holdBrowse){notifyBrowse();await new Promise(resolve=>{releaseBrowse=resolve});holdBrowse=false}
     const root=connections.find(c=>c.id===body.id).path||'';
@@ -117,6 +121,12 @@ fs.mkdirSync(evidence,{recursive:true});
   assert.strictEqual(await f.locator('[name=id]').inputValue(),'');
   assert(requests.some(r=>r.path==='/personal/save'&&r.body.address==='http://nas.example:8080/dav'&&r.body.password==='dav-secret'));
   assert(!requests.some(r=>r.path==='/personal/folder'),'Add must not require a second import request');
+  folders[0].state='timeout';
+  await page.locator('[data-tab=nas]').click();
+  await saved.getByText(/目录读取超时/).waitFor();
+  await saved.getByRole('button',{name:'重新扫描'}).click();
+  await saved.getByRole('button',{name:'重新扫描'}).waitFor({state:'hidden'});
+  assert.strictEqual(requests.filter(r=>r.path==='/personal/refresh'&&r.body.id===folders[0].id).length,1);
   assert(requests.some(r=>r.path==='/personal/save'&&r.body.name==='我的阿里云盘'&&r.body.port===8080&&r.body.path==='Movies'));
   await saved.getByRole('button',{name:'浏览目录'}).click();
   await saved.getByText('Movie.mkv',{exact:true}).waitFor();

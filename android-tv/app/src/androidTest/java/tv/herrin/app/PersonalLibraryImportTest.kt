@@ -39,6 +39,7 @@ class PersonalLibraryImportTest {
                     .put("username", "fixture-user").put("password", "fixture-secret"))
                 assertTrue(added.getBoolean("ok")); connection = added.getString("id")
                 assertTrue(PersonalLibrary.awaitCurrentScan())
+                assertEquals("Import must reuse the listing validated by save", 1, server.requestCount)
                 assertEquals("我的 WebDAV", library.connections.get(requireNotNull(connection))!!.name)
                 val automaticallyImported = library.index.folders(connection).single()
                 assertEquals("media", automaticallyImported.path)

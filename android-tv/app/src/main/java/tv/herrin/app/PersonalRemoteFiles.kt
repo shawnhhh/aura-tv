@@ -17,14 +17,21 @@ internal data class PersonalRemoteFile(val path: String, val directory: Boolean,
 
 /** Read-only bounded operations; a scan owns one reusable transport and releases it on every exit. */
 internal object PersonalRemoteFiles {
-    class Session(private val c: PersonalConnections.Connection, root: String) : Closeable {
+    class Session(private val c: PersonalConnections.Connection, root: String,
+                  private val scanBudget: WebDavScanBudget? = null) : Closeable {
         private val base = PersonalStoragePolicy.path(root)
         private val client = if(c.protocol == "smb") null else OkHttpClient.Builder()
             .followRedirects(false).followSslRedirects(false)
             .connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS))
             .connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS).build()
-        private val dav = client?.let { HerrinWebDavSource(HerrinWebDavAccount(c.name, c.endpoint, c.username, c.password), it) }
+        private fun webDav(http: OkHttpClient) =
+            HerrinWebDavSource(HerrinWebDavAccount(c.name, c.endpoint, c.username, c.password), http)
+        private val dav = client?.let(::webDav)
+        private val slowDav by lazy {
+            webDav(requireNotNull(client).newBuilder()
+                .readTimeout(20, TimeUnit.SECONDS).callTimeout(26, TimeUnit.SECONDS).build())
+        }
         private val smb = if(c.protocol == "smb") {
             require(base.isNotEmpty()) { "SMB_SHARE_REQUIRED" }
             SmbAccess(HerrinSmbAccount(c.address(base), c.username, c.password, c.domain, c.encryption))
@@ -56,7 +63,10 @@ internal object PersonalRemoteFiles {
             try {
                 val source = dav
                 if(source != null) {
-                    source.list(c.address(clean).trimEnd('/') + "/").mapNotNull { e ->
+                    val directory = c.address(clean).trimEnd('/') + "/"
+                    val entries = scanBudget?.read { slow -> (if (slow) slowDav else source).list(directory) }
+                        ?: source.list(directory)
+                    entries.mapNotNull { e ->
                         val absolute = PersonalStoragePolicy.path(URI(e.address).path)
                         if (!PersonalStoragePolicy.contains(c.basePath, absolute)) return@mapNotNull null
                         val relative = if (c.basePath.isEmpty()) absolute

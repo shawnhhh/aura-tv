@@ -186,6 +186,11 @@ async function refreshPersonal(){
    row.append($('#personal-browser'));$('#personal-browser').hidden=false;
    showPersonalDirectory();
   });
+  const failed=(data.folders||[]).find(folder=>folder.connection===c.id&&folder.enabled&&['timeout','offline','cancelled'].includes(folder.state));
+  if(c.enabled&&failed){
+   name.textContent+=failed.state==='timeout'?' · 目录读取超时':failed.state==='cancelled'?' · 扫描已取消':' · 目录读取失败';
+   button(actions,'重新扫描',async()=>{await personal('/refresh',{id:failed.id});await refreshPersonal();toast(true,'nas')});
+  }
   button(actions,c.enabled?'停用':'启用',async()=>{await personal('/toggle',{id:c.id});await refreshPersonal();toast(true,'nas')});
   button(actions,'删除',async()=>{if(!confirm('确定删除？'))return;await personal('/delete',{id:c.id,confirmed:true});await refreshPersonal();toast(true,'nas')});
   list.append(row);

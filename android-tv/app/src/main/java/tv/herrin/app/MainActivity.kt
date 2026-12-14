@@ -4441,7 +4441,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 settingsTvBoxOnly = true
                                 screen = "settings"
                             }
-                            Text("SMB / WebDAV 个人媒体库",
+                            Text(personalSnapshot.scanNotice ?: "SMB / WebDAV 个人媒体库",
                                 modifier = Modifier.testTag("my-personal-source-status"),
                                 color = Color(0xFFAFC1D7), fontSize = 12.sp)
                         }

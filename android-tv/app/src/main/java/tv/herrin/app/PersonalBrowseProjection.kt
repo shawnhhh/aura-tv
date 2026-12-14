@@ -7,7 +7,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Keep the index projection alive across detail/player/Back; no database work per focus frame. */
-internal data class PersonalBrowseSnapshot(val films: List<Film> = emptyList(), val preparing: Boolean = false)
+internal data class PersonalBrowseSnapshot(val films: List<Film> = emptyList(), val preparing: Boolean = false,
+                                          val scanNotice: String? = null)
 
 @Composable
 internal fun rememberPersonalBrowseFilms(enabled: Boolean, connectionEpoch: Int): PersonalBrowseSnapshot {
@@ -19,7 +20,8 @@ internal fun rememberPersonalBrowseFilms(enabled: Boolean, connectionEpoch: Int)
         val fresh = withContext(Dispatchers.IO) {
             val library = PersonalLibrary(context)
             val enabled = library.connections.list().filter { it.enabled }.map { it.id }.toSet()
-            val folders = library.index.folders().filter { it.enabled && it.connection in enabled }.map { it.id }.toSet()
+            val active = library.index.folders().filter { it.enabled && it.connection in enabled }
+            val folders = active.map { it.id }.toSet()
             val projection = PersonalMediaProjection.Accumulator()
             val began = android.os.SystemClock.elapsedRealtime()
             var files = 0
@@ -39,7 +41,8 @@ internal fun rememberPersonalBrowseFilms(enabled: Boolean, connectionEpoch: Int)
                 "WORKS" to output.size.toLong(), "MATCHED" to output.count { it.indexedTmdbKey != null }.toLong())
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_ELAPSED", "MS=${android.os.SystemClock.elapsedRealtime() - began}")
             HerrinPlaybackDiagnosticJournal.record("PERSONAL", "PROJECTION_FILES", "COUNT=$files")
-            PersonalBrowseSnapshot(output, folders.any(library.index::waitingForFirstSnapshot))
+            PersonalBrowseSnapshot(output, folders.any(library.index::waitingForFirstSnapshot),
+                scanFailureNotice(active.map { it.state }))
         }
         films = fresh
         }

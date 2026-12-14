@@ -79,7 +79,7 @@ internal class PersonalLibrary(context: Context) {
         else PlaybackResult.Ready(PlaybackMedia(c.address(path), headers = if(c.username.isEmpty() && c.password.isEmpty()) emptyMap() else
             mapOf("Authorization" to okhttp3.Credentials.basic(c.username, c.password)), allowHttpRedirects = false, displayTitle = row.getString("name")))
     }
-    fun refresh(folderId: String) = synchronized(scanLock) {
+    fun refresh(folderId: String, validated: ValidatedDirectory? = null) = synchronized(scanLock) {
         check(active == null || active?.isCompleted == true) { "SCAN_BUSY" }
         val f = index.folders().first { it.id == folderId && it.enabled }
         val c = requireNotNull(connections.get(f.connection)).also { require(it.enabled) }
@@ -90,6 +90,14 @@ internal class PersonalLibrary(context: Context) {
             val began = android.os.SystemClock.elapsedRealtime()
             RuntimeDiagnostics.record("PERSONAL", "SCAN_STARTED", session = operation, identity = f.id)
             var count = 0
+            var directories = 0L
+            var currentDepth = 0L
+            val initial = validated?.forScan(c, f.path)
+            val budget = WebDavScanBudget {
+                progress = "目录响应较慢，正在重试…"
+                RuntimeDiagnostics.record("PERSONAL", "SCAN_DIRECTORY_RETRY", "DEPTH" to currentDepth,
+                    "DIRECTORIES" to directories, "FILES" to count.toLong(), session = operation)
+            }
             try {
                 index.state(f.id, "scanning")
                 publishIndexChange()
@@ -97,7 +105,7 @@ internal class PersonalLibrary(context: Context) {
                 val visited = HashSet<String>()
                 queue.add(f.path to 0)
                 progress = "正在读取媒体目录…"
-                PersonalRemoteFiles.Session(c, f.path).use { remote ->
+                PersonalRemoteFiles.Session(c, f.path, budget).use { remote ->
                 if (f.path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in PersonalStoragePolicy.extensions) {
                     remote.indexedFile(f.path)?.let { item ->
                         index.record(f, item, stamp)
@@ -121,7 +129,14 @@ internal class PersonalLibrary(context: Context) {
                     val (path, depth) = queue.removeFirst()
                     if(!visited.add(path)) continue
                     check(visited.size <= 10000) { "DIRECTORY_LIMIT" }
-                    for(file in remote.list(path)) {
+                    currentDepth = depth.toLong()
+                    val entries = if (depth == 0 && path == f.path && initial != null) {
+                        RuntimeDiagnostics.record("PERSONAL", "SCAN_VALIDATED_ROOT",
+                            "ENTRIES" to initial.size.toLong(), session = operation)
+                        initial
+                    } else remote.list(path)
+                    directories++
+                    for(file in entries) {
                         ensureActive()
                         StartupBackgroundWork.awaitReady()
                         require(PersonalStoragePolicy.contains(f.path, file.path))
@@ -163,7 +178,9 @@ internal class PersonalLibrary(context: Context) {
                 throw cancel
             } catch(error: Exception) {
                 connections.status(c.id, "failed")
-                index.state(f.id, "offline"); progress = PersonalRemoteFiles.message(error)
+                val timedOut = WebDavScanBudget.timedOut(error)
+                index.state(f.id, if (timedOut) "timeout" else "offline")
+                progress = if (timedOut) "目录读取超时，请重新扫描" else PersonalRemoteFiles.message(error)
                 val diagnostic = when (error) {
                     is SourceHttpFailure -> "HTTP=${error.code}"
                     is java.net.SocketTimeoutException -> "TIMEOUT"
@@ -172,6 +189,8 @@ internal class PersonalLibrary(context: Context) {
                     else -> "DIRECTORY"
                 }
                 RuntimeDiagnostics.record("PERSONAL", "SCAN_FAILED",
+                    "DEPTH" to currentDepth, "DIRECTORIES" to directories, "FILES" to count.toLong(),
+                    "TIMEOUT" to if (timedOut) 1L else 0L, "WEBDAV" to if (c.protocol == "smb") 0L else 1L,
                     "HTTP_STATUS" to ((error as? SourceHttpFailure)?.code?.toLong() ?: -1L),
                     "MS" to (android.os.SystemClock.elapsedRealtime() - began),
                     session = operation, identity = f.id, level = "ERROR", error = error)
