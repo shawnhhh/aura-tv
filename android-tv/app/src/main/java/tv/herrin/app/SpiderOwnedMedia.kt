@@ -67,9 +67,14 @@ internal class SpiderOwnedMedia(
     /** A null site means JAR-wide Init.init. Only new listeners created during
      * a successful authorized operation can subsequently supply that operation's media. */
     fun <T> capture(site: String?, operation: () -> T): T {
+        // Details can run while another site's search is inside plugin code.
+        // Reject ambiguous ownership without waiting for it or serializing searches.
+        val generation = synchronized(searchLock) { if (searches == 0) searchGeneration else null }
+            ?: return operation()
         val before = socketIds() ?: return operation()
         val result = operation()
         val after = socketIds() ?: return result
+        if (synchronized(searchLock) { generation != searchGeneration }) return result
         synchronized(this) {
             listeners.keys.retainAll(after)
             for (new in after - before) listeners[new] = site
@@ -117,11 +122,13 @@ internal class SpiderOwnedMedia(
 
     override fun bind(source: String, site: String, capability: String): String? {
         val target = localTarget(source, proxy.port()) ?: return null
+        var failure = "LISTENER_ABSENT"
         val listener = sockets().firstOrNull { fd ->
             fd.local.port == target.port && fd.peer == null && synchronized(this) {
+                failure = if (listeners.containsKey(fd.inode)) "LISTENER_SITE_MISMATCH" else "LISTENER_UNATTRIBUTED"
                 listeners.containsKey(fd.inode) && (listeners[fd.inode] == null || listeners[fd.inode] == site)
             }
-        } ?: run { report("LISTENER_UNVERIFIED"); return null }
+        } ?: run { report(failure); report("LISTENER_UNVERIFIED"); return null }
         return register(Binding(site, capability, listener.inode, target))?.also { report("LISTENER_BOUND") }
     }
 
@@ -188,6 +195,15 @@ internal class SpiderOwnedMedia(
     }
 
     companion object {
+        private val searchLock = Any()
+        private var searches = 0
+        private var searchGeneration = 0L
+
+        fun <T> concurrentSearch(block: () -> T): T {
+            synchronized(searchLock) { searches++; searchGeneration++ }
+            return try { block() } finally { synchronized(searchLock) { searches-- } }
+        }
+
         internal fun localTarget(source: String, hostPort: Int): HttpUrl? {
             if (source.length !in 1..8192 || source.any { it.isISOControl() || it == '\\' }) return null
             // Some private listeners return a literal filename, including

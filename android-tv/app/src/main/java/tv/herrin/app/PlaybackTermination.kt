@@ -48,6 +48,7 @@ internal object PlaybackTermination {
         "MEDIA_PROBE_LOGIN_OR_TEXT" -> "来源返回了登录页或非媒体内容"
         "MEDIA_PROBE_INVALID_RANGE" -> "远端不能按所需范围读取媒体"
         "MEDIA_PROBE_NETWORK_ERROR" -> "远端媒体连接失败"
+        "PARSE_INVALID_RESULT" -> "此来源返回的播放列表格式无法识别"
         "PARSE_INVALID_URL" -> "此来源的播放地址格式暂不支持"
         "PARSE_NO_MEDIA_URL" -> "此来源未返回播放地址"
         "RESOURCE_SELECTION_MISSING" -> "未找到所选版本，请重新选择"

@@ -407,8 +407,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             errorMessage != null || PlaybackVideoSupport.unselected(player.currentTracks) != track) return@LaunchedEffect
         journey.onFailure(PlaybackFailureHints.Category.DECODER)
         PlaybackTermination.record(media.diagnosticSessionId,"VIDEO_SELECTION","AUDIO_WITHOUT_VIDEO")
-        failureNotice = if (track.drmInitData != null) "受保护的视频轨无法播放"
-            else "当前设备未能启用" + PlaybackVideoSupport.label(track.sampleMimeType) + "视频轨"
+        failureNotice = PlaybackVideoSupport.missingNotice(track.sampleMimeType, track.codecs,
+            track.drmInitData != null || track.cryptoType != C.CRYPTO_TYPE_NONE)
         errorMessage = failureNotice
         playback.manager.stop()
     }

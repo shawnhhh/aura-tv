@@ -691,7 +691,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         } ?: return SpiderResult.Failure("Spider 站点尚未就绪")
         return try {
             val invocation = SpiderSearchInvocation.execute(site.quickSearch == 1 && site.searchable != 0) { quick ->
-                slot.spider.searchContent(keyword, quick)
+                SpiderOwnedMedia.concurrentSearch { slot.spider.searchContent(keyword, quick) }
             }
             val response = invocation.body
             SpiderSearchTrace.record(context, slot.spider, site, keyword.length, invocation)
@@ -932,16 +932,17 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 }
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.CONSTRUCT)
                 val spiderClass = loader.loadClass("com.github.catvod.spider.${spiderApi!!.removePrefix("csp_")}")
-                val spiderInstance = initialize {
-                    spiderClass.getDeclaredConstructor().newInstance() as Spider
+                val spiderInstance = privateMedia.capture(site.key) {
+                    val instance = initialize { spiderClass.getDeclaredConstructor().newInstance() as Spider }
+                    created.set(instance)
+                    instance.siteKey = site.key
+                    instance.net = Net(httpHost, site.key)
+                    instance.local = Local(site.key)
+                    SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
+                    checkOpen(ticket)
+                    initialize { instance.init(context, site.extension) }
+                    instance
                 }
-                created.set(spiderInstance)
-                spiderInstance.siteKey = site.key
-                spiderInstance.net = Net(httpHost, site.key)
-                spiderInstance.local = Local(site.key)
-                SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
-                checkOpen(ticket)
-                initialize { privateMedia.capture(site.key) { spiderInstance.init(context, site.extension) } }
                 val slot = SpiderWarmPool.SiteSlot(
                     key = slotKey,
                     site = site,
@@ -1034,7 +1035,12 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         val owner = activeAuthority ?: error("Spider 来源授权已失效")
         owner.requireFilm(film)
         val vodId = film.spiderVodId ?: error("该影片不属于 Spider 站点")
-        owner.sign(SpiderVodCodec.detail(spider.detailContent(listOf(vodId)), film)).also {
+        // A freshly rebound provider can open its media server while loading
+        // the signed detail, before the first playerContent call.
+        val local = activeNativeProxy?.ownedMedia as? SpiderOwnedMedia
+        val site = requireNotNull(activeSiteKey)
+        fun detail() = owner.sign(SpiderVodCodec.detail(spider.detailContent(listOf(vodId)), film))
+        (if (local == null) detail() else local.capture(site, ::detail)).also {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
         }
     }
@@ -1089,7 +1095,8 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 })
             }
         val shape = NativeFongMiRoute.routeShape(raw, localProxy)
-        if (shape.endsWith("_PROXY_SUFFIX") || shape == "ENCODED")
+        if (shape.endsWith("_PROXY_SUFFIX") || shape == "ENCODED" || shape.endsWith("_UNSET_PROXY") ||
+            shape.endsWith("_PLACEHOLDER_PROXY") || shape.startsWith("ARRAY_"))
             SpiderPlaybackEvidence.routeShape("BOUND_$shape")
         val resolved = PlaybackDiagnosticSession.stage("SPIDER", "PARSE_JOB") { FongMiParsePlayback.resolve(
                 context = context,

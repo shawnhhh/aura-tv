@@ -234,8 +234,9 @@ public final class NativeFongMiRoute {
                     root.put("format", "m3u8");
                 root.put("url", next);
             } else if (data instanceof JSONArray) {
-                JSONArray all = (JSONArray) data;
-                if (all.length() == 0 || all.length() > 32) return null;
+                JSONArray all = addressList((JSONArray) data);
+                if (all == null) return null;
+                root.put("url", all);
                 boolean captionPending = false;
                 for (int i = 0; i < all.length(); i++) {
                     Object entry = all.opt(i);
@@ -286,6 +287,48 @@ public final class NativeFongMiRoute {
         }
     }
 
+    // FongMi's UrlAdapter reads a flat name/value array. Normalize only
+    // unambiguous name/value pairs before checking every URL in original order.
+    // Never drop a rejected entry and silently switch quality or credentials.
+    private static JSONArray addressList(JSONArray input) throws org.json.JSONException {
+        if (input.length() == 0 || input.length() > 32) return null;
+        JSONArray result = new JSONArray();
+        boolean objects = input.opt(0) instanceof JSONObject;
+        for (int i = 0; i < input.length(); ++i) {
+            Object item = input.opt(i);
+            if (objects) {
+                if (!(item instanceof JSONObject) || input.length() > 16) return null;
+                JSONObject row = (JSONObject) item;
+                String key = row.has("v") ? "v" : "url";
+                String name = "v".equals(key) ? "n" : "name";
+                if (!(row.opt(key) instanceof String) || row.length() != (row.has(name) ? 2 : 1))
+                    return null; // includes per-entry headers or competing address keys
+                if (row.has(name) && !(row.opt(name) instanceof String || row.opt(name) instanceof Number))
+                    return null;
+                String label = row.optString(name, "").trim();
+                if (!label.isEmpty()) {
+                    if (!validCaption(label)) return null;
+                    result.put(label);
+                }
+                String address = row.getString(key).trim();
+                if (!hasMediaScheme(address) && !encodedMedia(address) && !address.startsWith("//")) return null;
+                result.put(address);
+            } else if (item instanceof String || item instanceof Number) {
+                String value = String.valueOf(item).trim();
+                if (value.isEmpty() || item instanceof Number) {
+                    // Some legal pairs have an empty or numerical display name.
+                    if ((i & 1) != 0 || input.length() % 2 != 0 || !(input.opt(i + 1) instanceof String))
+                        return null;
+                    String next = input.getString(i + 1).trim();
+                    if (!hasMediaScheme(next) && !encodedMedia(next) && !next.startsWith("//")) return null;
+                    if (value.isEmpty()) continue;
+                }
+                result.put(value);
+            } else return null;
+        }
+        return result;
+    }
+
     // Quote only illegal literal query characters. Keep existing escapes, +, and
     // signed query order intact. Authority, fragments and percent errors remain strict.
     public static String escapeQuery(String value) {
@@ -333,6 +376,23 @@ public final class NativeFongMiRoute {
     public static String routeShape(String json, NativeFongMiProxy proxy) {
         try {
             Object raw = new JSONObject(json).opt("url");
+            if (raw instanceof JSONArray) {
+                JSONArray array = addressList((JSONArray) raw);
+                if (array == null) return "ARRAY_SHAPE";
+                boolean pending = false;
+                for (int i = 0; i < array.length(); i++) {
+                    String part = array.getString(i).trim();
+                    if (hasMediaScheme(part) || encodedMedia(part) || part.startsWith("//")) {
+                        pending = false;
+                        String shape = routeShape(new JSONObject().put("url", part).toString(), proxy);
+                        if (!"EXTERNAL".equals(shape)) return "ARRAY_" + shape;
+                    } else {
+                        if (pending || !validCaption(part)) return "ARRAY_ITEM";
+                        pending = true;
+                    }
+                }
+                return pending ? "ARRAY_UNPAIRED" : "ARRAY_EXTERNAL";
+            }
             if (!(raw instanceof String)) return "NON_STRING";
             String value = ((String) raw).trim();
             if (value.isEmpty()) return "EMPTY";
@@ -364,7 +424,13 @@ public final class NativeFongMiRoute {
                         if (colon > 0) {
                             String port = authorityText.substring(colon + 1);
                             if (port.isEmpty()) return "LOCAL_EMPTY_PORT";
-                            if (!port.matches("[0-9]+")) return "LOCAL_NON_DECIMAL_PORT";
+                            if (!port.matches("[0-9]+")) {
+                                String kind = "-1".equals(port) ? "UNSET" :
+                                    "port".equalsIgnoreCase(port) ? "PLACEHOLDER" : "NON_DECIMAL";
+                                String path = uri.getRawPath();
+                                return "LOCAL_" + kind + ("/proxy".equals(path) || proxyResource(path)
+                                    ? "_PROXY" : "_PORT");
+                            }
                             if (port.length() > 5 || Integer.parseInt(port) > 65535) return "LOCAL_PORT_RANGE";
                         }
                         return "LOCAL_INVALID_AUTHORITY";
@@ -429,10 +495,33 @@ public final class NativeFongMiRoute {
         catch (IllegalArgumentException badEncoding) { return value; }
     }
 
+    // A missing CatVod port can only represent a symbolic callback, never
+    // permission to guess a server or to reuse a stale listener. Restrict
+    // translation to the exact /proxy namespace and explicit callback arguments.
+    private static String symbolicProxy(String value) {
+        if (!value.regionMatches(true, 0, "http://", 0, 7)) return null;
+        int slash = value.indexOf('/', 7);
+        int q = value.indexOf('?');
+        if (slash < 0 || slash > 27 || q <= slash || value.indexOf('#') >= 0) return null;
+        String authority = value.substring(7, slash);
+        if (!authority.matches("(?i)(127[.]0[.]0[.]1|localhost):(-1|port)")) return null;
+        String path = value.substring(slash, q);
+        if (!"/proxy".equals(path) && !proxyResource(path)) return null;
+        String query = value.substring(q + 1);
+        Map<String,String> args = parse(query);
+        if (args == null || args.getOrDefault("do", "").isBlank() ||
+            args.containsKey("session") || args.containsKey("__herrin_media") ||
+            args.containsKey("__herrin_static")) return null;
+        return "proxy://?" + query;
+    }
+
     private static String mediaUrl(String source, String siteKey, NativeFongMiProxy proxy) {
         String value = unwrapMedia(source.trim());
         if (value.startsWith("//") && value.length() > 4) value = "https:" + value;
         if (!hasMediaScheme(value)) return null;
+        if (value.length() > MAX_URL || value.chars().anyMatch(Character::isISOControl)) return null;
+        String alias = symbolicProxy(value);
+        if (alias != null) return url(alias, siteKey, proxy);
         String normalized = url(value, siteKey, proxy);
         if (normalized != null || !value.regionMatches(true, 0, "http://", 0, 7)) return normalized;
         // Only a playerContent URL can mint a route. Never reinterpret a denied

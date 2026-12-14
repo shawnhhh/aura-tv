@@ -563,7 +563,6 @@ private fun Herrin(startup: StartupPresentation) {
     var pendingLiveSearchFocus by remember { mutableStateOf(false) }
     val prefs = remember(startup.preferences) { requireNotNull(startup.preferences) }
     val uiScope = rememberCoroutineScope()
-    val resolutionCache = remember { PlaybackResolutionCache() }
     var lanConfigOpen by remember { mutableStateOf(false) }
     val phoneLifetime = remember { LanConfigLifetime() }
     val phoneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -1380,6 +1379,8 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     val playbackDiagnosticId = remember(screen, filmId, episode, line, playerRetryEpoch) { PlaybackDiagnosticSession.newId() }
+    // A CDN URL may be single-use. Coalesce recompositions only inside one explicit play.
+    val resolutionCache = remember(playbackDiagnosticId) { PlaybackResolutionCache() }
     val activePlaybackId by rememberUpdatedState(playbackDiagnosticId)
     var playbackSelectionParent by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(screen, playbackDiagnosticId) {
@@ -2983,6 +2984,9 @@ private fun Herrin(startup: StartupPresentation) {
                 )
             } else null
             val cachedReady = cacheKey?.let { resolutionCache.get(it) }
+            if (cacheKey != null) RuntimeDiagnostics.record("PLAYBACK",
+                if (cachedReady == null) "SELECTION_FRESH_RESOLVE" else "SELECTION_REUSE",
+                session = diagnosticSession)
             val parsed = if (cachedReady != null) {
                 PlaybackResult.Ready(cachedReady)
             } else {

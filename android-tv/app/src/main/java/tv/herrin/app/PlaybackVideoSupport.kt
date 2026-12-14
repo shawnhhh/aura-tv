@@ -30,6 +30,13 @@ internal object PlaybackVideoSupport {
         else -> "此"
     }
 
+    fun missingNotice(mime: String?, codecs: String?, protected: Boolean): String = when {
+        protected -> "受保护的视频轨无法播放"
+        mime == MimeTypes.VIDEO_DOLBY_VISION && profile(codecs).lowercase().substringBeforeLast('.') in
+            setOf("dvhe.05","dvhe.5","dvh1.05","dvh1.5") -> "设备无法播放杜比视界 Profile 5，请选择其他版本"
+        else -> "当前设备未能启用" + label(mime) + "视频轨"
+    }
+
     fun unselected(tracks: Tracks): Format? {
         if (!tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) || tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) return null
         return tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }?.getTrackFormat(0)

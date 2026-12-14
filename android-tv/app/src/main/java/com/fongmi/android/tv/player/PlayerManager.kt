@@ -59,8 +59,22 @@ class PlayerManager(
 
     class LoadingDeadline : java.util.concurrent.TimeoutException()
 
-    private val timeout = Runnable {
-        if (!released && player.playbackState == Player.STATE_BUFFERING) {
+    private val progress = VideoBufferProgress()
+    private fun armLoadingDeadline() {
+        handler.removeCallbacks(timeout)
+        progress.begin(player.totalBufferedDuration)
+        handler.postDelayed(timeout, timeoutMs)
+    }
+    private val timeout = object : Runnable {
+        override fun run() {
+            if (released || !player.playWhenReady || player.playbackState != Player.STATE_BUFFERING) return
+            if (timeoutMs == 15_000L && progress.takeExtension(player.totalBufferedDuration)) {
+                // Keep the same request and decoder. A late track or a frame can
+                // arrive just before the first deadline on a slow range server.
+                onDiagnostic?.invoke("BUFFER_PROGRESS_GRACE", "MS=15000")
+                handler.postDelayed(this, timeoutMs)
+                return
+            }
             player.stop()
             val error = PlaybackException("Playback loading deadline",
                 LoadingDeadline(), PlaybackException.ERROR_CODE_TIMEOUT)
@@ -126,7 +140,7 @@ class PlayerManager(
             onDiagnostic?.invoke("PLAYBACK_STATE", "STATE=$state")
             handler.removeCallbacks(timeout)
             if (state == Player.STATE_BUFFERING && player.playWhenReady)
-                handler.postDelayed(timeout, timeoutMs)
+                armLoadingDeadline()
             if (state == Player.STATE_READY && abs(requestedSpeed - 1.0f) > 0.01f &&
                 abs(player.playbackParameters.speed - requestedSpeed) > 0.01f &&
                 player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
@@ -136,16 +150,20 @@ class PlayerManager(
         override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
             if (!ready) handler.removeCallbacks(timeout)
             else if (player.playbackState == Player.STATE_BUFFERING) {
-                handler.removeCallbacks(timeout); handler.postDelayed(timeout, timeoutMs)
+                armLoadingDeadline()
             }
         }
         override fun onVideoSizeChanged(size: VideoSize) { videoSize = size }
         override fun onTracksChanged(value: Tracks) {
             tracks = value
+            if (value.isTypeSelected(C.TRACK_TYPE_VIDEO)) progress.videoSelected()
             if (!value.isEmpty) restoreTrackSelection()
             onDiagnostic?.invoke("TRACKS_CHANGED", "AUDIO=${if (value.isTypeSelected(C.TRACK_TYPE_AUDIO)) 1 else 0}")
         }
-        override fun onRenderedFirstFrame() { onDiagnostic?.invoke("FIRST_FRAME", "") }
+        override fun onRenderedFirstFrame() {
+            progress.frame()
+            onDiagnostic?.invoke("FIRST_FRAME", "")
+        }
         override fun onPlayerError(error: PlaybackException) {
             lastError = error; handler.removeCallbacks(timeout)
         }
@@ -179,8 +197,7 @@ class PlayerManager(
         // Upstream startMediaItem arms every attempt, including replacement
         // while STATE_BUFFERING itself does not change.
         if (player.playbackState == Player.STATE_BUFFERING) {
-            handler.removeCallbacks(this.timeout)
-            handler.postDelayed(this.timeout, timeoutMs)
+            armLoadingDeadline()
         }
     }
 
@@ -382,5 +399,28 @@ class PlayerManager(
         player.stop()
         player.release()
         spec = null
+    }
+}
+
+/** One grace interval per buffering period. No timer refresh from periodic callbacks. */
+internal class VideoBufferProgress {
+    private var baseline = 0L
+    private var selected = false
+    private var rendered = false
+    private var extended = false
+
+    fun begin(bufferedMs: Long) {
+        baseline = bufferedMs.coerceAtLeast(0)
+        selected = false
+        rendered = false
+        extended = false
+    }
+    fun videoSelected() { selected = true }
+    fun frame() { rendered = true }
+
+    fun takeExtension(bufferedMs: Long): Boolean {
+        if (extended || !(selected || rendered || bufferedMs - baseline >= 500L)) return false
+        extended = true
+        return true
     }
 }

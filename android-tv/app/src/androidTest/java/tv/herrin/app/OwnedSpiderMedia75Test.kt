@@ -81,6 +81,19 @@ class OwnedSpiderMedia75Test {
                     host.renewPlaybackCapability()
                     assertNull(NativeFongMiRoute.url(segment,"fixture",host))
                     assertEquals(NativeFongMiRoute.Health.HTTP_403,NativeFongMiRoute.probe(bound,"fixture"))
+                    val replay = requireNotNull(bind(raw))
+                    assertNotEquals(bound, replay)
+                    server.enqueue(MockResponse().setBody("replay"))
+                    assertEquals("replay", URL(replay).readText())
+                    assertNull(bind(raw, "different"))
+                    MockWebServer().use { ambiguous ->
+                        relay.capture("fixture") {
+                            SpiderOwnedMedia.concurrentSearch { ambiguous.start(InetAddress.getByName("127.0.0.1"), 0) }
+                        }
+                        assertNull(bind("http://127.0.0.1:" + ambiguous.port + "/private.mp4"))
+                        assertTrue("LISTENER_UNATTRIBUTED" in codes)
+                        assertEquals(0, ambiguous.requestCount)
+                    }
                 }
             }
         }
