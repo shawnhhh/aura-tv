@@ -23,13 +23,13 @@ jobs:
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: ${{ contains(github.event.head_commit.message, '[api28]') && 28 || 30 }}
-      test_classes: tv.herrin.app.DecoderMatrix78Test,tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.MinimalPlayerGeometryTest#openSubtitlePanelKeepsVideoRunningAndTransportHidesAfterClosing,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
+      test_classes: tv.herrin.app.DecoderMatrix78Test,tv.herrin.app.HevcMain10PlaybackTest,tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.MinimalPlayerGeometryTest#openSubtitlePanelKeepsVideoRunningAndTransportHidesAfterClosing,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
   diagnostic-api28:
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
     uses: ./.github/workflows/herrin-diagnostic-zip.yml
     with:
       api_level: 28
-      test_classes: tv.herrin.app.DecoderMatrix78Test,tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
+      test_classes: tv.herrin.app.DecoderMatrix78Test,tv.herrin.app.HevcMain10PlaybackTest,tv.herrin.app.PhoneDiagnosticExportTest,tv.herrin.app.AddressAndSubtitle74Test,tv.herrin.app.OwnedSpiderMedia75Test,tv.herrin.app.SubtitleMemory75Test,tv.herrin.app.HerrinDiscoveryPersistenceTest#workerDeathIsRetriedAcrossReopenWhileNormalEmptyStaysCached
   diagnostic-api34:
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && contains(github.event.head_commit.message, '[device-audit]')
     uses: ./.github/workflows/herrin-diagnostic-zip.yml

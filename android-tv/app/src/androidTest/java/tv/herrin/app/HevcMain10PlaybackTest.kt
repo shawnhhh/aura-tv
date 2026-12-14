@@ -35,6 +35,7 @@ class HevcMain10PlaybackTest {
                 var frames = 0
                 var error: String? = null
                 var videoSupported = false
+                var firstFrame = false
                 var selectedAudio: String? = null
                 val formats = linkedMapOf<String, Int>()
                 withTimeout(20_000L) {
@@ -43,6 +44,7 @@ class HevcMain10PlaybackTest {
                             if (activity.createdPlayers.isNotEmpty()) {
                                 val player = activity.player
                                 frames = activity.renderedVideoFrames()
+                                firstFrame = player in activity.firstFramePlayers
                                 error = player.playerError?.errorCodeName
                                 player.currentTracks.groups.forEach { group ->
                                     repeat(group.length) { i ->
@@ -56,19 +58,20 @@ class HevcMain10PlaybackTest {
                                 }
                             }
                         }
-                        if (frames < 4 && error == null && (decoder != null || formats.size < 3))
-                            delay(60)
-                        else break
+                        // MediaCodecList only sees platform decoders. The bundled renderer
+                        // can take the track after the platform rejects its Main 10 profile.
+                        if (error != null || (frames >= 4 && firstFrame && selectedAudio != null)) break
+                        delay(60)
                     } while (true)
                 }
                 assertTrue(MimeTypes.VIDEO_H265 in formats)
                 assertEquals(6, formats[MimeTypes.AUDIO_DTS] ?: -1)
                 assertEquals(2, formats[MimeTypes.AUDIO_AAC] ?: -1)
-                if (decoder != null || videoSupported) {
-                    assertNull(error)
-                    assertTrue("Advertised HEVC decoder must render real frames", frames >= 4)
-                    assertTrue(selectedAudio == MimeTypes.AUDIO_DTS || selectedAudio == MimeTypes.AUDIO_AAC)
-                }
+                assertNull(error)
+                assertTrue("Missing HEVC Main 10 renderer", videoSupported)
+                assertTrue("Expected a first frame from the current player", firstFrame)
+                assertTrue("HEVC Main 10 must render real frames", frames >= 4)
+                assertTrue(selectedAudio == MimeTypes.AUDIO_DTS || selectedAudio == MimeTypes.AUDIO_AAC)
                 android.util.Log.i("HerrinFixtureAudit", "main10_mkv_formats=3 decoder_available=${decoder != null} " +
                     "renderer_supported=$videoSupported frames=$frames selected_audio=$selectedAudio")
             }
