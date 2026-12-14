@@ -241,14 +241,36 @@ public final class Driver extends Instrumentation {
         focused("episode-2");
         sendKeyDownUpSync(KEYCODE_DPAD_CENTER);
         node("player-root-focus");
-        await("render",45,() -> {
-            sleep(500);
-            return post("/diagnostics/view",new JSONObject()).toString().contains("FIRST_VIDEO_FRAME");
+        String[] firstSession = {""};
+        await("render",45,() -> !(firstSession[0] = videoSession()).isEmpty());
+        // Two physical Back presses exit the current player. Play the exact
+        // same focused card and require a decoded frame in a different session.
+        sendKeyDownUpSync(KEYCODE_BACK);
+        sleep(360);
+        sendKeyDownUpSync(KEYCODE_BACK);
+        focused("episode-2");
+        step("same-version-replay");
+        sendKeyDownUpSync(KEYCODE_DPAD_CENTER);
+        node("player-root-focus");
+        await("replay-render",45,() -> {
+            String current = videoSession();
+            return !current.isEmpty() && !current.equals(firstSession[0]);
         });
+    }
+    private String videoSession() throws Exception {
+        sleep(500);
+        JSONArray events = post("/diagnostics/view", new JSONObject().put("query","FIRST_VIDEO_FRAME"))
+            .getJSONArray("events");
+        for (int i=0; i<events.length(); ++i) {
+            JSONObject event = events.getJSONObject(i);
+            if ("FIRST_VIDEO_FRAME".equals(event.optString("event"))) return event.optString("session");
+        }
+        return "";
     }
     private void inspect(String rows) throws Exception {
         int releases=0, cancels=0, first=0;
         boolean callback400 = false;
+        Set<String> renderedSessions = new HashSet<>();
         boolean resumedFrame = false, pausedFrame = false;
         Map<Long,Integer> playback = new HashMap<>();
         long gaps=0, startBuffer=0, bufferChanges=0;
@@ -257,6 +279,8 @@ public final class Driver extends Instrumentation {
             JSONObject e = new JSONObject(row);
             String kind = e.optString("event");
             seen.add(kind);
+            if ("FIRST_VIDEO_FRAME".equals(kind) && !e.optString("session").isEmpty())
+                renderedSessions.add(e.getString("session"));
             if ("MEDIA_HTTP_CALLBACK".equals(kind) && e.getJSONObject("fields").getInt("STATUS")==400)
                 callback400 = true;
             if (kind.equals("SEEK_FIRST_FRAME")) {
@@ -300,6 +324,8 @@ public final class Driver extends Instrumentation {
         check(startBuffer + bufferChanges > 0);
         step("verify-proxy");
         check(callback400);
+        trace.append(" replay-sessions=").append(renderedSessions.size());
+        check(renderedSessions.size() >= 2);
         for (String name : new String[]{"FIRST_VIDEO_FRAME","SUBTITLE_OUTPUT","SUBTITLE_OFFSET","PLAYBACK_ERROR",
             uhd ? "ADDRESS_BOUND_ACTIVE_PROXY_SUFFIX" : "ADDRESS_LISTENER_BOUND"}) {
             step("check-" + name);

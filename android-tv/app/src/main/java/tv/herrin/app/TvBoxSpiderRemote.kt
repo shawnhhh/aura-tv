@@ -280,7 +280,7 @@ class TvBoxSpiderService : Service() {
     private data class ConcurrentSearchJob(
         val reply: Messenger,
         val future: java.util.concurrent.Future<*>,
-        val finished: java.util.concurrent.atomic.AtomicBoolean
+        val lifetime: SpiderSearchRun
     )
     private val concurrentJobs = java.util.concurrent.ConcurrentHashMap<Int, ConcurrentSearchJob>()
     @Volatile private var activeOperation = -1
@@ -304,17 +304,18 @@ class TvBoxSpiderService : Service() {
         if (message.what == SpiderIpc.CANCEL_REQUEST) {
             val concurrent = concurrentJobs[message.arg1]
             if (concurrent != null && concurrent.reply == message.replyTo) {
+                concurrent.lifetime.cancelQueued()
                 concurrent.future.cancel(true)
                 operations[message.arg1]?.cancel()
                 val replyTarget = message.replyTo
                 val cancelId = message.arg1
-                if (concurrent.finished.get()) {
+                if (concurrent.lifetime.done()) {
                     runCatching { replyTarget?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
                         arg1 = cancelId; arg2 = 0
                     }) }
                 } else {
                     watchdog.schedule({
-                        val stillHung = !concurrent.finished.get()
+                        val stillHung = !concurrent.lifetime.done()
                         if (stillHung) {
                             retiring = true
                             SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
@@ -382,7 +383,7 @@ class TvBoxSpiderService : Service() {
                     val (site, keyword) = parsed
                     val softLimitMs = if (operationBudget in 3_000L..30_000L) minOf(operationBudget - 1_500L, 5_500L) else operationBudget
                     val task = scope.launch(PlaybackDiagnosticSession.context(message.data.getString("diagnosticSession").orEmpty()), start = CoroutineStart.LAZY) {
-                        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                        val lifetime = SpiderSearchRun()
                         var futureRef: java.util.concurrent.Future<SpiderResult<TvBoxSpiderWorker.SearchExecutionResult>>? = null
                         val response = try {
                             if (retiring) SpiderIpc.error("Spider 会话正在回收")
@@ -393,14 +394,15 @@ class TvBoxSpiderService : Service() {
                                     try {
                                         runtimeRwLock.readLock().lockInterruptibly()
                                         readLocked = true
+                                        if (!lifetime.begin()) return@submit SpiderResult.Failure("检索已取消")
                                         worker.searchWarmSiteBlocking(site, keyword)
                                     } finally {
                                         if (readLocked) runtimeRwLock.readLock().unlock()
-                                        finished.set(true)
+                                        lifetime.finish()
                                     }
                                 }
                                 futureRef = future
-                                concurrentJobs[id] = ConcurrentSearchJob(reply, future, finished)
+                                concurrentJobs[id] = ConcurrentSearchJob(reply, future, lifetime)
                                 try {
                                     when (val result = future.get(softLimitMs, TimeUnit.MILLISECONDS)) {
                                         is SpiderResult.Ready -> JSONObject().put("ok", true)
@@ -414,20 +416,22 @@ class TvBoxSpiderService : Service() {
                                         is SpiderResult.Failure -> SpiderIpc.error(result.message)
                                     }
                                 } catch (_: java.util.concurrent.TimeoutException) {
+                                    lifetime.cancelQueued()
                                     future.cancel(true)
-                                    SpiderIpc.error("站点搜索超时")
+                                    SpiderIpc.error("站点搜索超时").put("searchTimeout", true)
                                 } catch (e: java.util.concurrent.ExecutionException) {
                                     SpiderIpc.error(SpiderFailureDetails.message(e.cause ?: e))
                                 }
                             }
                         } catch (cancelled: CancellationException) {
+                            lifetime.cancelQueued()
                             futureRef?.cancel(true)
                             throw cancelled
                         } catch (e: Exception) {
                             SpiderFailureTrace.record(applicationContext, e)
                             SpiderIpc.error(SpiderFailureDetails.message(e))
                         } finally {
-                            if (futureRef == null) finished.set(true)
+                            if (futureRef == null) lifetime.cancelQueued()
                             concurrentJobs.remove(id)
                         }
                         val bounded = if (retiring) SpiderIpc.error("授权已取消，请重试。")
@@ -516,15 +520,9 @@ class TvBoxSpiderService : Service() {
                                         request.optJSONArray("playbackParsers")))
                                 val secret = request.getString("originSecret")
                                 require(secret.matches(Regex("[a-f0-9-]{36}"))) { "Spider 授权会话无效" }
-                                var writeLocked = false
-                                val result = try {
-                                    runtimeRwLock.writeLock().lockInterruptibly()
-                                    writeLocked = true
-                                    worker.browse(site, warehouse, secret,
-                                        loadHome = !request.optBoolean("searchOnly"))
-                                } finally {
-                                    if (writeLocked) runtimeRwLock.writeLock().unlock()
-                                }
+                                val access = SpiderActivationAccess(runtimeRwLock)
+                                val result = worker.browse(site, warehouse, secret,
+                                    loadHome = !request.optBoolean("searchOnly"), access = access)
                                 when (result) {
                                     is SpiderResult.Ready -> JSONObject().put("ok", true)
                                         .put("films", JSONArray().apply {
@@ -532,7 +530,7 @@ class TvBoxSpiderService : Service() {
                                         })
                                     is SpiderResult.Failure -> SpiderIpc.error(result.message)
                                         .put("bootFault",result.bootFault?.name)
-                                }
+                                }.put("lockMs",access.waitMs).put("sibling",access.shared)
                             }
                             SpiderIpc.SEARCH -> {
                                 SpiderStartupTrace.mark(applicationContext,SpiderStartupTrace.Stage.SEARCH)
@@ -1269,6 +1267,13 @@ internal class TvBoxSpiderBridge(context: Context) {
             "MS=" + ((System.nanoTime()-diagnosticStart)/1_000_000).coerceAtMost(99999))
         require(response.length <= SpiderIpc.MAX_RESPONSE_CHARS) { "Spider 返回内容超过进程通信限制" }
         val result = withContext(Dispatchers.Default){JSONObject(response)}
+        if (operation == SpiderIpc.BROWSE && result.has("lockMs")) {
+            val wait = result.optLong("lockMs").coerceIn(0, 150_000)
+            if (wait >= 250L || result.optBoolean("sibling")) RuntimeDiagnostics.record("DETAIL",
+                "NODE_RUNTIME_ACCESS", "WAIT_MS" to wait, "SHARED" to if (result.optBoolean("sibling")) 1L else 0L)
+        } else if (operation == SpiderIpc.SEARCH && result.optBoolean("searchTimeout")) {
+            RuntimeDiagnostics.record("DETAIL", "NODE_SEARCH_DEADLINE")
+        }
         if (operation == SpiderIpc.PLAY) {
             val evidence = result.optJSONArray("playbackEvidence")
             if (!result.optBoolean("ok") && (evidence == null || evidence.length() == 0))

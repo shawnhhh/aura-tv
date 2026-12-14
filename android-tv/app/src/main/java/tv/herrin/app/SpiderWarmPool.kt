@@ -57,6 +57,15 @@ internal class SpiderWarmPool(private val maxEntries: Int = MAX_SLOTS) {
     fun findBySite(siteKey: String, originSecret: String): SiteSlot? =
         entries.values.firstOrNull { it.site.key == siteKey && it.key.originSecret == originSecret }
 
+    // No existing Spider, native runtime or listener may be replaced while
+    // a search holds a reference to a slot. Different JARs stay exclusive.
+    @Synchronized
+    fun permitsSibling(site: TvBoxSite, jar: String, grant: String, proxy: NativeFongMiProxy): Boolean =
+        entries.isNotEmpty() && entries.size < maxEntries && entries.values.all {
+            it.jar == jar && it.key.originSecret == grant && it.proxy === proxy && it.loader != null &&
+                it.site.key != site.key && it.site.spiderApi != site.spiderApi
+        }
+
     @Synchronized
     fun loadedJar(jar: String, grant: String): SiteSlot? = entries.values.lastOrNull {
         it.jar == jar && it.key.originSecret == grant && it.loader != null && it.proxy.port() > 0

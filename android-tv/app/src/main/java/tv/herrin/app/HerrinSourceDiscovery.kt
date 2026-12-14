@@ -368,8 +368,12 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {
+                    val reason = failure as? SourceCandidateFailure
                     RuntimeDiagnostics.record("DETAIL", "NODE_LAYOUT_FAILED",
-                        "MS" to (System.nanoTime() - started) / 1_000_000, identity = node.id, error = failure)
+                        "MS" to (System.nanoTime() - started) / 1_000_000,
+                        "WORKER_LOST" to if (reason?.workerLost == true) 1L else 0L,
+                        identity = node.id, error = failure,
+                        evidence = reason?.let { org.json.JSONObject().put("stage", it.stage.name).put("code", it.outcome.name) })
                     // Failure is terminal for this pass, but not a complete
                     // node layout. Keep it hidden until explicit node retry.
                     mutations.withLock {

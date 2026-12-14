@@ -753,11 +753,29 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     }
 
     suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single,
-            originSecret: String = localOriginSecret, loadHome: Boolean = true): SpiderResult<List<Film>> {
+            originSecret: String = localOriginSecret, loadHome: Boolean = true,
+            access: SpiderActivationAccess? = null): SpiderResult<List<Film>> {
         // Capture before dispatching to IO: a queued old browse cannot reopen
         // the worker after close. A fresh explicit browse receives a new epoch.
         val invocation = synchronized(lifecycle) { epoch }
-        return attempt(boot = true) { browseInSession(invocation, site, config, originSecret, loadHome) }
+        return attempt(boot = true) {
+            fun load() = browseInSession(invocation, site, config, originSecret, loadHome)
+            if (access == null) load() else {
+                // Hold the JVM lock entirely on this interruptible worker thread.
+                // The service mutex still serializes every BROWSE/DETAILS/PLAY.
+                val append = !loadHome && synchronized(lifecycle) {
+                    val runtime = jarRuntime ?: return@synchronized false
+                    val proxy = runtime.sharedProxy ?: return@synchronized false
+                    val jar = site.jar ?: config.spiderJar ?: return@synchronized false
+                    site.spiderApi != null && site.scriptApi == null && site.key.isNotBlank() &&
+                        runtime.jar == jar && runtime.secret == originSecret && activeGrant == originSecret &&
+                        runtime.loader === activeDexLoader && activeNativeProxy === proxy &&
+                        proxy.isAlive && proxy.port() > 0 && !proxy.hasSite(site.key) &&
+                        warmPool.permitsSibling(site, jar, originSecret, proxy)
+                }
+                access.run(append, ::load)
+            }
+        }
     }
 
     private fun browseInSession(invocation: Long, site: TvBoxSite,

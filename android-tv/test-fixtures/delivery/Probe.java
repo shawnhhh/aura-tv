@@ -28,8 +28,9 @@ public final class Probe extends Spider {
         String query = "do=jar&siteKey=" + siteKey + "&part=";
         JSONObject track = new JSONObject().put("format","vtt").put("lang","zh").put("flag",1)
             .put("name","Controlled").put("url","proxy://" + query + "captions.vtt");
-        // First test the canonical alias and then a site-owned /proxy resource.
-        String prefix = "proxy://";
+        // Exercise a symbolic CatVod callback, an independently bound listener
+        // or /proxy resource, plus the canonical subtitle alias.
+        String prefix = "http://127.0.0.1:-1/proxy?";
         if ("play".equals(id)) {
             String active = (String) Class.forName("com.github.catvod.Proxy")
                 .getMethod("getUrl", boolean.class).invoke(null, true);
@@ -38,7 +39,7 @@ public final class Probe extends Spider {
         String url = prefix + query + id + "&signed=a%2Bb%3Dc%26d";
         if ("play".equals(id) && !new File(dir,"probe-uhd").exists()) url = listen();
         return new JSONObject().put("parse",0).put("format","mp4")
-            .put("url",url)
+            .put("url","fail".equals(id) ? new JSONArray().put("").put(url) : (Object)url)
             .put("subs",new JSONArray().put(track)).toString();
     }
     // Exercise an actual JAR-owned media service on an unrelated, ephemeral port.

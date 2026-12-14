@@ -69,10 +69,31 @@ class P0SpiderDeadlineRecoveryTest {
         val config=TvBoxConfig.Single(listOf(site),emptyList(),true,spiderJar=jar)
         val worker=TvBoxSpiderWorker(context)
         try{
-            val activated=worker.browse(site,config,loadHome=false) as SpiderResult.Ready
+            val runtime = java.util.concurrent.locks.ReentrantReadWriteLock(true)
+            val first = SpiderActivationAccess(runtime)
+            val activated=worker.browse(site,config,loadHome=false,access=first) as SpiderResult.Ready
+            assertFalse(first.shared)
             assertTrue(activated.value.isEmpty());assertEquals(0,(state["homes"] as AtomicInteger).get())
             val found=worker.search(site,"Original synthetic fixture") as SpiderResult.Ready
             assertEquals(1,found.value.size)
+            assertTrue(worker.details(found.value.single()) is SpiderResult.Ready)
+            val sibling = site.copy(key = "p0-sibling", spiderApi = "csp_Sibling")
+            val both = config.copy(sites = listOf(site, sibling))
+            val access = SpiderActivationAccess(runtime)
+            // Hold the same read lock a slow in-flight search would own.
+            runtime.readLock().lock()
+            try {
+                val added = withTimeout(5_000) { worker.browse(sibling,both,loadHome=false,access=access) }
+                assertTrue(added is SpiderResult.Ready)
+                assertTrue(access.shared)
+                val other = worker.searchWarmSiteBlocking(sibling, "Synthetic sibling") as SpiderResult.Ready
+                assertEquals("sibling",other.value.films.single().spiderVodId)
+                val original = worker.searchWarmSiteBlocking(site, "Original synthetic fixture") as SpiderResult.Ready
+                assertEquals("fixture",original.value.films.single().spiderVodId)
+            } finally { runtime.readLock().unlock() }
+            val reselect = SpiderActivationAccess(runtime)
+            assertTrue(worker.browse(site,both,loadHome=false,access=reselect) is SpiderResult.Ready)
+            assertFalse(reselect.shared)
             assertTrue(worker.details(found.value.single()) is SpiderResult.Ready)
         }finally{worker.close();file.delete()}
     }
