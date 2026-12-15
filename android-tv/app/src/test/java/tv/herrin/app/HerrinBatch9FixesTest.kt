@@ -139,6 +139,18 @@ class HerrinBatch9FixesTest {
         val enOnlyEp5 = zhOnlyEp5.copy(id = "xl:5", language = "en")
         assertEquals(zhOnlyEp5, pref.match(release, listOf(enOnlyEp5, zhOnlyEp5), null))
         assertNull(pref.match(release, listOf(enOnlyEp5), null))
+
+        // User-confirmed alias family (e.g. SubtitleMemory75Test "Test Show" + "Other.Release.S01E01.WEB-DL")
+        // must still continue across episodes when family matches, while unrelated shows stay rejected.
+        val aliasEp1 = "Other.Release.S01E01.WEB-DL"
+        val aliasPref = SubtitleMemory.Online("xl", "zh", "", SubtitleEpisode.family(aliasEp1))
+        val aliasRelease = SubtitleRelease("Test Show", "", "", null, null, 1, 2, null, null)
+        val aliasEp2 = OnlineSubtitleCandidate("xl:test2", "Other.Release.S01E02.WEB-DL", "zh", "srt",
+            "https://example.org/test.srt", "fixture", selectedSeason = 1, selectedEpisode = 2)
+        val unrelatedEp2 = OnlineSubtitleCandidate("xl:bad2", "Unrelated.Show.S01E02.WEB-DL", "zh", "srt",
+            "https://example.org/bad.srt", "fixture", selectedSeason = 1, selectedEpisode = 2)
+        assertEquals(aliasEp2, aliasPref.match(aliasRelease, listOf(unrelatedEp2, aliasEp2), null))
+        assertNull(aliasPref.match(aliasRelease, listOf(unrelatedEp2), null))
     }
 
     @Test

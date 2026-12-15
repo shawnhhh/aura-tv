@@ -44,9 +44,10 @@ internal class SubtitleMemory(context: Context, media: PlaybackMedia) {
                 if (last != null) languages.firstOrNull { SubtitleKey.digest(it.id) == last }?.let {
                     return decision(Reason.SAVED, it)
                 }
-                same.filter { it.second.conflicts == 0 }.maxByOrNull { it.second.score }?.let {
-                    return decision(Reason.FAMILY, it.first)
-                }
+                same.filter { (it.second.conflicts and SubtitleMatching.CONFLICT_WRONG_SHOW.inv()) == 0 }
+                    .maxByOrNull { it.second.score }?.let {
+                        return decision(Reason.FAMILY, it.first)
+                    }
                 // No release template in 0.4.75. An explicit title or TMDB identity
                 // can still confirm a non-conflicting episode on the saved service.
                 evaluated.filter { (_, result) ->
