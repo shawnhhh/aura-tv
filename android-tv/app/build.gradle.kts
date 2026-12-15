@@ -49,9 +49,16 @@ android {
         minSdk = 26
         targetSdk = 35
         buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
-        versionCode = 82
-        versionName = "0.4.78-alpha"
+        versionCode = 83
+        versionName = "0.4.79-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    packaging {
+        jniLibs {
+            // Compress FFmpeg/NextLib .so payloads inside the APK instead of storing all 4 ABIs
+            // uncompressed (~30 MiB bloat), while preserving full ARM + x86 emulator parity.
+            useLegacyPackaging = true
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("main").java.srcDir("../vendor/nextlib-video/src")

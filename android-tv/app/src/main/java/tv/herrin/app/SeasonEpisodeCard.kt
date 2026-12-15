@@ -58,19 +58,31 @@ internal fun PlaybackOptionCard(
     val viewport = remember(density) { with(density) {
         android.util.Size(276.dp.roundToPx(), 156.dp.roundToPx())
     } }
-    var image by remember(still) { mutableStateOf<Bitmap?>(null) }
+    val initialExact = remember(still, viewport) {
+        still?.let { AuthorizedPosterCache(context).peekMemory(it, viewport = viewport) }
+    }
+    var image by remember(still, viewport) {
+        mutableStateOf(initialExact ?: backdrop?.takeIf { it != still }?.let {
+            AuthorizedPosterCache(context).peekMemory(it, viewport = viewport)
+        })
+    }
     LaunchedEffect(still, backdrop, viewport) {
-        image = still?.let { url ->
-            withContext(Dispatchers.IO) {
-                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
-                kotlinx.coroutines.runInterruptible {
-                    val cache = AuthorizedPosterCache(context)
-                    val cancelled = { task?.isActive == false }
-                    cache.load(url, cancelled = cancelled, viewport = viewport) ?: backdrop?.takeIf { it != url && !cancelled() }
+        if (still == null) { image = null; return@LaunchedEffect }
+        val cache = AuthorizedPosterCache(context)
+        cache.peekMemory(still, viewport = viewport)?.let {
+            image = it
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            kotlinx.coroutines.runInterruptible {
+                val cancelled = { task?.isActive == false }
+                cache.load(still, cancelled = cancelled, viewport = viewport)
+                    ?: backdrop?.takeIf { it != still && !cancelled() }
                         ?.let { cache.load(it, cancelled = cancelled, viewport = viewport) }
-                }
             }
         }
+        if (loaded != null) image = loaded
     }
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused && !reduced) 1.045f else 1f,

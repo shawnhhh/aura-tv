@@ -409,28 +409,35 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         }
         String preview = offset < count
             ? new String(first, offset, count - offset, StandardCharsets.UTF_8) : "";
-        boolean identifiedHls = preview.startsWith("#EXTM3U");
+        boolean identifiedHls = preview.startsWith("#EXTM3U") ||
+            preview.startsWith("#EXT-X-") || preview.startsWith("#EXTINF:") ||
+            (preview.startsWith("#") && preview.contains("\n#EXTM3U"));
+        boolean printableText = looksLikePrintableText(first, offset, count);
+        // Many Spider proxies label binary segments (encrypted TS, fake-PNG TS, mid-stream
+        // Range chunks, fMP4 fragments) with an m3u8 MIME type. Never buffer binary media
+        // into memory as a manifest — pass it directly to Media3.
+        if (!identifiedHls && !printableText) {
+            Object[] copy = response.clone();
+            copy[2] = probe;
+            return copy;
+        }
         String previewLower = preview.toLowerCase(java.util.Locale.ROOT);
         if (!declared && !identifiedHls) {
-            // Encrypted HLS segments or raw 16-byte AES keys can begin with '{' or '[' by chance.
-            // Only classify the response as a disguised text/JSON/HTML error if the peeked bytes
-            // actually look like printable text (no NUL or binary control bytes).
-            boolean printableText = looksLikePrintableText(first, offset, count);
-            boolean html = printableText && (previewLower.startsWith("<!doctype") || previewLower.startsWith("<html"));
-            boolean json = printableText && (preview.startsWith("{") || preview.startsWith("[")) &&
+            boolean html = previewLower.startsWith("<!doctype") || previewLower.startsWith("<html");
+            boolean json = (preview.startsWith("{") || preview.startsWith("[")) &&
                 (preview.contains("\"") || preview.contains(":"));
-            boolean xmlError = printableText && (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
+            boolean xmlError = (previewLower.startsWith("<error") || previewLower.startsWith("<?xml")) &&
                 !preview.contains("<MPD");
-            boolean textError = printableText && (previewLower.startsWith("forbidden") ||
+            boolean textError = previewLower.startsWith("forbidden") ||
                 previewLower.startsWith("access denied") ||
-                (previewLower.startsWith("error") && preview.length() < 256));
+                (previewLower.startsWith("error") && preview.length() < 256);
             if (html || json || xmlError || textError) {
                 probe.close();
                 diagnosticFailure(html ? "PROXY_BODY_HTML" : json ? "PROXY_BODY_JSON"
                     : xmlError ? "PROXY_BODY_XML_ERROR" : "PROXY_BODY_TEXT_ERROR");
                 throw new IOException("Proxy upstream returned non-media error payload");
             }
-            String singleRef = printableText ? NativeFongMiHls.singleReference(preview) : null;
+            String singleRef = NativeFongMiHls.singleReference(preview);
             if (singleRef == null || manifestResolver == null) {
                 Object[] copy = response.clone();
                 copy[2] = probe;
@@ -488,13 +495,20 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
     }
 
     private static boolean looksLikeBinaryContainer(byte[] bytes, int size) {
-        if (size >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') return true;
+        if (size >= 8 && ((bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') ||
+            (bytes[4] == 's' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') ||
+            (bytes[4] == 'm' && bytes[5] == 'o' && bytes[6] == 'o' && bytes[7] == 'f'))) return true;
         if (size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == (byte) 0xDF && bytes[3] == (byte) 0xA3) return true;
         if (size >= 189 && bytes[0] == 0x47 && bytes[188] == 0x47) return true;
         if (size >= 4 && bytes[0] == 'F' && bytes[1] == 'L' && bytes[2] == 'V') return true;
         if (size >= 4 && bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S') return true;
         if (size >= 4 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F') return true;
         if (size >= 3 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') return true;
+        // PNG/GIF/JPEG disguised TS segments and raw ADTS audio frames.
+        if (size >= 4 && bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') return true;
+        if (size >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') return true;
+        if (size >= 3 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8 && bytes[2] == (byte) 0xFF) return true;
+        if (size >= 2 && bytes[0] == (byte) 0xFF && (bytes[1] & 0xF6) == 0xF0) return true;
         return false;
     }
 

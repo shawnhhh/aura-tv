@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-15 [0.4.79-alpha / 83 · 播放稳定、插件 Toast 拦截、跨集字幕、预加载与瘦身](android-tv/docs/detail-player/PLAYBACK-0.4.79.md)。继承 5d9c085d。针对海信 VIDAA_TV 0.4.78 实机诊断包与截图 `IMG_6991.jpeg` 集中修复 7 项：新增宿主 `com.github.catvod.utils.Notify` 静默拦截插件「此資源失敗」Toast；`DETAILS`/`PLAY`/二维码弹窗加写锁隔离并发 `SEARCH` 并区分显式切站与后台 `searchOnly` 预热以消除 `ADDRESS_LISTENER_UNATTRIBUTED` 与误报会话过期；HLS 清单上限 4 MiB、误标二进制流式透传与 `VideoBufferProgress` 字节推进宽限；在线字幕按剧名词干稳定 `family`、过滤同语系错剧与互补中文回退；Spider 主站优先铺开+3 并发；独立 `BrowseAndEpisodePreload.kt` 与无锁 `peekMemory()` 实现四栏目与个人库分集剧照预加载；开启原生库压缩打包并产出电视精简包 `HERRIN-TV-perf-r8-arm`（约 15–16 MB）。全量 CI 验证中，TCL 与海信真机待验。
+
 > 2026-12-15 [0.4.78-alpha / 82 · 统一解码兼容性](android-tv/docs/detail-player/PLAYBACK-0.4.78.md)。继承 4ed50293。20aa430a 引入媒体级解码恢复，c32a39b5 让音视频共用 FFmpeg。交付 d1aa9e70，双包九组均有首帧和音频输出，受控 4K 和重播通过。[全量 Run](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938) JVM 963/963，TV 363/364。Maven 限流和多音轨 HEVC 测试提前结束导致原流水线失败，9f189041 [三系统定向验证](https://github.com/shawnhhh/aura-tv/actions/runs/49421089694) 68/68。与 0.4.72 同机对照首绘和连按均值较高，旧版签名不同。真实网盘、杜比视界、NAS、TCL 和海信待验。
 
 > 2026-12-14 [0.4.77-alpha / 81 · 海信日志、双包核验与真机复测](android-tv/docs/detail-player/PLAYBACK-0.4.77.md)。继承 1a54b10e。8f1d7be8 处理重播、代理及缓冲时限，7ce0401d 修复 WebDAV 首次建库。fc1625f2 处理新节点等待、取消误判并交付。[Run 49315947432](https://github.com/shawnhhh/aura-tv/actions/runs/49315947432) 首次电视作业受 Maven 429 影响，定向复测后全部通过。JVM 959/959，TV 352/352，双包四组小样和 4K 测试均有两次独立视频首帧。[相同设备对照](https://github.com/shawnhhh/aura-tv/actions/runs/49334663268)中连按时间波动，最终焦点均正确。旧版签名不同。真实网盘、家庭 NAS、TCL 及海信待复测。
@@ -21,9 +23,8 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
-- 交付源码 [d1aa9e7054703e9b45782c911ea53bd7fc09d3b5](https://github.com/shawnhhh/aura-tv/commit/d1aa9e7054703e9b45782c911ea53bd7fc09d3b5)，[Run 49418641938](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938)。后续测试、归档和对照不改变 APK。
-- 上轮交付源码 [fc1625f26992880f77d95540effd5cb8ed7079bb](https://github.com/shawnhhh/aura-tv/commit/fc1625f26992880f77d95540effd5cb8ed7079bb)，[Run 49315947432](https://github.com/shawnhhh/aura-tv/actions/runs/49315947432)。后续对照和文档不改变 APK。
-- 当前构建为 `versionCode = 82`，`versionName = "0.4.78-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
+- 上轮交付源码 [d1aa9e7054703e9b45782c911ea53bd7fc09d3b5](https://github.com/shawnhhh/aura-tv/commit/d1aa9e7054703e9b45782c911ea53bd7fc09d3b5)，[Run 49418641938](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938)。
+- 当前构建为 `versionCode = 83`，`versionName = "0.4.79-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
 

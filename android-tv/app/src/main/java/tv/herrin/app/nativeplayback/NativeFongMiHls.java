@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 
 /** Real HLS playlist URI conversion; never touches MP4/TS bytes. */
 public final class NativeFongMiHls {
-    public static final int MAX_MANIFEST_BYTES = 256 * 1024;
+    // 2-hour movies with 2-second signed CDN segments commonly exceed 256 KiB (up to ~1.5 MiB).
+    public static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final Pattern URI_ATTRIBUTE =
         Pattern.compile("URI=\"([^\"\\r\\n]{1,4096})\"");
 
@@ -38,6 +39,31 @@ public final class NativeFongMiHls {
         return "HLS_HEADER_INVALID";
     }
 
+    /** Returns a canonical playlist starting with #EXTM3U if the input is a valid HLS playlist
+     * (allowing leading comments or Spider playlists starting directly with #EXT-X- / #EXTINF:). */
+    public static String normalizeHeader(String playlist) {
+        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
+        String header = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
+        String trimmed = header.stripLeading();
+        if (trimmed.startsWith("#EXTM3U")) return trimmed;
+        if (trimmed.startsWith("#EXT-X-") || trimmed.startsWith("#EXTINF:")) {
+            return "#EXTM3U\n" + trimmed;
+        }
+        int headLimit = Math.min(trimmed.length(), 512);
+        String prefix = trimmed.substring(0, headLimit);
+        int marker = prefix.indexOf("\n#EXTM3U");
+        if (marker >= 0) {
+            String before = prefix.substring(0, marker);
+            boolean onlyComments = true;
+            for (String line : before.split("\n")) {
+                String t = line.trim();
+                if (!t.isEmpty() && !t.startsWith("#")) { onlyComments = false; break; }
+            }
+            if (onlyComments) return trimmed.substring(marker + 1);
+        }
+        return null;
+    }
+
     /** A callback may carry one media reference, never a multiline URL list. */
     public static String singleReference(String body) {
         if (body == null) return null;
@@ -54,10 +80,8 @@ public final class NativeFongMiHls {
 
     /** Only a fetched same-origin manifest has a trustworthy remote relative base. */
     public static String resolveReferences(String playlist, String source) {
-        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
-        String body = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
-        body = body.stripLeading();
-        if (!body.startsWith("#EXTM3U")) return null;
+        String body = normalizeHeader(playlist);
+        if (body == null) return null;
         final URI base;
         try { base = new URI(source); } catch (Exception ignored) { return null; }
         StringBuilder output = new StringBuilder();
@@ -104,9 +128,8 @@ public final class NativeFongMiHls {
 
     interface Reference { String bind(String original); }
     static String rewrite(String playlist, String siteKey, NativeFongMiProxy proxy, Reference mapper) {
-        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
-        String header = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
-        if (!header.stripLeading().startsWith("#EXTM3U")) return null;
+        String header = normalizeHeader(playlist);
+        if (header == null) return null;
         // Emit a canonical UTF-8 HLS header. A decoded U+FEFF BOM can make
         // Media3's HlsPlaylistParser reject otherwise valid Spider playlists.
         String[] lines = header.split("\n", -1);

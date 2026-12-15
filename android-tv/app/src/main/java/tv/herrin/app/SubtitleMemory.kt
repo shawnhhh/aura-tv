@@ -30,35 +30,48 @@ internal class SubtitleMemory(context: Context, media: PlaybackMedia) {
 
         fun decide(release: SubtitleRelease, items: List<OnlineSubtitleCandidate>, last: String?): Decision {
             val episodes = items.filter {
-                it.id.startsWith("$provider:") && it.markers().matches(release.season,release.episode)
+                it.id.startsWith("$provider:") && it.markers().matches(release.season, release.episode)
             }
-            val languages = episodes.filter { language == it.language }
-            val groups = languages.filter { group.isEmpty() || group == SubtitleMatching.groupKey(it.title) }
-            val evaluated = groups.map { it to SubtitleMatching.evaluate(release,it) }
-            val same = evaluated.filter { (candidate,_) ->
-                release.episode != null && family.isNotBlank() && family == candidate.family()
+            fun evaluateLanguage(langFilter: (String) -> Boolean): Decision {
+                val languages = episodes.filter { langFilter(it.language) }
+                val groups = languages.filter { group.isEmpty() || group == SubtitleMatching.groupKey(it.title) }
+                val evaluated = groups.map { it to SubtitleMatching.evaluate(release, it) }
+                val same = evaluated.filter { (candidate, _) ->
+                    release.episode != null && family.isNotBlank() && family == candidate.family()
+                }
+                fun decision(reason: Reason, item: OnlineSubtitleCandidate? = null) =
+                    Decision(item, reason, episodes.size, languages.size, groups.size, same.size)
+                if (last != null) languages.firstOrNull { SubtitleKey.digest(it.id) == last }?.let {
+                    return decision(Reason.SAVED, it)
+                }
+                same.filter { it.second.conflicts == 0 }.maxByOrNull { it.second.score }?.let {
+                    return decision(Reason.FAMILY, it.first)
+                }
+                // No release template in 0.4.75. An explicit title or TMDB identity
+                // can still confirm a non-conflicting episode on the saved service.
+                evaluated.filter { (_, result) ->
+                    result.precise || release.episode != null && result.evidence and 3 != 0 &&
+                        result.conflicts == 0 && language != "und"
+                }.maxByOrNull { it.second.score }?.let { return decision(Reason.TITLE, it.first) }
+                return decision(when {
+                    episodes.isEmpty() -> Reason.EMPTY
+                    languages.isEmpty() -> Reason.LANGUAGE
+                    groups.isEmpty() -> Reason.GROUP
+                    evaluated.all { it.second.conflicts != 0 } -> Reason.CONFLICT
+                    else -> Reason.UNCONFIRMED
+                })
             }
-            fun decision(reason: Reason, item: OnlineSubtitleCandidate? = null) =
-                Decision(item,reason,episodes.size,languages.size,groups.size,same.size)
-            if (last != null) languages.firstOrNull { SubtitleKey.digest(it.id) == last }?.let {
-                return decision(Reason.SAVED,it)
+            val exact = evaluateLanguage { it == language }
+            if (exact.candidate != null) return exact
+            // If user picked a Chinese subtitle (zh or zh-en) and the next episode from the same
+            // provider uses the complementary Chinese tag (e.g. zh instead of zh-en), accept a
+            // confirmed FAMILY/TITLE match on that same provider while never crossing to en/und.
+            if (language == "zh-en" || language == "zh") {
+                val complementary = if (language == "zh-en") "zh" else "zh-en"
+                val fallback = evaluateLanguage { it == complementary }
+                if (fallback.candidate != null) return fallback
             }
-            same.filter { it.second.conflicts == 0 }.maxByOrNull { it.second.score }?.let {
-                return decision(Reason.FAMILY,it.first)
-            }
-            // No release template in 0.4.75. An explicit title or TMDB identity
-            // can still confirm a non-conflicting episode on the saved service.
-            evaluated.filter { (_,result) ->
-                result.precise || release.episode != null && result.evidence and 3 != 0 &&
-                    result.conflicts == 0 && language != "und"
-            }.maxByOrNull { it.second.score }?.let { return decision(Reason.TITLE,it.first) }
-            return decision(when {
-                episodes.isEmpty() -> Reason.EMPTY
-                languages.isEmpty() -> Reason.LANGUAGE
-                groups.isEmpty() -> Reason.GROUP
-                evaluated.all { it.second.conflicts != 0 } -> Reason.CONFLICT
-                else -> Reason.UNCONFIRMED
-            })
+            return exact
         }
     }
 
@@ -91,9 +104,13 @@ internal class SubtitleMemory(context: Context, media: PlaybackMedia) {
         val provider = candidate.id.substringBefore(':')
         if (provider !in providers || !cacheName.matches(file.name) ||
             !candidate.language.matches(Regex("[a-z]{2,3}(-[a-z]{2,4})?"))) return
+        val family = candidate.family()
+        // When a release family signature exists, avoid hard-locking a brittle release-group tag
+        // so sibling episodes from the same series/channel without an identical -Group suffix still match.
+        val groupKey = if (family.isNotEmpty()) "" else SubtitleMatching.groupKey(candidate.title)
         val pref = restoring?.takeIf { it.family.isNotEmpty() } ?:
-            Online(provider,candidate.language,SubtitleMatching.groupKey(candidate.title),candidate.family())
-        save(pref.value(),Cached(file.name,content,SubtitleKey.digest(candidate.id),offsetKey).value(),pref.base())
+            Online(provider, candidate.language, groupKey, family)
+        save(pref.value(), Cached(file.name, content, SubtitleKey.digest(candidate.id), offsetKey).value(), pref.base())
     }
 
     private fun save(flag: String, detail: String?, base: String = flag) {

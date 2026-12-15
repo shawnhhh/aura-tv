@@ -64,21 +64,39 @@ internal class SpiderOwnedMedia(
         }
     }
 
+    internal data class CaptureToken(val generation: Long, val before: Set<Long>)
+
+    fun beginCapture(): CaptureToken? {
+        // Details/play can run while another site's search is inside plugin code.
+        // Reject ambiguous ownership without waiting for it or serializing searches.
+        val generation = synchronized(searchLock) { if (searches == 0) searchGeneration else null } ?: return null
+        val before = socketIds() ?: return null
+        return CaptureToken(generation, before)
+    }
+
+    fun finishCapture(token: CaptureToken?, site: String?): Boolean {
+        if (token == null) return false
+        val after = socketIds() ?: return false
+        if (synchronized(searchLock) { token.generation != searchGeneration || searches != 0 }) return false
+        var added = false
+        synchronized(this) {
+            listeners.keys.retainAll(after)
+            for (new in after - token.before) {
+                if (!listeners.containsKey(new)) {
+                    listeners[new] = site
+                    added = true
+                }
+            }
+        }
+        return added
+    }
+
     /** A null site means JAR-wide Init.init. Only new listeners created during
      * a successful authorized operation can subsequently supply that operation's media. */
     fun <T> capture(site: String?, operation: () -> T): T {
-        // Details can run while another site's search is inside plugin code.
-        // Reject ambiguous ownership without waiting for it or serializing searches.
-        val generation = synchronized(searchLock) { if (searches == 0) searchGeneration else null }
-            ?: return operation()
-        val before = socketIds() ?: return operation()
+        val token = beginCapture() ?: return operation()
         val result = operation()
-        val after = socketIds() ?: return result
-        if (synchronized(searchLock) { generation != searchGeneration }) return result
-        synchronized(this) {
-            listeners.keys.retainAll(after)
-            for (new in after - before) listeners[new] = site
-        }
+        finishCapture(token, site)
         return result
     }
 

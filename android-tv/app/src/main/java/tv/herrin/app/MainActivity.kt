@@ -1587,51 +1587,23 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
-    LaunchedEffect(screen, metadataToken, tmdbAuthBlocked, startup.showing, startup.networkReady,
-        tmdbNetworkEpoch, tmdbState.cacheHydrated) {
-        if (screen != "browse" || startup.showing || !startup.networkReady || !tmdbState.cacheHydrated ||
-            tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
-        delay(650)
-        // Let a pending first rail finish if the viewer enters that same tab.
-        // The foreground reader shares its existing row lock and fresh page.
-        // Leaving browse, changing account or losing connectivity still cancels it.
-        for (target in listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)) {
-            if (target == TmdbBrowsePage.from(category)) continue
-            StartupBackgroundWork.backgroundBatch()
-            tmdbBrowseState.primeCategory(target, retryFailures = tmdbNetworkEpoch > 0)
-        }
-        var initial = true
-        snapshotFlow { category }.collectLatest { tab ->
-            if (!initial) delay(650)
-            initial = false
-            val visible = TmdbBrowsePage.from(tab)
-            if (visible != null) snapshotFlow {
-                TmdbRailSpec.forPage(visible).none { tmdbBrowseState.row(it).loading }
-            }.first { it }
-            if (tab != "Top 250" && tmdbState.tmdbTop250Films.isEmpty()) {
-                withTimeoutOrNull(15_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
-                    ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
-            }
-            val warmed = hashSetOf<String>()
-            for (page in TmdbBrowsePage.entries.filterNot { it == visible }) {
-                StartupBackgroundWork.backgroundBatch()
-                val started = SystemClock.elapsedRealtime()
-                val cached = tmdbBrowseState.films(page).isNotEmpty()
-                tmdbBrowseState.preload(page, retryFailures = tmdbNetworkEpoch > 0)
-                val filmsToWarm = tmdbBrowseState.films(page).take(4)
-                val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
-                withContext(Dispatchers.IO) {
-                    val cache = AuthorizedPosterCache(context.applicationContext)
-                    for (entry in filmsToWarm) {
-                        val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
-                        if (warmed.add(poster)) cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
-                    }
-                }
-                HerrinPlaybackDiagnosticJournal.record("CONFIG", "BROWSE_PREFETCH_PAGE",
-                    "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}")
-            }
-        }
-    }
+    val backgroundPreloadAllowed = screen != "player" && screen != "live-player" &&
+        !startup.showing && startup.networkReady && tmdbState.cacheHydrated
+    BrowseTabPreloader(
+        active = backgroundPreloadAllowed,
+        category = category,
+        metadataToken = metadataToken,
+        tmdbAuthBlocked = tmdbAuthBlocked,
+        tmdbNetworkEpoch = tmdbNetworkEpoch,
+        tmdbBrowseState = tmdbBrowseState,
+        tmdbDiscovery = tmdbDiscovery,
+        tmdbState = tmdbState
+    )
+    PersonalLibraryEpisodePreloader(
+        active = backgroundPreloadAllowed && !tmdbAuthBlocked,
+        personalFilms = personalBrowseFilms,
+        metadataToken = metadataToken
+    )
     var top250RequestedToken by remember { mutableStateOf<String?>(null) }
     var top250Loading by remember { mutableStateOf(false) }
     LaunchedEffect(category, metadataToken, tmdbAuthBlocked, tmdbState.tmdbTop250RetryEpoch, tmdbNetworkEpoch, startup.networkReady) {
@@ -2108,7 +2080,7 @@ private fun Herrin(startup: StartupPresentation) {
                                 warehouseNodes(origin, owner, owner.sites.filter { it.apiUrl != null && it.searchable != 0 }
                                     .map { Triple(origin, it, owner) })
                             }, emit = emit)
-                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot), spiderConcurrency = 2) { snapshot ->
+                    }, work = HerrinDiscoveryCache.work(searchIdentity, approvedRoot), spiderConcurrency = 3) { snapshot ->
                     withContext(Dispatchers.Main.immediate) {
                         if(searchTicket == tmdbState.tmdbSearchGeneration.get() && filmId == targetId && tmdbState.tmdbLookupEpoch == lookupEpoch && personalSourceConfigEpoch == configEpoch && tvBoxSingle === currentTvbox && snapshot.revision == planRevision) {
                             val previous = tmdbState.discoveredSources[targetId]
@@ -3195,31 +3167,41 @@ private fun Herrin(startup: StartupPresentation) {
         (detailSeasonSource ?: detailSeasonEntries.firstOrNull())?.lines ?: currentLines
     }
     val detailSeasonRowState = remember(film.id) { LazyListState() }
+    val tmdbArtworkDir = remember(context) { java.io.File(context.cacheDir, "tmdb-artwork") }
     var seasonOfficialEpisodes by remember(film.id, film.tmdbTvId, detailSeason?.number, metadataToken) {
-        mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(emptyMap())
+        val pre = if (film.metadataSource == "TMDB")
+            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, film.tmdbTvId, detailSeason?.number, metadataToken, indexedSpecials = personalDetail)
+        else null
+        mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(pre.orEmpty())
     }
     LaunchedEffect(film.id, film.tmdbTvId, detailSeason?.number, metadataToken) {
         val seasonNumber = detailSeason?.number
         seasonOfficialEpisodes = if (film.metadataSource == "TMDB" &&
             film.tmdbTvId != null && seasonNumber != null && metadataToken.isNotBlank()) {
-            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                TmdbSeasonEpisodes(java.io.File(context.cacheDir, "tmdb-artwork"),
-                    NetworkArtworkFetcher).lookup(film.tmdbTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
-            }
+            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, film.tmdbTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
+                ?: kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                    TmdbSeasonEpisodes(tmdbArtworkDir, NetworkArtworkFetcher)
+                        .lookup(film.tmdbTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
+                }
         } else emptyMap()
     }
+    EpisodeStillPreloader(active = screen == "detail", episodes = seasonOfficialEpisodes, backdrop = film.backdropUrl)
     var groupOfficialEpisodes by remember(showGroup?.key, showGroup?.tmdbTvId, groupSection?.number, metadataToken) {
-        mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(emptyMap())
+        val pre = TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, showGroup?.tmdbTvId, groupSection?.number, metadataToken)
+        mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(pre.orEmpty())
     }
     LaunchedEffect(screen, showGroup?.key, showGroup?.tmdbTvId, groupSection?.number, metadataToken) {
         val id = showGroup?.tmdbTvId
         val season = groupSection?.number
         groupOfficialEpisodes = if (screen == "detail" && id != null && season != null &&
-            metadataToken.isNotBlank()) kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-            TmdbSeasonEpisodes(java.io.File(context.cacheDir, "tmdb-artwork"),
-                NetworkArtworkFetcher).lookup(id, season, metadataToken)
+            metadataToken.isNotBlank()) {
+            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, id, season, metadataToken)
+                ?: kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                    TmdbSeasonEpisodes(tmdbArtworkDir, NetworkArtworkFetcher).lookup(id, season, metadataToken)
+                }
         } else emptyMap()
     }
+    EpisodeStillPreloader(active = screen == "detail", episodes = groupOfficialEpisodes)
     val streamEvidenceKey = "$catalogScope|$catalogRefresh|${film.id}|$episode|$line|" +
         currentLines.firstOrNull { it.id == line }?.uri.orEmpty()
     val resume = watchHistory.load(catalogScope, film.id, episode,

@@ -31,7 +31,9 @@ internal data class OnlineSubtitleCandidate(
     val sourceName: String,
     val precise: Boolean = false,
     val selectedSeason: Int? = null,
-    val selectedEpisode: Int? = null
+    val selectedEpisode: Int? = null,
+    val providerDurationMs: Long? = null,
+    val providerScore: Double? = null
 ) {
     // A provider's item title can differ from its linked file. A conflict
     // invalidates both, and query parameters never constitute episode evidence.
@@ -134,11 +136,15 @@ internal object OnlineSubtitleSearch {
                 failures.incrementAndGet()
                 emptyList()
             }
-            val xunleiJobs = queries.take(if (provider == null || provider == "xl") 2 else 0).map { q ->
+            val xunleiJobs = queries.take(if (provider == null || provider == "xl") 3 else 0).map { q ->
                 async { query { queryXunlei(q, xunleiEndpoint) } }
             }
+            // SubtitleCat primarily indexes original/English titles; prefer a Latin query when available.
+            val catQuery = queries.firstOrNull { q -> q.any { it in 'A'..'Z' || it in 'a'..'z' } &&
+                q.none { ch -> Character.UnicodeScript.of(ch.code) == Character.UnicodeScript.HAN } }
+                ?: queries.first()
             val catJob: kotlinx.coroutines.Deferred<List<OnlineSubtitleCandidate>>? = if (provider == null || provider == "sc") async {
-                query { querySubtitleCat(queries.first(), subtitleCatBase, season, episode) }
+                query { querySubtitleCat(catQuery, subtitleCatBase, season, episode) }
             } else null
             val merged = xunleiJobs.flatMap { it.await() } + catJob?.await().orEmpty()
             val ranked = rankCandidates(merged, season, episode, release)
@@ -175,19 +181,31 @@ internal object OnlineSubtitleSearch {
             val ext = obj.optString("ext").trim().lowercase(Locale.ROOT)
                 .ifBlank { extensionFromUrl(url) }
             if (ext !in setOf("srt", "ass", "ssa", "vtt", "zip")) continue
-            val name = obj.optString("name").trim().ifBlank { "迅雷字幕 ${i + 1}" }
+            val primaryName = obj.optString("name").trim()
+            val extraName = obj.optString("extra_name").trim()
+            val name = when {
+                primaryName.isNotBlank() && extraName.isNotBlank() && !primaryName.contains(extraName, true) ->
+                    "$primaryName $extraName".take(200)
+                primaryName.isNotBlank() -> primaryName
+                extraName.isNotBlank() -> extraName
+                else -> "迅雷字幕 ${i + 1}"
+            }
             val langs = obj.optJSONArray("languages")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
             }.orEmpty()
             val lang = inferLanguage(name, langs.joinToString(","))
             val id = obj.optString("cid").ifBlank { sha256Hex(url).take(12) }
+            val durationMs = obj.optLong("duration", 0L).takeIf { it > 0L }
+            val rating = obj.optDouble("score", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
             results += OnlineSubtitleCandidate(
                 id = "xl:$id",
                 title = name,
                 language = lang,
                 format = if (ext == "zip") "srt" else ext,
                 downloadUrl = url,
-                sourceName = "迅雷"
+                sourceName = "迅雷",
+                providerDurationMs = durationMs,
+                providerScore = rating
             )
         }
         return results
@@ -284,10 +302,12 @@ internal object OnlineSubtitleSearch {
         release: SubtitleRelease = SubtitleRelease("", "", "", null, null, season, episode, null, null)
     ): List<OnlineSubtitleCandidate> = items
         .filter { episode == null || it.markers().matches(season, episode) }
-        .map { it to SubtitleMatching.evaluate(release,it) }
-        .sortedWith(compareByDescending<Pair<OnlineSubtitleCandidate,SubtitleMatching.Match>> { it.second.precise }
+        .map { it to SubtitleMatching.evaluate(release, it) }
+        .filterNot { (_, match) -> match.conflicts and SubtitleMatching.CONFLICT_WRONG_SHOW != 0 }
+        .sortedWith(compareByDescending<Pair<OnlineSubtitleCandidate, SubtitleMatching.Match>> { it.second.precise }
+            .thenByDescending { it.second.evidence and 1 != 0 }
             .thenByDescending { it.second.score })
-        .map { (item,match) -> item.copy(precise = match.precise,
+        .map { (item, match) -> item.copy(precise = match.precise,
             selectedSeason = season, selectedEpisode = episode) }
 
     internal fun detectContentFormat(utf8Bytes: ByteArray, fallbackExt: String): String? {
@@ -473,10 +493,10 @@ internal object OnlineSubtitleSearch {
 
     private fun inferLanguage(name: String, hint: String): String {
         val combined = "$name $hint".lowercase(Locale.ROOT)
-        val zh = Regex("""\b(chi|zho|zh|chs|cht|chinese)\b|中[文英字]|简体|繁体""").containsMatchIn(combined)
-        val en = Regex("""\b(eng|en|english)\b|英文|英语|中英""").containsMatchIn(combined)
+        val zh = Regex("""(?<![a-z])(chi|zho|zh|chs|cht|chinese|sc|tc)(?![a-z])|中[文英字双]|简[体中英]|繁[体中英]|双语""").containsMatchIn(combined)
+        val en = Regex("""(?<![a-z])(eng|en|english)(?![a-z])|英文|英语|中英|简英|繁英|双语""").containsMatchIn(combined)
         return when {
-            zh && en || "中英" in combined || "双语" in combined -> "zh-en"
+            zh && en || "中英" in combined || "双语" in combined || "简英" in combined || "繁英" in combined -> "zh-en"
             zh -> "zh"
             en -> "en"
             else -> "und"

@@ -102,16 +102,16 @@ internal class TmdbBrowseState(val repository: TmdbBrowseRepository, val token: 
         TmdbRailSpec.forPage(page).map { spec -> launch { load(spec, 1, force) } }.joinAll()
 
     }
-    // Restore the two high-traffic categories after the startup handoff. These
-    // are local reads, independent of Top 250, network and tab recomposition.
+    // Restore all browse categories after the startup handoff. These
+    // are fast local reads, independent of Top 250, network and tab recomposition.
     suspend fun restoreCategories() {
         if (token.isBlank()) return
-        for (page in listOf(TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES)) hydrate(page)
+        for (page in TmdbBrowsePage.entries) hydrate(page)
     }
 
-    /** Only prime the first rail. The existing preload covers the remainder. */
+    /** Prime the first rail of a browse category so switching tabs renders immediately. */
     suspend fun primeCategory(page: TmdbBrowsePage, retryFailures: Boolean = false) {
-        if (token.isBlank() || page != TmdbBrowsePage.MOVIE && page != TmdbBrowsePage.SERIES) return
+        if (token.isBlank()) return
         hydrate(page)
         val first = TmdbRailSpec.forPage(page).first()
         val current = row(first)

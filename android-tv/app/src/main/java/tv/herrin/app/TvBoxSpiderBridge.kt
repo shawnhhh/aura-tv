@@ -1047,19 +1047,25 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         }
     }
 
-    suspend fun details(film: Film): SpiderResult<Film> = attempt {
-        SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.DETAILS)
-        val spider = active ?: error("站点 Spider 尚未加载")
-        val owner = activeAuthority ?: error("Spider 来源授权已失效")
-        owner.requireFilm(film)
-        val vodId = film.spiderVodId ?: error("该影片不属于 Spider 站点")
-        // A freshly rebound provider can open its media server while loading
-        // the signed detail, before the first playerContent call.
-        val local = activeNativeProxy?.ownedMedia as? SpiderOwnedMedia
-        val site = requireNotNull(activeSiteKey)
-        fun detail() = owner.sign(SpiderVodCodec.detail(spider.detailContent(listOf(vodId)), film))
-        (if (local == null) detail() else local.capture(site, ::detail)).also {
-            SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
+    suspend fun details(film: Film,
+                        access: SpiderActivationAccess? = null,
+                        activateSite: (() -> Unit)? = null): SpiderResult<Film> = attempt {
+        fun <T> exclusive(block: () -> T): T = if (access == null) block() else access.run(addOnly = false, block = block)
+        exclusive {
+            activateSite?.invoke()
+            SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.DETAILS)
+            val spider = active ?: error("站点 Spider 尚未加载")
+            val owner = activeAuthority ?: error("Spider 来源授权已失效")
+            owner.requireFilm(film)
+            val vodId = film.spiderVodId ?: error("该影片不属于 Spider 站点")
+            // A freshly rebound provider can open its media server while loading
+            // the signed detail, before the first playerContent call.
+            val local = activeNativeProxy?.ownedMedia as? SpiderOwnedMedia
+            val site = requireNotNull(activeSiteKey)
+            fun detail() = owner.sign(SpiderVodCodec.detail(spider.detailContent(listOf(vodId)), film))
+            (if (local == null) detail() else local.capture(site, ::detail)).also {
+                SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
+            }
         }
     }
 
@@ -1149,42 +1155,80 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     }
 
     suspend fun play(film: Film, episode: Int, line: String, allowHttp: Boolean,
-                     foregroundPlayback: Boolean = false): PlaybackResult {
+                     foregroundPlayback: Boolean = false,
+                     access: SpiderActivationAccess? = null,
+                     activateSite: (() -> Unit)? = null): PlaybackResult {
         val attemptResult = attemptPlayback(foregroundPlayback) {
-            SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.PLAYER)
-            val spider = active ?: error("站点 Spider 尚未加载")
-            val owner = activeAuthority ?: error("Spider 来源授权已失效")
-            owner.requireFilm(film)
-            val selected = film.playbackEpisodes.firstOrNull { it.number == episode }
-                ?.lines?.firstOrNull { it.id == line } ?: error("未找到 Spider 播放线路")
-            val siteKey = activeSiteKey.orEmpty()
-            val localProxy = activeNativeProxy
-                ?: return@attemptPlayback PlaybackResult.Unavailable(
-                    "FongMi 原生 Spider 代理未启动（NATIVE_PROXY_NOT_RUNNING）")
+            fun <T> exclusive(block: () -> T): T = if (access == null) block() else access.run(addOnly = false, block = block)
+            val (spider, owner, selected, siteKey, localProxy) = runInterruptible(Dispatchers.IO) {
+                exclusive {
+                    activateSite?.invoke()
+                    SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.PLAYER)
+                    val s = active ?: error("站点 Spider 尚未加载")
+                    val o = activeAuthority ?: error("Spider 来源授权已失效")
+                    o.requireFilm(film)
+                    val sel = film.playbackEpisodes.firstOrNull { it.number == episode }
+                        ?.lines?.firstOrNull { it.id == line } ?: error("未找到 Spider 播放线路")
+                    val sk = activeSiteKey.orEmpty()
+                    val lp = activeNativeProxy
+                    listOf(s, o, sel, sk, lp)
+                }
+            }.let { tuple ->
+                val lp = tuple[4] as? NativeFongMiProxy
+                    ?: return@attemptPlayback PlaybackResult.Unavailable(
+                        "FongMi 原生 Spider 代理未启动（NATIVE_PROXY_NOT_RUNNING）")
+                @Suppress("UNCHECKED_CAST")
+                PlayContext(tuple[0] as Spider, tuple[1] as SpiderFilmAuthority, tuple[2] as PlaybackLine, tuple[3] as String, lp)
+            }
             // CatVod Spider.playerContent is synchronous and may block in network
             // or plugin code. Keep it interruptible without wrapping the later
             // suspending ParseJob in runBlocking (which breaks cancellation).
-            suspend fun invokePlayerContent(): String? = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") {
+            val localMedia = localProxy.ownedMedia as? SpiderOwnedMedia
+            suspend fun invokePlayerContent(): Pair<String?, SpiderOwnedMedia.CaptureToken?> = PlaybackDiagnosticSession.stage("SPIDER", "PLAYER_CONTENT") {
                 runInterruptible(Dispatchers.IO) {
-                    // Legacy providers may call getActivity from their own main-thread
-                    // callback. Attach the real host before entering playerContent, but
-                    // only for explicitly admitted foreground playback.
-                    if (foregroundPlayback && SpiderRuntimeActivityHost.activity() == null)
-                        error("播放授权窗口无法打开，请重试")
-                    SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
-                    HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
-                    SpiderPlaybackEvidence.enteringContent()
-                    val local = localProxy.ownedMedia as? SpiderOwnedMedia
-                    if (local == null) spider.playerContent(selected.title, selected.uri, activeVipFlags)
-                    else local.capture(siteKey) { spider.playerContent(selected.title, selected.uri, activeVipFlags) }
+                    exclusive {
+                        // Legacy providers may call getActivity from their own main-thread
+                        // callback. Attach the real host before entering playerContent, but
+                        // only for explicitly admitted foreground playback.
+                        if (foregroundPlayback && SpiderRuntimeActivityHost.activity() == null)
+                            error("播放授权窗口无法打开，请重试")
+                        SpiderNetworkTrace.event("PLAYER_CONTENT_ENTERED")
+                        HerrinPlaybackDiagnosticJournal.record("SPIDER", "PLAYER_CONTENT_STARTED")
+                        SpiderPlaybackEvidence.enteringContent()
+                        val token = localMedia?.beginCapture()
+                        val raw = spider.playerContent(selected.title, selected.uri, activeVipFlags)
+                        localMedia?.finishCapture(token, siteKey)
+                        raw to token
+                    }
                 }
             }
-            val firstRaw = invokePlayerContent()
-            var healthy = resolvePlayerRaw(firstRaw, spider, selected, siteKey, localProxy, allowHttp)
+            suspend fun resolveWithCapture(raw: String?, token: SpiderOwnedMedia.CaptureToken?): PlaybackResult {
+                // Capture any listener bound by a provider worker thread just after playerContent returned.
+                if (localMedia != null && token != null) {
+                    runInterruptible(Dispatchers.IO) { exclusive { localMedia.finishCapture(token, siteKey) } }
+                }
+                val initial = resolvePlayerRaw(raw, spider, selected, siteKey, localProxy, allowHttp)
+                if (initial is PlaybackResult.Unavailable && token != null && localMedia != null &&
+                    initial.reason.contains("NATIVE_PROXY_ROUTE_REJECTED")) {
+                    kotlinx.coroutines.delay(60L)
+                    val captured = runInterruptible(Dispatchers.IO) { exclusive { localMedia.finishCapture(token, siteKey) } }
+                    if (captured) {
+                        return resolvePlayerRaw(raw, spider, selected, siteKey, localProxy, allowHttp)
+                    }
+                }
+                return initial
+            }
+            val (firstRaw, firstToken) = invokePlayerContent()
+            var healthy = resolveWithCapture(firstRaw, firstToken)
             if (foregroundPlayback && healthy is PlaybackResult.Unavailable &&
-                runInterruptible(Dispatchers.IO) { SpiderRuntimeActivityHost.awaitLegacyDialogIfShown() }) {
-                val secondRaw = invokePlayerContent()
-                healthy = resolvePlayerRaw(secondRaw, spider, selected, siteKey, localProxy, allowHttp)
+                runInterruptible(Dispatchers.IO) {
+                    exclusive {
+                        if (localMedia == null) SpiderRuntimeActivityHost.awaitLegacyDialogIfShown()
+                        else localMedia.capture(siteKey) { SpiderRuntimeActivityHost.awaitLegacyDialogIfShown() }
+                    }
+                }) {
+                val (secondRaw, secondToken) = invokePlayerContent()
+                healthy = resolveWithCapture(secondRaw, secondToken)
             }
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
             if (healthy is PlaybackResult.Ready) healthy.copy(media = healthy.media.copy(
@@ -1195,6 +1239,14 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             is SpiderResult.Failure -> PlaybackResult.Unavailable(attemptResult.message)
         }
     }
+
+    private data class PlayContext(
+        val spider: Spider,
+        val owner: SpiderFilmAuthority,
+        val selected: PlaybackLine,
+        val siteKey: String,
+        val localProxy: NativeFongMiProxy
+    )
 
     /** Revoke the outgoing media capability without disposing the authorized source. */
     fun releasePlayback() = synchronized(lifecycle) {

@@ -39,9 +39,27 @@ internal class TmdbSeasonEpisodes(
     private val cacheDir: File,
     private val fetcher: ArtworkJsonFetcher
 ) {
-    private companion object {
-        val locks = Array(32) { ReentrantLock() }
-        const val TIME_TO_LIVE_MS = 3L * 24 * 60 * 60 * 1000
+    companion object {
+        private val locks = Array(32) { ReentrantLock() }
+        private const val TIME_TO_LIVE_MS = 3L * 24 * 60 * 60 * 1000
+        private val memory = object : LinkedHashMap<String, Pair<Long, Map<Int, TmdbEpisodeDisplay>>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Map<Int, TmdbEpisodeDisplay>>>?) = size > 64
+        }
+
+        fun peekMemory(cacheDir: File, tvId: Int?, season: Int?, token: String, indexedSpecials: Boolean = false): Map<Int, TmdbEpisodeDisplay>? {
+            if (tvId == null || tvId <= 0 || season == null || season !in (if (indexedSpecials) 0 else 1)..99 ||
+                !Regex("^[A-Za-z0-9._~-]{20,1000}$").matches(token)) return null
+            val key = cacheDir.absolutePath + "|" + SourceHealthIndex.digest("$tvId|$season|$token")
+            val hit = synchronized(memory) { memory[key] } ?: return null
+            if (System.currentTimeMillis() - hit.first !in 0L..TIME_TO_LIVE_MS) return null
+            return hit.second
+        }
+    }
+
+    private fun rememberMemory(hash: String, parsed: Map<Int, TmdbEpisodeDisplay>) {
+        if (parsed.isEmpty()) return
+        val key = cacheDir.absolutePath + "|" + hash
+        synchronized(memory) { memory[key] = System.currentTimeMillis() to parsed }
     }
 
     fun lookup(tvId: Int?, season: Int, token: String, indexedSpecials: Boolean = false): Map<Int, TmdbEpisodeDisplay> {
@@ -51,7 +69,7 @@ internal class TmdbSeasonEpisodes(
         val lock = locks[(hash.hashCode() and Int.MAX_VALUE) % locks.size]
         lock.lockInterruptibly()
         try {
-            return cachedOrFetch(tvId, season, token, hash)
+            return cachedOrFetch(tvId, season, token, hash).also { rememberMemory(hash, it) }
         } finally { lock.unlock() }
     }
 

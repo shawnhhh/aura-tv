@@ -163,8 +163,12 @@ fun PersonPortrait(person: FilmPerson, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val url = person.portraitUrl?.takeIf { it.startsWith("https://image.tmdb.org/t/p/w185/") &&
         TmdbPortraits.url(it.substringAfter("/w185")) == it }
-    var portrait by remember(url) { mutableStateOf<Bitmap?>(null) }
+    val initialPortrait = remember(url) {
+        url?.let { AuthorizedPosterCache(context).peekMemory(it) }
+    }
+    var portrait by remember(url) { mutableStateOf(initialPortrait) }
     LaunchedEffect(url) {
+        if (portrait != null) return@LaunchedEffect
         portrait = url?.let { candidate ->
             withContext(Dispatchers.IO) {
                 runCatching { AuthorizedPosterCache(context).load(candidate) }.getOrNull()
@@ -183,22 +187,34 @@ fun PersonPortrait(person: FilmPerson, modifier: Modifier = Modifier) {
 @Composable
 private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap? {
     val context = LocalContext.current
-    val enabled=LocalArtworkReady.current
+    val enabled = LocalArtworkReady.current
     val url = ArtworkRequestPolicy.url(film, hero)
+    val allowHttp = film.id.startsWith("tvbox-") || film.spiderVodId != null
     // TMDB matching is managed centrally by MainActivity's bounded catalogue
     // enrichment worker. Do NOT start another TMDB request per visible card:
     // that duplicated network, JSON parsing and image downloads during D-pad.
     // The resulting enriched Film updates the URL and triggers this effect.
-    var poster by remember(film.id, hero) { mutableStateOf<Bitmap?>(null) }
+    var poster by remember(film.id, hero) {
+        val hit = if (enabled && url != null) {
+            val cache = AuthorizedPosterCache(context)
+            cache.peekMemory(url, allowHttp, hero)
+                ?: if (hero && url.startsWith("https://image.tmdb.org/t/p/original/"))
+                    cache.peekMemory(url.replace("/original/", "/w1280/"), hero = true) else null
+        } else null
+        mutableStateOf(hit)
+    }
     LaunchedEffect(url, film.id, hero, enabled) {
-        if(!enabled)return@LaunchedEffect
+        if (!enabled) return@LaunchedEffect
+        val target = url ?: return@LaunchedEffect
+        val cache = AuthorizedPosterCache(context)
+        cache.peekMemory(target, allowHttp, hero)?.let {
+            poster = it
+            return@LaunchedEffect
+        }
         // Rapid cursor movement should not fetch high-res hero pictures for
         // titles that were only focused for a few milliseconds.
         if (hero) kotlinx.coroutines.yield()
         val requestJob = currentCoroutineContext()[Job]
-        val cache = AuthorizedPosterCache(context)
-        val target = url ?: return@LaunchedEffect
-        val allowHttp = film.id.startsWith("tvbox-") || film.spiderVodId != null
         val cancelled = { requestJob?.isActive == false }
         val cached = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
             cache.load(target, allowHttp, hero, cancelled, allowNetwork = false)
@@ -246,6 +262,26 @@ class AuthorizedPosterCache(
         val bitmap: Bitmap, val updated: Long, val diskSize: Long
     )
 
+    private fun cacheIdentity(raw: String, allowHttp: Boolean, hero: Boolean, viewport: android.util.Size?): Triple<String, File, String>? {
+        val url = (if (allowHttp) TvBoxUrl.normalize(raw, true) else AuthorizedUrls.https(raw))
+            ?: return null
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val file = File(File(context.cacheDir, "authorized-posters"), "$digest.img")
+        val memoryKey = file.absolutePath + if (viewport != null) ":viewport:$viewport" else if (hero)
+            ":hero:${context.resources.displayMetrics.widthPixels.coerceIn(960, 3840)}x${context.resources.displayMetrics.heightPixels.coerceIn(540, 2160)}" else ":tile:780x1170"
+        return Triple(digest, file, memoryKey)
+    }
+
+    /** Fast, lock-free RAM cache lookup for frame-0 Compose rendering (zero disk/network I/O). */
+    fun peekMemory(raw: String?, allowHttp: Boolean = false, hero: Boolean = false,
+                   viewport: android.util.Size? = null): Bitmap? {
+        if (raw.isNullOrBlank()) return null
+        val (_, _, memoryKey) = cacheIdentity(raw, allowHttp, hero, viewport) ?: return null
+        val entry = memory.get(memoryKey) ?: return null
+        return entry.bitmap.takeUnless { it.isRecycled }
+    }
+
     fun load(raw: String, allowHttp: Boolean = false, hero: Boolean = false,
              cancelled: () -> Boolean = { false }, allowNetwork: Boolean = true, prefetch: Boolean = false,
              viewport: android.util.Size? = null): Bitmap? = try {
@@ -276,11 +312,7 @@ class AuthorizedPosterCache(
         if (cancelled()) return null
         val url = (if (allowHttp) TvBoxUrl.normalize(raw, true) else AuthorizedUrls.https(raw))
             ?: return null
-        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val file = File(File(context.cacheDir, "authorized-posters"), "$digest.img")
-        val memoryKey = file.absolutePath + if (viewport != null) ":viewport:$viewport" else if (hero)
-            ":hero:${context.resources.displayMetrics.widthPixels.coerceIn(960,3840)}x${context.resources.displayMetrics.heightPixels.coerceIn(540,2160)}" else ":tile:780x1170"
+        val (digest, file, memoryKey) = cacheIdentity(raw, allowHttp, hero, viewport) ?: return null
         val stripeKey = digest.hashCode()
 
         // A file that was cleared, replaced or corrupted must not keep its

@@ -84,6 +84,21 @@ class PlayerManager(
         }
     }
     private val analytics = object : AnalyticsListener {
+        override fun onBandwidthEstimate(
+            eventTime: AnalyticsListener.EventTime,
+            totalLoadTimeMs: Int,
+            totalBytesLoaded: Long,
+            bitrateEstimate: Long
+        ) {
+            if (totalBytesLoaded > 0L) progress.bytesLoaded(totalBytesLoaded)
+        }
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData
+        ) {
+            if (loadEventInfo.bytesLoaded > 0L) progress.bytesLoaded(loadEventInfo.bytesLoaded)
+        }
         override fun onAudioTrackInitialized(
             eventTime: AnalyticsListener.EventTime,
             audioTrackConfig: AudioSink.AudioTrackConfig
@@ -410,18 +425,23 @@ internal class VideoBufferProgress {
     private var selected = false
     private var rendered = false
     private var extended = false
+    private var transferredBytes = 0L
 
     fun begin(bufferedMs: Long) {
         baseline = bufferedMs.coerceAtLeast(0)
         selected = false
         rendered = false
         extended = false
+        transferredBytes = 0L
     }
     fun videoSelected() { selected = true }
     fun frame() { rendered = true }
+    fun bytesLoaded(bytes: Long) {
+        if (bytes > 0L) transferredBytes = (transferredBytes + bytes).coerceAtMost(Long.MAX_VALUE / 2)
+    }
 
     fun takeExtension(bufferedMs: Long): Boolean {
-        if (extended || !(selected || rendered || bufferedMs - baseline >= 500L)) return false
+        if (extended || !(selected || rendered || bufferedMs - baseline >= 500L || transferredBytes >= 65_536L)) return false
         extended = true
         return true
     }

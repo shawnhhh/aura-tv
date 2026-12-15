@@ -36,22 +36,51 @@ internal object SubtitleEpisode {
         }
     }
 
-    /** Only hash a stable, meaningful title or file stem. A bare episode
-     * marker, format, language, technical suffix or group is not a series. */
-    fun family(label: String): String {
+    private val structuralToken = Regex(
+        """(?i)(?:\b(?:director['’]?s?[._ -]?cut|extended|theatrical|unrated|uncut|imax|remux|bluray|bdrip|web[._ -]?dl|webrip|hdtv|nf|amzn|dsnp|atvp|hmax|hulu|2160p|1080p|720p|4k|hdr10\+?|hdr|dv|dovi|hevc|avc|x265|x264|h[.]?265|h[.]?264|10bit|chs|cht|chi|zho|zh|eng|sc|tc|sub|subs)\b|导演剪辑|加长|院线|蓝光|双语|中英|简中|繁中|简体|繁体|简英|繁英|中字|字幕组)"""
+    )
+    private val releaseGroupSuffix = Regex(
+        """(?i)(?:x26[45]|h[.]?26[45]|hevc|avc|1080p|2160p|720p|bluray|web-dl|webrip|hdtv)-([a-z0-9]{2,20})\b"""
+    )
+
+    /** Extract the show title stem preceding the first season/episode coordinate (spaces preserved), or empty if bare/generic. */
+    fun seriesStem(label: String): String {
         val value = Normalizer.normalize(label.take(512), Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
         val markers = read(value)
         if (markers.multiple || markers.episode == null) return ""
-        val position = listOfNotNull(seasonMarker.find(value),episodeMarker.find(value),cross.find(value))
+        val position = listOfNotNull(seasonMarker.find(value), episodeMarker.find(value), cross.find(value))
             .minOfOrNull { it.range.first } ?: return ""
-        val prefix = value.take(position).replace(Regex("""\[[^\]]{0,80}]|【[^】]{0,80}】"""),"")
-            .replace(Regex("""(?i)\b(?:web[._ -]?dl|bluray|[0-9]{3,4}p|[xh][.]?26[45]|hevc|chs|cht|eng|episode|season|subtitles?)\b"""),"")
-            .filter(Char::isLetter)
-        if (prefix.length < 2 || prefix.all { it in 'a'..'z' } && prefix.length < 4 ||
-            prefix in setOf("简体","繁体","中英","字幕","中文字幕","双语","字幕组")) return ""
-        val normalized = cross.replace(episodeMarker.replace(seasonMarker.replace(value, " "), " "), " ")
-            .filter(Char::isLetterOrDigit)
-        return SubtitleKey.digest("release-family",normalized)
+        val rawPrefix = value.take(position)
+            .replace(Regex("""\[[^\]]{0,80}]|【[^】]{0,80}】"""), " ")
+            .replace(Regex("""(?i)\b(?:web[._ -]?dl|webrip|bluray|bdrip|hdtv|[0-9]{3,4}p|4k|[xh][.]?26[45]|hevc|avc|chs|cht|eng|episode|season|subtitles?)\b"""), " ")
+            .replace(Regex("""(?<!\d)(?:19|20)\d\d(?!\d)"""), " ")
+        val letters = rawPrefix.filter(Char::isLetter)
+        if (letters.length < 2 || (letters.all { it in 'a'..'z' } && letters.length < 4) ||
+            letters in setOf("简体", "繁体", "中英", "字幕", "中文字幕", "双语", "字幕组")) return ""
+        return rawPrefix.replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+    }
+
+    /** Only hash a stable, meaningful series stem plus structural edition/cut/release tags.
+     * Variable per-episode titles after SxxEyy are excluded so Ep 2 and Ep 5 from the same
+     * release family still match across episodes while different cuts/shows stay separate. */
+    fun family(label: String): String {
+        val value = Normalizer.normalize(label.take(512), Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+        val stem = seriesStem(value).filter(Char::isLetterOrDigit)
+        if (stem.isEmpty()) return ""
+        val after = cross.replace(episodeMarker.replace(seasonMarker.replace(value, " "), " "), " ")
+        val tail = listOfNotNull(seasonMarker.find(value), episodeMarker.find(value), cross.find(value))
+            .maxOfOrNull { it.range.last + 1 }?.let { idx -> value.substring(idx.coerceAtMost(value.length)) }.orEmpty()
+        val tags = linkedSetOf<String>()
+        structuralToken.findAll(tail).forEach { m ->
+            val t = m.value.filter(Char::isLetterOrDigit)
+            if (t.isNotEmpty()) tags += t
+        }
+        releaseGroupSuffix.find(tail)?.groupValues?.get(1)?.lowercase(java.util.Locale.ROOT)?.let { tags += "grp:$it" }
+        for (cutWord in listOf("extended", "directorscut", "theatrical", "unrated", "uncut", "导演剪辑", "加长", "院线")) {
+            if (cutWord in after.filter(Char::isLetterOrDigit)) tags += "cut:$cutWord"
+        }
+        val signature = if (tags.isEmpty()) stem else stem + "|" + tags.sorted().joinToString("|")
+        return SubtitleKey.digest("release-family", signature)
     }
 
     fun read(label: String): Markers {

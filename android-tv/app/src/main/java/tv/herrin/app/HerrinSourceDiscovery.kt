@@ -298,6 +298,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val cmsSlots = Semaphore(6)
         val detailSlots = Semaphore(4)
         val spiderSlots = Semaphore(spiderConcurrency.coerceIn(1, 4))
+        val pendingSpiderPrimary = MutableStateFlow(unique.count { it.type == HerrinSourceType.TVBOX_SPIDER })
         val attempted = java.util.concurrent.atomic.AtomicInteger()
         val cacheReused = java.util.concurrent.atomic.AtomicInteger()
         suspend fun spiderOperation(block: suspend () -> Unit) {
@@ -391,16 +392,30 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                 val candidates = if (node.bundledPersonalLayout) matches.take(1) else matches
                 owner.launch {
                     // One coroutine preserves this node's candidate order.
-                    // Release each shared slot before the next candidate so
-                    // unrelated nodes can publish their ready layouts.
+                    // For Spider sites, wait until all primary site searches (and their #1 hit)
+                    // have been swept before loading extra secondary hit details so one chatty
+                    // site never starves unsearched nodes.
+                    var firstPending = true
                     for (hit in candidates) {
                         if (hit.key in snapshot.detailed || !queued.add(hit.key)) continue
-                        if (node.type == HerrinSourceType.TVBOX_SPIDER) spiderOperation { load(node, hit) }
-                        else detailSlots.withPermit { load(node, hit) }
+                        if (node.type == HerrinSourceType.TVBOX_SPIDER) {
+                            val hasReadyForNode = snapshot.hits.any {
+                                it.node.id == node.id && it.key in snapshot.detailed && it.key !in snapshot.failedDetails
+                            }
+                            if (!firstPending || hasReadyForNode) {
+                                pendingSpiderPrimary.first { it <= 0 }
+                            }
+                            firstPending = false
+                            spiderOperation { load(node, hit) }
+                        } else {
+                            detailSlots.withPermit { load(node, hit) }
+                        }
                     }
                 }
             }
             suspend fun run(node: Node) {
+                val isSpider = node.type == HerrinSourceType.TVBOX_SPIDER
+                try {
                 val queuedAt = System.nanoTime()
                 val cachedOutcome = snapshot.outcomes[node.id]
                 if (cachedOutcome != null && cachedOutcome != Outcome.SEARCHING) {
@@ -484,6 +499,14 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     }
                 } else cmsSlots.withPermit { execute() }
                 if (snapshot.outcomes[node.id] == Outcome.FOUND) prefetch(node)
+                } finally {
+                    if (isSpider) {
+                        var prev: Int
+                        do {
+                            prev = pendingSpiderPrimary.value
+                        } while (!pendingSpiderPrimary.compareAndSet(prev, (prev - 1).coerceAtLeast(0)))
+                    }
+                }
             }
             val personal = unique.filter { it.type == HerrinSourceType.NAS }
             // Start priority requests first, without making every other node
@@ -506,6 +529,13 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                         applyCache(added, cached)
                         deliver()
                         added
+                    }
+                    val addedSpiders = fresh.count { it.type == HerrinSourceType.TVBOX_SPIDER }
+                    if (addedSpiders > 0) {
+                        var prev: Int
+                        do {
+                            prev = pendingSpiderPrimary.value
+                        } while (!pendingSpiderPrimary.compareAndSet(prev, prev + addedSpiders))
                     }
                     fresh.forEach { node -> launch { run(node) } }
                 }
