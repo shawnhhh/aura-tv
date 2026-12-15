@@ -6,6 +6,7 @@ import android.util.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -13,9 +14,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Background preloader for Home / Movies / Series / Anime tabs and personal library episode stills.
@@ -34,11 +37,20 @@ internal fun BrowseTabPreloader(
     tmdbState: TmdbScreenState
 ) {
     val context = LocalContext.current
+    val primedPages = remember(tmdbBrowseState, metadataToken, tmdbNetworkEpoch) { mutableSetOf<TmdbBrowsePage>() }
+    val preloadedPages = remember(tmdbBrowseState, metadataToken, tmdbNetworkEpoch) { mutableSetOf<TmdbBrowsePage>() }
     LaunchedEffect(active, metadataToken, tmdbAuthBlocked, tmdbNetworkEpoch) {
         if (!active || tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
         delay(350L)
         val retryFailures = tmdbNetworkEpoch > 0
         val currentPage = TmdbBrowsePage.from(category)
+        if (currentPage != null) {
+            withTimeoutOrNull(3_000L) {
+                androidx.compose.runtime.snapshotFlow {
+                    TmdbRailSpec.forPage(currentPage).none { tmdbBrowseState.row(it).loading }
+                }.first { it }
+            }
+        }
         val ordered = buildList {
             // Prioritize HOME, MOVIE, SERIES, ANIME so switching into any tab shows instant rails.
             for (page in listOf(TmdbBrowsePage.HOME, TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES, TmdbBrowsePage.ANIME)) {
@@ -48,14 +60,16 @@ internal fun BrowseTabPreloader(
         }
         // Phase 1: prime the primary rail of every other browse tab right away (do not block on Top 250).
         for (target in ordered) {
-            if (target == currentPage) continue
+            if (target == currentPage || target in primedPages) continue
             StartupBackgroundWork.backgroundBatch()
             tmdbBrowseState.primeCategory(target, retryFailures = retryFailures)
+            primedPages.add(target)
         }
         // Phase 2: preload remaining rails and warm hero + first 6 card posters of each browse tab.
         val warmed = hashSetOf<String>()
         val cache = AuthorizedPosterCache(context.applicationContext)
         for (page in ordered) {
+            if (page in preloadedPages) continue
             StartupBackgroundWork.backgroundBatch()
             val started = SystemClock.elapsedRealtime()
             val cached = tmdbBrowseState.films(page).isNotEmpty()
@@ -78,6 +92,7 @@ internal fun BrowseTabPreloader(
                     }
                 }
             }
+            preloadedPages.add(page)
             HerrinPlaybackDiagnosticJournal.record(
                 "CONFIG",
                 "BROWSE_PREFETCH_PAGE",
@@ -131,6 +146,7 @@ internal fun PersonalLibraryEpisodePreloader(
     val viewport = remember(density) {
         with(density) { Size(276.dp.roundToPx(), 156.dp.roundToPx()) }
     }
+    val warmedTargets = remember(metadataToken) { ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
     val targets = remember(personalFilms) {
         personalFilms.filter { it.metadataSource == "TMDB" && it.tmdbTvId != null }
             .mapNotNull { film ->
@@ -150,8 +166,10 @@ internal fun PersonalLibraryEpisodePreloader(
         val seasonStore = TmdbSeasonEpisodes(File(appContext.cacheDir, "tmdb-artwork"), NetworkArtworkFetcher)
         val posterCache = AuthorizedPosterCache(appContext)
         withContext(Dispatchers.IO) {
-            for ((tvId, season) in targets) {
+            for (target in targets) {
                 if (task?.isActive == false) break
+                if (target in warmedTargets) continue
+                val (tvId, season) = target
                 val episodes = runCatching {
                     seasonStore.lookup(tvId, season, metadataToken, indexedSpecials = true)
                 }.getOrDefault(emptyMap())
@@ -161,6 +179,7 @@ internal fun PersonalLibraryEpisodePreloader(
                     if (posterCache.peekMemory(url, viewport = viewport) != null) continue
                     posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
                 }
+                warmedTargets.add(target)
             }
         }
     }

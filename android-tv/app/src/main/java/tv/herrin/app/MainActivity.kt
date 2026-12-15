@@ -1587,7 +1587,7 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbBrowseState.refresh(page)
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
-    val backgroundPreloadAllowed = screen != "player" && screen != "live-player" &&
+    val backgroundPreloadAllowed = screen == "browse" &&
         !startup.showing && startup.networkReady && tmdbState.cacheHydrated
     BrowseTabPreloader(
         active = backgroundPreloadAllowed,

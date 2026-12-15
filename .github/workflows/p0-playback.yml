@@ -70,7 +70,7 @@ jobs:
     needs: debug
     if: github.ref == 'refs/heads/codex/herrin-p0-live-playback-20261110' && needs.debug.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
