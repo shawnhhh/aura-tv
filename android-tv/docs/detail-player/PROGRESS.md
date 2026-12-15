@@ -1,6 +1,6 @@
 # HERRIN 详情与播放器优化：开发与交接进度
 
-> 2026-12-14 [0.4.78-alpha / 82 · 统一解码兼容性](PLAYBACK-0.4.78.md)。继承 4ed50293。平台优先，补充 FFmpeg 和 dav1d 视频软解与同一媒体恢复。首测 TrueHD 只出画面，c32a39b5 让音视频共用新 FFmpeg。API 30 定向复测 21/21，九组均有音视频输出。待全量和交付包复核。
+> 2026-12-15 [0.4.78-alpha / 82 · 统一解码兼容性](PLAYBACK-0.4.78.md)。继承 4ed50293。20aa430a 引入媒体级解码恢复，c32a39b5 让音视频共用 FFmpeg。交付 d1aa9e70，双包九组均有首帧和音频输出，受控 4K 和重播通过。[全量 Run](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938) JVM 963/963，TV 363/364。Maven 限流和多音轨 HEVC 测试提前结束导致原流水线失败，9f189041 [三系统定向验证](https://github.com/shawnhhh/aura-tv/actions/runs/49421089694) 68/68。与 0.4.72 同机对照首绘和连按均值较高，旧版签名不同。真实网盘、杜比视界、NAS、TCL 和海信待验。
 
 > 2026-12-14 [0.4.77-alpha / 81 · 海信日志、双包核验与真机复测](PLAYBACK-0.4.77.md)。继承 1a54b10e。8f1d7be8 处理重播、代理及缓冲时限，7ce0401d 修复 WebDAV 首次建库。fc1625f2 处理新节点等待、取消误判并交付。[Run 49315947432](https://github.com/shawnhhh/aura-tv/actions/runs/49315947432) 首次电视作业受 Maven 429 影响，定向复测后全部通过。JVM 959/959，TV 352/352，双包四组小样和 4K 测试均有两次独立视频首帧。[相同设备对照](https://github.com/shawnhhh/aura-tv/actions/runs/49334663268)中连按时间波动，最终焦点均正确。旧版签名不同。真实网盘、家庭 NAS、TCL 及海信待复测。
 
