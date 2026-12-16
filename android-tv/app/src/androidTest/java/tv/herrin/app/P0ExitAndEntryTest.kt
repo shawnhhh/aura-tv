@@ -38,7 +38,9 @@ class P0ExitAndEntryTest {
         }
     }
     @Test fun identicalGrayButtonsNavigateBothWaysAndBackCancels(){
-        ready();back()
+        ready()
+        compose.waitUntil(5000){ runCatching { compose.onNodeWithTag("nav-首页").assertIsFocused() }.isSuccess }
+        back()
         val a=compose.onNodeWithTag("exit-confirm"); val b=compose.onNodeWithTag("exit-cancel")
         b.assertIsFocused()
         val left=a.captureToImage().toPixelMap();val right=b.captureToImage().toPixelMap()

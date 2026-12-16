@@ -777,14 +777,17 @@ ${server.url("/news.mp4")}
                 }.isSuccess
             }
             assertEquals("Background trusted layout prefetch must never open media",0,mediaCalls.get())
-            fun frames() = HerrinPlaybackDiagnosticJournal.export().lineSequence().count { "CLICK_TO_FIRST_FRAME" in it }
+            fun lastFrameLine() = HerrinPlaybackDiagnosticJournal.export().lineSequence().lastOrNull { "CLICK_TO_FIRST_FRAME" in it }
             fun playFirstEpisode() {
                 compose.onNodeWithTag("player-root-focus").assertDoesNotExist()
                 list.performScrollToNode(hasTestTag("episode-1"))
                 compose.onNodeWithTag("episode-1").performClick()
             }
-            fun awaitSelectedFrame(before: Int) {
-                compose.waitUntil(30000) { frames() > before }
+            fun awaitSelectedFrame(before: String?) {
+                compose.waitUntil(30000) {
+                    val latest = lastFrameLine()
+                    latest != null && latest != before
+                }
                 compose.onNodeWithTag("player-root-focus").assertIsDisplayed()
                 exitPlayer()
                 compose.waitUntil(10000) { runCatching { compose.onNodeWithTag("film-detail-list").assertExists() }.isSuccess }
@@ -795,7 +798,7 @@ ${server.url("/news.mp4")}
                 compose.onNodeWithTag("source-node-menu").performClick()
                 val nodeTag = "source-node-" + HerrinDiscoveryNodes.id(root, site, null)
                 compose.waitUntil(10000) { runCatching { compose.onNodeWithTag(nodeTag).assertExists() }.isSuccess }
-                val beforeFrame = frames()
+                val beforeFrame = lastFrameLine()
                 compose.onNodeWithTag(nodeTag).performClick()
                 playFirstEpisode()
                 awaitSelectedFrame(beforeFrame)
@@ -819,7 +822,7 @@ ${server.url("/news.mp4")}
             val bNode = HerrinDiscoveryNodes.id(root,
                 TvBoxSite("CMS B", false, server.url("/b").toString(), key = "b"), null)
             compose.onNodeWithTag("source-node-menu").performClick()
-            val beforeA = frames()
+            val beforeA = lastFrameLine()
             compose.onNodeWithTag("source-node-$aNode").performClick()
             playFirstEpisode()
             awaitSelectedFrame(beforeA)
@@ -859,7 +862,7 @@ ${server.url("/news.mp4")}
             compose.onNodeWithTag("source-node-$bNode").performClick()
             compose.onNodeWithTag("source-node-menu").assertTextEquals("CMS B ▾")
             assertEquals("Selecting the retained node must remain media-free", mediaBeforeRetry, mediaCalls.get())
-            val beforeRetryFrame = frames()
+            val beforeRetryFrame = lastFrameLine()
             playFirstEpisode()
             awaitSelectedFrame(beforeRetryFrame)
             try {
