@@ -1,6 +1,6 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
-> 2026-12-15 [0.4.79-alpha / 83 · 播放稳定、插件 Toast 拦截、跨集字幕、预加载与瘦身](android-tv/docs/detail-player/PLAYBACK-0.4.79.md)。继承 5d9c085d。针对海信 VIDAA_TV 0.4.78 实机诊断包与截图 `IMG_6991.jpeg` 集中修复 7 项：新增宿主 `com.github.catvod.utils.Notify` 静默拦截插件「此資源失敗」Toast；`DETAILS`/`PLAY`/二维码弹窗加写锁隔离并发 `SEARCH` 并区分显式切站与后台 `searchOnly` 预热以消除 `ADDRESS_LISTENER_UNATTRIBUTED` 与误报会话过期；HLS 清单上限 4 MiB、误标二进制流式透传与 `VideoBufferProgress` 字节推进宽限；在线字幕按剧名词干稳定 `family`、过滤同语系错剧与互补中文回退；Spider 主站优先铺开+3 并发；独立 `BrowseAndEpisodePreload.kt` 与无锁 `peekMemory()` 实现四栏目与个人库分集剧照预加载；开启原生库压缩打包并产出电视精简包 `HERRIN-TV-perf-r8-arm`（约 15–16 MB）。全量 CI 验证中，TCL 与海信真机待验。
+> 2026-12-16 [0.4.79-alpha / 83 · 播放稳定、插件 Toast 拦截、跨集字幕、预加载与瘦身](android-tv/docs/detail-player/PLAYBACK-0.4.79.md)。继承 5d9c085d。交付源码 [cbed3dcb](https://github.com/shawnhhh/aura-tv/commit/cbed3dcbb9efe0b817580fceb36e9a754a19db1d)（[Run 49672328843](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843)：JVM 968/968、Lint 0 错误、API 28/31/34 全绿、`delivery-audit` 双包 6/6 全绿、`tmdb-abba` 缓存切页快 1173 ms）。后续仅修两处测试辅助代码 `e8d4c70a`（生产代码零差异），[TV 全套复验 Run 49685258908](https://github.com/shawnhhh/aura-tv/actions/runs/49685258908) **364/364 通过**。完成海信诊断包 7 项修复：宿主 `com.github.catvod.utils.Notify` 静默拦截插件「此資源失敗」Toast；`DETAILS`/`PLAY`/二维码写锁隔离并发 `SEARCH` 并区分显式切站与后台 `searchOnly`；HLS 上限 4 MiB/误标二进制透传/`VideoBufferProgress` 字节宽限；跨集字幕剧名词干 `family` 与错剧过滤；Spider 主站优先+3 并发；四栏目与个人库分集剧照预加载；原生库压缩 + ARM 精简包 `HERRIN-TV-perf-r8-arm` 降至 **15.13 MiB**（全架构 R8 22.61 MiB）。TCL 与海信真机待验。
 
 > 2026-12-15 [0.4.78-alpha / 82 · 统一解码兼容性](android-tv/docs/detail-player/PLAYBACK-0.4.78.md)。继承 4ed50293。20aa430a 引入媒体级解码恢复，c32a39b5 让音视频共用 FFmpeg。交付 d1aa9e70，双包九组均有首帧和音频输出，受控 4K 和重播通过。[全量 Run](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938) JVM 963/963，TV 363/364。Maven 限流和多音轨 HEVC 测试提前结束导致原流水线失败，9f189041 [三系统定向验证](https://github.com/shawnhhh/aura-tv/actions/runs/49421089694) 68/68。与 0.4.72 同机对照首绘和连按均值较高，旧版签名不同。真实网盘、杜比视界、NAS、TCL 和海信待验。
 
@@ -23,6 +23,7 @@
 - **仓库**：`shawnhhh/aura-tv`
 - **当前分支**：`codex/herrin-p0-live-playback-20261110`
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
+- 交付源码 [cbed3dcbb9efe0b817580fceb36e9a754a19db1d](https://github.com/shawnhhh/aura-tv/commit/cbed3dcbb9efe0b817580fceb36e9a754a19db1d)，[Run 49672328843](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843)；纯测试辅助修正 [e8d4c70a42c63557bd2c98c92f67861e9afceb1c](https://github.com/shawnhhh/aura-tv/commit/e8d4c70a42c63557bd2c98c92f67861e9afceb1c) 通过完整 TV API 30 364/364 [Run 49685258908](https://github.com/shawnhhh/aura-tv/actions/runs/49685258908)（不改变 APK）。
 - 上轮交付源码 [d1aa9e7054703e9b45782c911ea53bd7fc09d3b5](https://github.com/shawnhhh/aura-tv/commit/d1aa9e7054703e9b45782c911ea53bd7fc09d3b5)，[Run 49418641938](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938)。
 - 当前构建为 `versionCode = 83`，`versionName = "0.4.79-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
@@ -190,8 +191,11 @@
 
 ## 11. 最新 APK 信息
 
-- [0.4.78 R8 性能版 · 主包](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938/artifacts/16824377928) 和 [Debug 完整诊断版](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938/artifacts/16824612782)。同包名、同签、同源、同版本。归档有效期至 2026-12-28。
-- [双包 SHA-256、证书、大小与构建时间](android-tv/docs/detail-player/PLAYBACK-0.4.78.md#交付核验)。同批 Perf 到 Debug 已在模拟器覆盖安装。上次交付的 0.4.77 证书与本批不同，不能直接覆盖。请保留旧应用和数据。
+- **0.4.79-alpha / 83（交付源码 `cbed3dcb`，[Run 49672328843](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843)）**：
+  - [电视精简性能版 · ARM64/ARMv7（推荐装电视，15.13 MiB）](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16941988675)（直链：[HERRIN-TV-perf-r8-arm.zip](https://nightly.link/shawnhhh/aura-tv/actions/runs/49672328843/HERRIN-TV-perf-r8-arm.zip)）
+  - [全架构 R8 性能版（22.61 MiB）](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16941424191)（直链：[HERRIN-TV-perf-r8.zip](https://nightly.link/shawnhhh/aura-tv/actions/runs/49672328843/HERRIN-TV-perf-r8.zip)）
+  - [Debug 完整诊断版（44.13 MiB）](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16942677851)（直链：[HERRIN-personal-library-debug-diagnostic.zip](https://nightly.link/shawnhhh/aura-tv/actions/runs/49672328843/HERRIN-personal-library-debug-diagnostic.zip)）
+- 三包同包名（`tv.herrin.app`）、同签（`38bd1a3570abd80a96313f8730852a3c38d4e2182d859d98f99b0b0bff70ef38`）、同源（`cbed3dcb`）、同版本（`0.4.79-alpha / 83`），归档有效期至 `2026-12-29`。完整字节数与 SHA-256 见 [PLAYBACK-0.4.79.md](android-tv/docs/detail-player/PLAYBACK-0.4.79.md#交付-apk-核验同源码-cbed3dcb同包名-tvherrinapp同签名证书)。与 0.4.78 临时证书不同，不能直接覆盖旧版，请先保留旧版数据或卸载后安装。
 - **默认验证影视源配置地址**：`http://www.饭太硬.net/tv`（IDN `http://www.xn--sss604efuw.net/tv`，本次保持受控 HTTP/IDN/图片尾部解码与协议测试，真实在线源链路仍待真机实网确认）。
 
 ---

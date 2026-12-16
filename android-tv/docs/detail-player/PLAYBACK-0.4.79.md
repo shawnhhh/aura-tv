@@ -32,7 +32,28 @@
 
 ## 最终验证与交付核验
 
-（待 CI 完整回归通过后回填 Commit SHA、Run URL、Artifact ID、APK 字节数与 SHA-256。）
+- **交付源码**：[`cbed3dcbb9efe0b817580fceb36e9a754a19db1d`](https://github.com/shawnhhh/aura-tv/commit/cbed3dcbb9efe0b817580fceb36e9a754a19db1d)（主回归流水线 [Run 49672328843](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843)）；后续仅修正两处 `androidTest` 测试辅助代码 [`e8d4c70a42c63557bd2c98c92f67861e9afceb1c`](https://github.com/shawnhhh/aura-tv/commit/e8d4c70a42c63557bd2c98c92f67861e9afceb1c)（生产代码 `android-tv/app/src/main/` 零差异），完整 TV API 30 复验 [Run 49685258908](https://github.com/shawnhhh/aura-tv/actions/runs/49685258908) **364/364 通过（0 失败、0 跳过）**，交付 APK 未重打包。
+
+| 自动化验证项 | 结果 | 详情 |
+| --- | --- | --- |
+| `verification-scope` + 6 项离线门禁 | 通过 | 静态/边界/原生门禁全绿，根目录 GitHub Pages 资产零改动 |
+| `debug`（JVM + Lint + 三包产出） | 通过 | JVM 968/968（含真实 SMB2/SMB3 与新增 5 项 `HerrinBatch9FixesTest`），Lint 0 错误；全 4 ABI 20 个解码库与 ARM 12 个原生库（含 10 个 FFmpeg/Media3 解码库）逐一 SHA-256 校验一致 |
+| `diagnostic-api28`（Android 9） | 通过 | 含 `DecoderMatrix78Test`、`SubtitleMemory75Test`、`OwnedSpiderMedia75Test`、`PhoneDiagnosticExportTest` 等全绿 |
+| `diagnostic-api34`（Android 14） | 通过 | 含 `DecoderMatrix78Test`、`HevcMain10PlaybackTest`、遥控/个人库/诊断导出等全绿 |
+| `delivery-audit`（双包独立驱动实装） | 通过 | 6/6 全通过：`PASS-perf`、`PASS-4K-perf`、`PASS-codecs-perf`、`PASS-debug`、`PASS-4K-debug`、`PASS-codecs-debug`（Artifact `16943373203`） |
+| `emulator / TV full suite`（API 30） | 通过 | [Run 49685258908](https://github.com/shawnhhh/aura-tv/actions/runs/49685258908) **364/364 通过**（0 失败、0 跳过）；Run 49672328843 原仅因测试 `frames()` 在 256 条环形缓冲满载时按总条数计数导致漏计（日志已确认 `CLICK_TO_FIRST_FRAME MS=1008`） |
+| `startup-api31`（Android 12 启动） | 通过 | 核验同批 Debug SHA-256；强停首绘 203 ms / 到首页 5256 ms，已配置离线首绘 194 ms / 到首页 4817 ms |
+| `tmdb-abba`（同机对照） | 通过 | 11 次缓存切页均值 `2211.5 ms`（较基线 `3384.5 ms` 快 **1173.0 ms**），120 次遥控连按均值 `3884 ms`（较基线 `4232 ms` 快 **348 ms**），四轮最终焦点全正确 |
+
+### 交付 APK 核验（同源码 `cbed3dcb`、同包名 `tv.herrin.app`、同签名证书）
+
+- 统一签名证书 SHA-256：`38bd1a3570abd80a96313f8730852a3c38d4e2182d859d98f99b0b0bff70ef38`（CI 临时签名，与 0.4.78 证书不同，不能直接覆盖旧版，请保留旧版/数据或卸载后安装；归档有效期至 `2026-12-29T23:38Z`）
+
+| 产物 | Artifact ID | 文件与大小（较 0.4.78） | ABI | APK SHA-256 |
+| --- | --- | --- | --- | --- |
+| **电视精简性能版（推荐日常装电视）** `HERRIN-TV-perf-r8-arm` | [`16941988675`](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16941988675) | `app-perf-arm.apk` · **15,867,434 字节（15.13 MiB）**（较 44.70 MB 缩小 **64.5%**） | `arm64-v8a` + `armeabi-v7a`（12 个 `.so`，含全部 10 个 FFmpeg/dav1d 解码库） | `29ce22c18b4199d91c50ed81ab4856085a2ab0860c0b718a0c9c65bc99cc3f5e` |
+| 全架构 R8 性能版 `HERRIN-TV-perf-r8` | [`16941424191`](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16941424191) | `app-perf.apk` · **23,708,207 字节（22.61 MiB）**（较 44.70 MB 缩小 **47.0%**） | 全 4 ABI（24 个 `.so`） | `b650477d75755aa998167c659316b43e296b6880c40f2359244efd7538f737cd` |
+| Debug 完整诊断版 `HERRIN-personal-library-debug-diagnostic` | [`16942677851`](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843/artifacts/16942677851) | `app-debug.apk` · **46,270,642 字节（44.13 MiB）**（较 66.07 MB 缩小 **30.0%**） | 全 4 ABI（24 个 `.so`，`debuggable=true`） | `01321676727dfc8c12f1d4a6274c3fd3dc7843553fa50d0888ee8b85c271c9ad` |
 
 ## 真机复测清单（TCL T7L Ultra 与海信 C2 待验）
 
