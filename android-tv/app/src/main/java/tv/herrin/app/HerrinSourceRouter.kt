@@ -360,7 +360,9 @@ internal object HerrinFilmIdentityMatch {
     internal fun metadataMatches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
         if (offer.mediaType.isNotBlank() && request.mediaType != offer.mediaType) return false
         val offeredTvId = offer.film.tmdbTvId?.takeIf { it > 0 }
-        if (request.mediaType == "tv" && request.tmdbId != null && offeredTvId != null &&
+        // Personal file classification is itself acquiring a TMDB identity.
+        if (offer.sourceType != HerrinSourceType.NAS && request.mediaType == "tv" &&
+            request.tmdbId != null && offeredTvId != null &&
             request.tmdbId != offeredTvId) return false
         if (request.season != null && offer.season != null && request.season != offer.season) return false
         if (request.episode != null && offer.episode != null && request.episode != offer.episode) return false

@@ -172,7 +172,7 @@ public final class NativeFongMiHls {
             // Use the same authority, site and capability checks as playerContent,
             // including IPv6 and alternative loopback forms. Never fall back to a
             // raw local URL when a malformed reference fails validation.
-            return NativeFongMiRoute.url(sanitizeHttpReference(candidate), siteKey, proxy);
+            return NativeFongMiRoute.providerReference(sanitizeHttpReference(candidate), siteKey, proxy);
         }
         return original;
     }
