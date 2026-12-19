@@ -1,0 +1,18 @@
+# Local real-device test artifacts, logs, reports, and ephemeral QR screenshots
+.local-test-artifacts/
+native-device-evidence/
+evidence/
+
+# Never commit exported diagnostics, QR captures, or signing keys
+HERRIN-diagnostics*.zip
+qr_auth_*.png
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Local caches & OS files
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
