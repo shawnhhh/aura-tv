@@ -322,6 +322,20 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
      */
     private Object[] rewriteHls(Object[] response, Map<String, String> headers, String capability,
                                 boolean isHead, String activeSiteKey, String ownedId) throws Exception {
+        if (!isHead && response != null && response.length >= 1 && response[0] instanceof Response raw) {
+            Response.IStatus status = raw.getStatus();
+            InputStream rawData = raw.getData();
+            if (status != null && status.getRequestStatus() == 200 && rawData != null) {
+                String rawMime = raw.getMimeType() != null && !raw.getMimeType().isEmpty()
+                    ? raw.getMimeType() : "application/octet-stream";
+                Map<String, String> copied = new LinkedHashMap<>();
+                for (String name : HeadersOnly.METADATA) {
+                    String value = raw.getHeader(name);
+                    if (value != null) copied.put(name, value);
+                }
+                response = new Object[]{200, rawMime, rawData, copied};
+            }
+        }
         if (response != null && response.length >= 3 && response[1] == null && response[2] instanceof InputStream) {
             response = response.clone();
             response[1] = "application/octet-stream";
@@ -344,28 +358,25 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             }
         }
         if (gzipped) {
-            if (!declared && !mime.startsWith("text/") && !mime.contains("json") && !mime.contains("xml")) {
+            if (!declared && !mime.startsWith("text/") && !mime.contains("json") &&
+                !mime.contains("xml") && !mime.startsWith("application/octet-stream")) {
                 return response;
             }
             InputStream sourceStream = (InputStream) response[2];
-            ByteArrayOutputStream rawOut = new ByteArrayOutputStream();
-            try (java.util.zip.GZIPInputStream gunzip = new java.util.zip.GZIPInputStream(sourceStream)) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = gunzip.read(buf)) != -1) {
-                    if (rawOut.size() + n > NativeFongMiHls.MAX_MANIFEST_BYTES) {
-                        diagnosticFailure("HLS_MANIFEST_SIZE_LIMIT");
-                        throw new IOException("Gzipped manifest exceeded safe size");
-                    }
-                    rawOut.write(buf, 0, n);
-                }
-            }
             Object[] copy = response.clone();
-            copy[2] = new ByteArrayInputStream(rawOut.toByteArray());
+            // Stream uncompressed data through the same bounded prefix probe.
+            // Large gzip-compressed media segments are not manifest-sized.
+            try {
+                copy[2] = new java.util.zip.GZIPInputStream(sourceStream);
+            } catch (IOException failure) {
+                sourceStream.close();
+                throw failure;
+            }
             if (rawHeaders != null) {
                 Map<Object, Object> cleaned = new LinkedHashMap<>();
                 for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
-                    if (!"content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey()))) {
+                    if (!"content-encoding".equalsIgnoreCase(String.valueOf(entry.getKey())) &&
+                        !"content-length".equalsIgnoreCase(String.valueOf(entry.getKey()))) {
                         cleaned.put(entry.getKey(), entry.getValue());
                     }
                 }

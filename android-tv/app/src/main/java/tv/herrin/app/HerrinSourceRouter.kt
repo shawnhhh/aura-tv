@@ -265,42 +265,106 @@ internal class HerrinFilmRouter(private val sources: List<HerrinFilmSource>, pri
 }
 
 internal object HerrinFilmIdentityMatch {
-    private val trailingSeason = Regex(
-        "(?i)(?:[\\s·._-]*)(?:第[一二三四五六七八九十百\\d]+(?:[-~至][一二三四五六七八九十百\\d]+)?[季部]|全[一二三四五六七八九十百\\d]+季|\\d+[-~至]\\d+季|season\\s*\\d+(?:\\s*[-~]\\s*\\d+)?|s0?\\d+(?:\\s*[-~]\\s*s?0?\\d+)?)$"
-    )
+    private const val SEASON_ATOM =
+        "(?:第[一二三四五六七八九十百\\d]+[季部](?:\\s*[-~至 ]\\s*第?[一二三四五六七八九十百\\d]+[季部])?" +
+            "|第[一二三四五六七八九十百\\d]+\\s*[-~至 ]\\s*[一二三四五六七八九十百\\d]+[季部]" +
+            "|全[一二三四五六七八九十百\\d]+(?:\\s*[-~至 ]\\s*[一二三四五六七八九十百\\d]+)?季" +
+            "|\\d+\\s*[-~至 ]\\s*\\d+全?季" +
+            "|season\\s*\\d+(?:\\s*[-~ ]\\s*(?:season\\s*)?\\d+)?" +
+            "|s0?\\d+(?:\\s*[-~ ]\\s*s?0?\\d+)?(?:e0?\\d+(?:\\s*[-~ ]\\s*e?0?\\d+)?)?)"
+
+    private val trailingSeason = Regex("(?i)(?:[\\s·._-]*)(?:[\\[【(（]\\s*)?$SEASON_ATOM(?:\\s*[\\]】)）])?$")
+    private val bracketedSeason = Regex("(?i)[\\[【(（]\\s*$SEASON_ATOM\\s*[\\]】)）]")
+    private val parenthesizedAlias = Regex("^(.+?)[\\s]*[(（\\[]([^()（）\\[\\]]{2,80})[)）\\]]$")
+    private val aliasDelimiters = Regex("\\s*[/|｜]\\s*")
+    private val cjkLatinSplit = Regex("^([\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF0-9\\s·._-]+?)\\s+([A-Za-z][A-Za-z0-9'&!?, ._-]{2,})$")
+    private val latinCjkSplit = Regex("^([A-Za-z][A-Za-z0-9'&!?, ._-]{2,}?)\\s+([\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF][\\u4E00-\\u9FFF\\u3400-\\u4DBF\\u3040-\\u30FF0-9\\s·._-]+)$")
 
     internal fun stripTrailingSeason(raw: String): String {
-        val cleaned = ArtworkTitle.searchQuery(raw).replace(trailingSeason, "").trim()
-        return cleaned.ifBlank { raw }
+        var current = ArtworkTitle.searchQuery(raw).replace(bracketedSeason, " ").trim()
+        var previous: String
+        do {
+            previous = current
+            current = current.replace(trailingSeason, "").trim()
+            // Re-run searchQuery in case stripping a season uncovered trailing release tags.
+            if (current != previous && current.isNotBlank()) {
+                current = ArtworkTitle.searchQuery(current)
+            }
+        } while (current != previous && current.isNotBlank())
+        return current.ifBlank { raw }
     }
 
-    internal fun hasTrailingSeason(raw: String): Boolean =
-        trailingSeason.containsMatchIn(ArtworkTitle.searchQuery(raw))
+    internal fun hasTrailingSeason(raw: String): Boolean {
+        val cleaned = ArtworkTitle.searchQuery(raw)
+        return trailingSeason.containsMatchIn(cleaned) || bracketedSeason.containsMatchIn(cleaned)
+    }
 
-    fun matches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
+    /**
+     * Checks whether any offered title or alias unambiguously matches a requested title.
+     * Supports:
+     * - Exact normalized match
+     * - Whole-series TV season/range suffixes (e.g. "绝命毒师 全5季", "绝命毒师 第一季-第五季", "Breaking Bad S01-S05")
+     * - Slash/pipe-delimited alias pairs (e.g. "绝命毒师 / Breaking Bad")
+     * - Bilingual combined titles where BOTH halves match requested names (e.g. "绝命毒师 Breaking Bad",
+     *   "最后生还者(The Last of Us)"), while rejecting subtitle sequels/spinoffs ("奥德赛：归来", "绝命毒师 El Camino").
+     */
+    internal fun titleMatches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
+        val requested = request.names.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
+        if (requested.isEmpty()) return false
+        val allowSeasonStrip = request.mediaType == "tv" && request.season == null &&
+            (offer.mediaType == "tv" || offer.mediaType.isBlank())
+        val rawOffered = listOf(offer.film.title) + offer.titleAliases
+
+        fun singleMatches(candidate: String): Boolean {
+            val norm = ArtworkTitle.normalize(candidate)
+            if (norm.isNotBlank() && norm in requested) return true
+            if (allowSeasonStrip && hasTrailingSeason(candidate)) {
+                val stripped = ArtworkTitle.normalize(stripTrailingSeason(candidate))
+                if (stripped.isNotBlank() && stripped in requested) return true
+            }
+            return false
+        }
+
+        for (raw in rawOffered) {
+            if (singleMatches(raw)) return true
+            val query = ArtworkTitle.searchQuery(raw)
+            // Slash / pipe alias lists (never colon subtitles)
+            if (aliasDelimiters.containsMatchIn(query)) {
+                val parts = query.split(aliasDelimiters).map(String::trim).filter(String::isNotBlank)
+                if (parts.size in 2..4 && parts.all(::singleMatches)) return true
+            }
+            // Parenthesized bilingual alias: "绝命毒师(Breaking Bad)"
+            parenthesizedAlias.matchEntire(query)?.let { match ->
+                val mainPart = match.groupValues[1].trim()
+                val innerPart = match.groupValues[2].trim()
+                if (singleMatches(mainPart) && singleMatches(innerPart)) {
+                    return true
+                }
+            }
+            // Space-separated bilingual title: "绝命毒师 Breaking Bad" or "最后生还者 第一季 The Last of Us S01"
+            if (!query.contains(':') && !query.contains('：')) {
+                val pair = cjkLatinSplit.matchEntire(query) ?: latinCjkSplit.matchEntire(query)
+                if (pair != null) {
+                    val left = pair.groupValues[1].trim()
+                    val right = pair.groupValues[2].trim()
+                    if (singleMatches(left) && singleMatches(right)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun matches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean =
+        titleMatches(request, offer) && metadataMatches(request, offer)
+
+    internal fun metadataMatches(request: HerrinFilmIdentity, offer: HerrinSourceMovie): Boolean {
         if (offer.mediaType.isNotBlank() && request.mediaType != offer.mediaType) return false
         if (request.season != null && offer.season != null && request.season != offer.season) return false
         if (request.episode != null && offer.episode != null && request.episode != offer.episode) return false
-        val requested = request.names.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        val rawOffered = listOf(offer.film.title) + offer.titleAliases
-        val offered = rawOffered.map(ArtworkTitle::normalize).filter(String::isNotBlank).toSet()
-        var matchedBySeasonStrip = false
-        if (requested.intersect(offered).isEmpty()) {
-            if (request.mediaType == "tv" && request.season == null) {
-                val strippedOffered = rawOffered
-                    .filter(::hasTrailingSeason)
-                    .map { ArtworkTitle.normalize(stripTrailingSeason(it)) }
-                    .filter(String::isNotBlank)
-                    .toSet()
-                if (requested.intersect(strippedOffered).isEmpty()) return false
-                matchedBySeasonStrip = true
-            } else return false
-        }
         val requestedYear = request.year
         val sourceYear = offer.film.year.toIntOrNull()
         if (requestedYear != null && sourceYear != null) {
-            val yearOk = if (request.mediaType == "tv" && request.season == null &&
-                (matchedBySeasonStrip || rawOffered.any(::hasTrailingSeason))) {
+            val yearOk = if (request.mediaType == "tv" && request.season == null) {
                 sourceYear in (requestedYear - 1)..(requestedYear + 15)
             } else {
                 kotlin.math.abs(requestedYear - sourceYear) <= 1

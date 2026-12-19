@@ -35,7 +35,8 @@ internal data class ArtworkIdentity(val title: String, val year: String?, val me
 
 internal object ArtworkTitle {
     private val punctuation = Regex("[^\\p{L}\\p{N}]+")
-    private val technical = "(?:2160[Pp]|1080[Pp]|720[Pp]|[48][Kk]|[Hh][Dd][Rr](?:10\\+?)?|[Dd]olby[ ._-]?[Vv]ision|[Dd][Vv]|杜比视界|杜比|蓝光|超清|高清|高码|原盘|臻彩|60帧|60[Ff][Pp][Ss]|高帧率|无删减|未删减|导演剪辑版|加长版|典藏版|修复版|中英双字|中英字幕|双语字幕|简繁中字|简中|繁中|特效字幕|国语中字|国语|国配|粤语|双语|中文字幕|中字|字幕|无字幕|内嵌字幕|[Ww][Ee][Bb][- ]?[Dd][Ll]|[Bb][Dd][Rr]ip|[Rr][Ee][Mm][Uu][Xx]|[Bb][Dd]|[Hh][Dd]|[Hh]\\.?26[45]|[Xx]26[45]|[Hh][Ee][Vv][Cc]|[Aa][Aa][Cc]|[Dd][Tt][Ss]|[Aa][Tt][Mm][Oo][Ss]|阿里云盘|百度网盘|夸克网盘|夸克|阿里|百度|迅雷|天翼|网盘|合集|完整版|完结|全集|更新至?\\d+集)"
+    private val technical = "(?:2160[Pp]|1080[Pp]|720[Pp]|[48][Kk]|[Hh][Dd][Rr](?:10\\+?)?|[Ss][Dd][Rr]|[Dd]olby[ ._-]?[Vv]ision|[Dd][Vv]|杜比视界|杜比|蓝光|超清|高清|高码率|高码|原盘|臻彩|60帧|60[Ff][Pp][Ss]|高帧率|无删减|未删减版|未删减|导演剪辑版|加长版|典藏版|修复版|中英双字|中英字幕|双语字幕|英语中字|英文中字|英字|双字|内封中字|内封字幕|外挂字幕|特效双字|官中|简繁中字|简中|繁中|特效字幕|国语中字|国语|国配|粤语|双语|中文字幕|中字|字幕|无字幕|内嵌字幕|[Ww][Ee][Bb][- ]?[Dd][Ll]|[Bb]lu[- ]?[Rr]ay|[Bb][Dd][Rr]ip|[Rr][Ee][Mm][Uu][Xx]|[Bb][Dd]|[Hh][Dd]|[Hh]\\.?26[45]|[Xx]26[45]|[Hh][Ee][Vv][Cc]|10[Bb]it|8[Bb]it|[Aa][Aa][Cc]|[Dd][Tt][Ss]|[Dd][Dd][Pp]?5\\.1|[Tt]rue[Hh][Dd]|[Aa][Tt][Mm][Oo][Ss]|阿里云盘|百度网盘|夸克网盘|夸克|阿里|百度|迅雷|天翼|网盘|合集|完整版|完结|全集|全季|全套|附花絮|含花絮|带花絮|更新至?\\d+集)"
+    private val bracketCategory = Regex("(?:美剧|英剧|日剧|韩剧|港剧|台剧|泰剧|国产剧|欧美剧|日漫|国漫|番剧|剧集|连续剧|TV版)")
     private val brackets = Regex("[\\[【(（]([^\\]】)）]{1,100})[\\]】)）]")
     private val tag = Regex("(?i)(?<![\\p{L}\\p{N}])$technical(?![\\p{L}\\p{N}])")
     // Source filenames often concatenate flags without separators:
@@ -43,8 +44,9 @@ internal object ArtworkTitle {
     // Strip only known complete technical suffix tokens, never arbitrary words.
     private val bareTechnical = Regex(technical)
     private val trailingTechnical = Regex("(?:$technical)$")
-    private val trailingChineseTag = Regex("(?:国语中字|国语|粤语|国配|中英双字|中英字幕|双语字幕|简繁中字|中文字幕|中字|无字幕|内嵌字幕|特效字幕|杜比视界|超清|高清|高码|原盘|蓝光|无删减|未删减|完整版|导演剪辑版|加长版|典藏版|修复版|合集|全集|完结|夸克|阿里|百度|迅雷|网盘)$")
+    private val trailingChineseTag = Regex("(?:国语中字|国语|粤语|国配|中英双字|中英字幕|双语字幕|英语中字|英文中字|英字|双字|内封中字|内封字幕|外挂字幕|特效双字|官中|简繁中字|中文字幕|中字|无字幕|内嵌字幕|特效字幕|杜比视界|超清|高清|高码率|高码|原盘|蓝光|无删减|未删减版|未删减|完整版|导演剪辑版|加长版|典藏版|修复版|合集|全集|全季|全套|完结|附花絮|含花絮|带花絮|夸克|阿里|百度|迅雷|网盘)$")
     private val separatedYear = Regex("(?<![\\p{L}\\p{N}])((?:19|20)\\d{2})(?![\\p{L}\\p{N}])")
+    private val bracketYearOrRange = Regex("(?:19|20)\\d{2}(?:\\s*[-~至]\\s*(?:19|20)\\d{2})?")
     private val genericCloudBucket = Regex("(?:夸克|阿里|百度|迅雷|天翼|网盘|玩偶|资源|合集|推荐|首页|4[Kk]|原盘|高码)")
 
     fun identify(film: Film): ArtworkIdentity {
@@ -66,15 +68,20 @@ internal object ArtworkTitle {
         return ArtworkIdentity(searchQuery(raw), year, type)
     }
 
+    private val tagSeparators = Regex("[\\s._+\\-·|/,，、&]+")
+    private val punctuationSeparators = Regex("[_.·]+")
+    private val spaces = Regex("[ \\t-]+")
+
     fun searchQuery(raw: String): String {
         val normalized = Normalizer.normalize(raw.trim(), Normalizer.Form.NFKC)
         var clean = normalized.replace(brackets) { result ->
-            val contents = result.groupValues[1]
+            val contents = result.groupValues[1].trim()
             val flagsOnly = contents.replace(bareTechnical, " ")
-                .replace(Regex("[\\s._+\\-·|]+"), "").isEmpty()
-            if (flagsOnly || contents.matches(Regex("(?:19|20)\\d{2}"))) " "
+                .replace(bracketCategory, " ")
+                .replace(tagSeparators, "").isEmpty()
+            if (flagsOnly || bracketYearOrRange.matches(contents)) " "
             else result.value
-        }.replace(Regex("[_.·]+"), " ")
+        }.replace(punctuationSeparators, " ")
         clean = clean.replace(tag, " ")
         // A bare year such as '1917' is a film title. Remove only a separated year beside a name.
         clean = clean.replace(separatedYear) { match ->
@@ -87,7 +94,7 @@ internal object ArtworkTitle {
             clean = clean.trim().replace(trailingChineseTag, "")
                 .replace(trailingTechnical, "")
         } while (last != clean)
-        clean = clean.replace(Regex("[ \\t-]+"), " ").trim(' ', '-', '[', ']', '【', '】')
+        clean = clean.replace(spaces, " ").trim(' ', '-', '[', ']', '【', '】')
         return clean.ifBlank { normalized }
     }
 
@@ -285,6 +292,20 @@ internal class ArtworkMetadataResolver(
         val category = manual?.mediaType ?: identity.mediaType ?: "movie"
         val key = hash("detail-v6|$category|$queryTitle|${identity.year}|${manual?.id}|${hash(token)}")
         val file = File(cacheRoot, "$key.json")
+        // Coalesce simultaneous shelf/detail cache misses before acquiring
+        // the shared network permit. Recheck both positive and negative entries.
+        return synchronized(lookupLocks[key.hashCode() and (lookupLocks.size - 1)]) {
+            lookupCached(film, token, forceRefresh, onFailure, identity, queryTitle, manual, category, file)
+        }
+    }
+
+    private fun lookupCached(film: Film, token: String, forceRefresh: Boolean,
+        onFailure: ((TmdbLookupFailure) -> Unit)?, identity: ArtworkIdentity, queryTitle: String,
+        manual: TmdbManualMatch?, category: String, file: File): EnrichedArtwork? {
+        fun failed(issue: TmdbLookupFailure): EnrichedArtwork? {
+            onFailure?.invoke(issue)
+            return null
+        }
         if (!forceRefresh && file.isFile && file.length() in 1..16384) {
             val parsed = runCatching { JSONObject(file.readText()) }.getOrNull()
             val maxAge = if (parsed?.optBoolean("negative") == true) 3L * 3600 * 1000
@@ -510,6 +531,7 @@ internal class ArtworkMetadataResolver(
 
     companion object {
         private val networkLimit = Semaphore(3)
+        private val lookupLocks = Array(64) { Any() }
         private val rejectedTokens = ConcurrentHashMap<String, Long>()
         private val pathPattern = Regex("^/[a-zA-Z0-9_./-]+\\.(?:jpg|jpeg|png|webp)$")
         private fun acceptablePath(path: String) = pathPattern.matches(path) &&

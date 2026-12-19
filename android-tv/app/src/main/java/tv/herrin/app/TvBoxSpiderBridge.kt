@@ -752,6 +752,23 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             bootFault = if (boot) SpiderBootFault.from(error,SpiderStartupTrace.currentStage) else null)
     }
 
+    /**
+     * Cloud-drive / pan Spiders (e.g. Wogg/Quark/Ali/UC/Baidu) frequently spin up a private
+     * loopback HTTP server during site.init(). Running their init under the exclusive write lock
+     * ensures SpiderOwnedMedia.beginCapture() sees searches == 0 and attributes the listener cleanly.
+     */
+    private fun requiresExclusiveListenerCapture(site: TvBoxSite): Boolean {
+        val api = site.spiderApi.orEmpty().lowercase()
+        val key = site.key.lowercase()
+        val name = site.name.lowercase()
+        return api.contains("wogg") || api.contains("mogg") || api.contains("pan") ||
+            api.contains("quark") || api.contains("ali") || api.contains("cloud") ||
+            api.contains("baidu") || api.contains("panso") || api.contains("yiso") ||
+            api.contains("push") || api.contains("uc") ||
+            key.contains("玩偶") || key.contains("盘") || key.contains("wogg") ||
+            name.contains("玩偶") || name.contains("网盘") || name.contains("云盘")
+    }
+
     suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single,
             originSecret: String = localOriginSecret, loadHome: Boolean = true,
             access: SpiderActivationAccess? = null): SpiderResult<List<Film>> {
@@ -763,7 +780,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             if (access == null) load() else {
                 // Hold the JVM lock entirely on this interruptible worker thread.
                 // The service mutex still serializes every BROWSE/DETAILS/PLAY.
-                val append = !loadHome && synchronized(lifecycle) {
+                val append = !loadHome && !requiresExclusiveListenerCapture(site) && synchronized(lifecycle) {
                     val runtime = jarRuntime ?: return@synchronized false
                     val proxy = runtime.sharedProxy ?: return@synchronized false
                     val jar = site.jar ?: config.spiderJar ?: return@synchronized false
@@ -933,7 +950,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 val privateMedia = localProxy.ownedMedia as SpiderOwnedMedia
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.INITIALIZER)
                 val initFailure = if (cached != null) null else runCatching {
-                    privateMedia.capture(null) {
+                    privateMedia.captureAllowingAsyncBind(null) {
                         val initializer = loader.loadClass("com.github.catvod.spider.Init")
                         initializer.getMethod("init", Context::class.java).invoke(null, context)
                     }
@@ -950,7 +967,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 }
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.CONSTRUCT)
                 val spiderClass = loader.loadClass("com.github.catvod.spider.${spiderApi!!.removePrefix("csp_")}")
-                val spiderInstance = privateMedia.capture(site.key) {
+                fun createSpider(): Spider {
                     val instance = initialize { spiderClass.getDeclaredConstructor().newInstance() as Spider }
                     created.set(instance)
                     instance.siteKey = site.key
@@ -959,8 +976,11 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.SPIDER_INIT)
                     checkOpen(ticket)
                     initialize { instance.init(context, site.extension) }
-                    instance
+                    return instance
                 }
+                val spiderInstance = if (requiresExclusiveListenerCapture(site))
+                    privateMedia.captureAllowingAsyncBind(site.key, ::createSpider)
+                else privateMedia.capture(site.key, ::createSpider)
                 val slot = SpiderWarmPool.SiteSlot(
                     key = slotKey,
                     site = site,
@@ -1210,25 +1230,31 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 val initial = resolvePlayerRaw(raw, spider, selected, siteKey, localProxy, allowHttp)
                 if (initial is PlaybackResult.Unavailable && token != null && localMedia != null &&
                     initial.reason.contains("NATIVE_PROXY_ROUTE_REJECTED")) {
-                    kotlinx.coroutines.delay(60L)
-                    val captured = runInterruptible(Dispatchers.IO) { exclusive { localMedia.finishCapture(token, siteKey) } }
-                    if (captured) {
-                        return resolvePlayerRaw(raw, spider, selected, siteKey, localProxy, allowHttp)
+                    for (delayMs in longArrayOf(60L, 100L, 140L)) {
+                        kotlinx.coroutines.delay(delayMs)
+                        val captured = runInterruptible(Dispatchers.IO) { exclusive { localMedia.finishCapture(token, siteKey) } }
+                        if (captured) {
+                            return resolvePlayerRaw(raw, spider, selected, siteKey, localProxy, allowHttp)
+                        }
                     }
                 }
                 return initial
             }
             val (firstRaw, firstToken) = invokePlayerContent()
             var healthy = resolveWithCapture(firstRaw, firstToken)
-            if (foregroundPlayback && healthy is PlaybackResult.Unavailable &&
-                runInterruptible(Dispatchers.IO) {
+            if (foregroundPlayback && healthy is PlaybackResult.Unavailable) {
+                val dialogCompleted = runInterruptible(Dispatchers.IO) {
                     exclusive {
-                        if (localMedia == null) SpiderRuntimeActivityHost.awaitLegacyDialogIfShown()
-                        else localMedia.capture(siteKey) { SpiderRuntimeActivityHost.awaitLegacyDialogIfShown() }
+                        val token = localMedia?.beginCapture()
+                        val shown = SpiderRuntimeActivityHost.awaitLegacyDialogIfShown()
+                        if (shown) localMedia?.finishCapture(token, siteKey)
+                        shown
                     }
-                }) {
-                val (secondRaw, secondToken) = invokePlayerContent()
-                healthy = resolveWithCapture(secondRaw, secondToken)
+                }
+                if (dialogCompleted) {
+                    val (secondRaw, secondToken) = invokePlayerContent()
+                    healthy = resolveWithCapture(secondRaw, secondToken)
+                }
             }
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
             if (healthy is PlaybackResult.Ready) healthy.copy(media = healthy.media.copy(

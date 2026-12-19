@@ -47,6 +47,11 @@ class AudioSpeedController {
 }
 
 @OptIn(markerClass = [UnstableApi::class])
+internal fun needsTclPcm(manufacturer: String, brand: String, mime: String?): Boolean =
+    (mime == MimeTypes.AUDIO_E_AC3 || mime == MimeTypes.AUDIO_E_AC3_JOC) &&
+        (manufacturer.startsWith("TCL", ignoreCase = true) || brand.equals("TCL", ignoreCase = true))
+
+@OptIn(markerClass = [UnstableApi::class])
 internal class SwitchableAudioSink(
     delegate: AudioSink,
     private val controller: AudioSpeedController
@@ -137,15 +142,21 @@ internal class SwitchableAudioSink(
     override fun supportsFormat(format: Format): Boolean =
         getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
 
+    // Prevent the TCL HAL stall before it blocks audio writes. A protected
+    // stream retains its original capability path. PCM itself is never filtered.
+    private fun compressedAllowed(format: Format) = controller.isPassthroughAllowed() &&
+        !(format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE &&
+            needsTclPcm(android.os.Build.MANUFACTURER.orEmpty(), android.os.Build.BRAND.orEmpty(), format.sampleMimeType))
+
     override fun getFormatSupport(format: Format): Int {
-        if (!controller.isPassthroughAllowed() && format.sampleMimeType != MimeTypes.AUDIO_RAW) {
+        if (format.sampleMimeType != MimeTypes.AUDIO_RAW && !compressedAllowed(format)) {
             return AudioSink.SINK_FORMAT_UNSUPPORTED
         }
         return super.getFormatSupport(format)
     }
 
     override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport {
-        if (!controller.isPassthroughAllowed()) {
+        if (!compressedAllowed(format)) {
             return AudioOffloadSupport.DEFAULT_UNSUPPORTED
         }
         return super.getFormatOffloadSupport(format)

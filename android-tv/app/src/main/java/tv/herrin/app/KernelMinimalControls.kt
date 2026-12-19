@@ -88,8 +88,8 @@ internal fun KernelMinimalControls(
     var restoreTarget by remember { mutableStateOf<String?>(null) }
     val captionClock = session.subtitleClock
     val onlineSubtitles = captionClock?.candidates.orEmpty()
-    var onlineSubtitleLoading by remember { mutableStateOf(false) }
-    var onlineSubtitleApplyingId by remember { mutableStateOf<String?>(null) }
+    var onlineSubtitleLoading by remember(session, subtitleSeason, subtitleEpisode) { mutableStateOf(false) }
+    var onlineSubtitleApplyingId by remember(session, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
     var onlineSubtitleMessage by remember(title, subtitleSeason, subtitleEpisode) { mutableStateOf<String?>(null) }
     val subtitleSearchFocus = remember { FocusRequester() }
     val controlsWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -234,12 +234,12 @@ internal fun KernelMinimalControls(
                                     onInteraction()
                                     onlineSubtitleMessage = "无法确认当前季集"
                                 } else if (!onlineSubtitleLoading) {
-                                    captionClock?.manualChoice()
+                                    val ticket = captionClock?.manualChoice()
                                     onlineSubtitleLoading = true
                                     onlineSubtitleMessage = null
                                     onInteraction()
                                     scope.launch(Dispatchers.Main.immediate) {
-                                        val found = runCatching {
+                                        val found = try {
                                             OnlineSubtitleSearch.search(
                                                 title = title,
                                                 originalTitle = subtitleOriginalTitle,
@@ -247,9 +247,17 @@ internal fun KernelMinimalControls(
                                                 episode = subtitleEpisode,
                                                 release = session.subtitleMatch(subtitleOriginalTitle, subtitleSeason, subtitleEpisode)
                                             )
-                                        }.getOrDefault(emptyList())
-                                        if (!session.isClosed) captionClock?.candidates = found
+                                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                            throw cancel
+                                        } catch (failure: Exception) {
+                                            RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_SEARCH_FAILED",
+                                                level = "WARN", error = failure)
+                                            emptyList()
+                                        }
                                         onlineSubtitleLoading = false
+                                        if (session.isClosed || captionClock == null || ticket == null ||
+                                            !captionClock.current(ticket)) return@launch
+                                        captionClock.candidates = found
                                         onlineSubtitleMessage = when {
                                             found.isNotEmpty() -> null
                                             subtitleEpisode != null -> "未搜到本集字幕"
@@ -294,7 +302,8 @@ internal fun KernelMinimalControls(
                         onlineSubtitleApplyingId = onlineSubtitleApplyingId,
                         onlineSubtitleMessage = onlineSubtitleMessage ?: captionClock?.restoreMessage,
                         onSelectOnlineSubtitle = if (name == "字幕" && !session.whole) { candidate: OnlineSubtitleCandidate ->
-                            if (onlineSubtitleApplyingId == null && !session.isClosed && captionClock != null) {
+                            if (onlineSubtitleApplyingId == null && !session.isClosed && captionClock != null &&
+                                candidate.selectedEpisode == subtitleEpisode && candidate.selectedSeason == subtitleSeason) {
                                 onlineSubtitleMessage = null
                                 onInteraction()
                                 val ticket = captionClock.manualChoice()
@@ -311,7 +320,9 @@ internal fun KernelMinimalControls(
                                         } else onlineSubtitleMessage = "该字幕无效或下载失败，请换一条重试"
                                     } catch (cancel: kotlinx.coroutines.CancellationException) {
                                         throw cancel
-                                    } catch (_: Exception) {
+                                    } catch (failure: Exception) {
+                                        RuntimeDiagnostics.record("SUBTITLES", "ONLINE_SUBTITLE_APPLY_FAILED",
+                                            level = "WARN", error = failure)
                                         onlineSubtitleMessage = "字幕加载失败，请重试"
                                     } finally {
                                         onlineSubtitleApplyingId = null

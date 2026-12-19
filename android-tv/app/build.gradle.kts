@@ -49,8 +49,8 @@ android {
         minSdk = 26
         targetSdk = 35
         buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
-        versionCode = 83
-        versionName = "0.4.79-alpha"
+        versionCode = 84
+        versionName = "0.4.80-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     packaging {
@@ -90,6 +90,14 @@ android {
                 "proguard-rules.pro",
                 "../vendor/sardine-android/proguard-rules.pro"
             )
+        }
+        // Installable ARM R8 audit build for televisions whose existing package
+        // was signed by a different ephemeral CI key. No shared storage or UID.
+        create("vidda") {
+            initWith(getByName("perf"))
+            applicationIdSuffix = ".vidda"
+            ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+            matchingFallbacks += listOf("release", "debug")
         }
     }
     // Live provider tests are opt-in, only compiled when explicitly requested.

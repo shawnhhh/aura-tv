@@ -272,9 +272,31 @@ class TvBoxSpiderService : Service() {
     private val lock = Mutex()
     private val runtimeRwLock = java.util.concurrent.locks.ReentrantReadWriteLock(true)
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
-    private val searchExecutor = Executors.newFixedThreadPool(3) { runnable ->
-        Thread(runnable, "herrin-spider-search").apply { isDaemon = true }
+    // Keep nominal concurrency at 3 (enforced by host Semaphore(3)), with 3 extra overflow
+    // threads so one detached slow socket teardown never starves queued fast Spider sites.
+    // Core threads time out when idle so normal steady-state memory overhead stays zero.
+    private val searchExecutor = java.util.concurrent.ThreadPoolExecutor(
+        6, 6, 30L, TimeUnit.SECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(3),
+        { runnable -> Thread(runnable, "herrin-spider-search").apply { isDaemon = true } }
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val searchingSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    // A cancelled Future may still be inside plugin code. Keep its read lock
+    // and site reservation until it actually returns. An uninterruptible
+    // operation still gets a hard deadline before an exclusive writer times out.
+    private fun cancelSearch(future: java.util.concurrent.Future<*>, run: SpiderSearchRun) {
+        run.cancelQueued()
+        future.cancel(true)
+        if (run.armDeadline()) watchdog.schedule({
+            if (!run.done()) {
+                retiring = true
+                SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }, 5_000L, TimeUnit.MILLISECONDS)
     }
+
     private val worker by lazy { TvBoxSpiderWorker(applicationContext) }
     private val operations = java.util.concurrent.ConcurrentHashMap<Int, Job>()
     private data class ConcurrentSearchJob(
@@ -304,29 +326,13 @@ class TvBoxSpiderService : Service() {
         if (message.what == SpiderIpc.CANCEL_REQUEST) {
             val concurrent = concurrentJobs[message.arg1]
             if (concurrent != null && concurrent.reply == message.replyTo) {
-                concurrent.lifetime.cancelQueued()
-                concurrent.future.cancel(true)
+                cancelSearch(concurrent.future, concurrent.lifetime)
                 operations[message.arg1]?.cancel()
-                val replyTarget = message.replyTo
                 val cancelId = message.arg1
-                if (concurrent.lifetime.done()) {
-                    runCatching { replyTarget?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
-                        arg1 = cancelId; arg2 = 0
-                    }) }
-                } else {
-                    watchdog.schedule({
-                        val stillHung = !concurrent.lifetime.done()
-                        if (stillHung) {
-                            retiring = true
-                            SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
-                            watchdog.schedule({ android.os.Process.killProcess(android.os.Process.myPid()) },
-                                150, TimeUnit.MILLISECONDS)
-                        }
-                        runCatching { replyTarget?.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
-                            arg1 = cancelId; arg2 = if (stillHung) 1 else 0
-                        }) }
-                    }, 200, TimeUnit.MILLISECONDS)
-                }
+                runCatching { concurrent.reply.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                    arg1 = cancelId
+                    arg2 = 0
+                }) }
                 return@Handler true
             }
             val mustRetire = activeOperation == message.arg1 && authCaller?.first == message.replyTo
@@ -395,7 +401,12 @@ class TvBoxSpiderService : Service() {
                                         runtimeRwLock.readLock().lockInterruptibly()
                                         readLocked = true
                                         if (!lifetime.begin()) return@submit SpiderResult.Failure("检索已取消")
-                                        worker.searchWarmSiteBlocking(site, keyword)
+                                        if (!searchingSites.add(site.key)) return@submit SpiderResult.Failure("站点仍在结束上次搜索")
+                                        try {
+                                            worker.searchWarmSiteBlocking(site, keyword)
+                                        } finally {
+                                            searchingSites.remove(site.key)
+                                        }
                                     } finally {
                                         if (readLocked) runtimeRwLock.readLock().unlock()
                                         lifetime.finish()
@@ -416,16 +427,14 @@ class TvBoxSpiderService : Service() {
                                         is SpiderResult.Failure -> SpiderIpc.error(result.message)
                                     }
                                 } catch (_: java.util.concurrent.TimeoutException) {
-                                    lifetime.cancelQueued()
-                                    future.cancel(true)
+                                    cancelSearch(future, lifetime)
                                     SpiderIpc.error("站点搜索超时").put("searchTimeout", true)
                                 } catch (e: java.util.concurrent.ExecutionException) {
                                     SpiderIpc.error(SpiderFailureDetails.message(e.cause ?: e))
                                 }
                             }
                         } catch (cancelled: CancellationException) {
-                            lifetime.cancelQueued()
-                            futureRef?.cancel(true)
+                            futureRef?.let { cancelSearch(it, lifetime) }
                             throw cancelled
                         } catch (e: Exception) {
                             SpiderFailureTrace.record(applicationContext, e)
@@ -1237,14 +1246,10 @@ internal class TvBoxSpiderBridge(context: Context) {
                     else -> budget + 800
                 }
                 withTimeout(responseMs) { deferred.await() }
-            } catch (timeout: TimeoutCancellationException) {
-                retire(server,id)
-                retiredUntil = android.os.SystemClock.uptimeMillis() + 450
-                if (operation != SpiderIpc.PLAY) sourceSession.revoke()
-                invalidate("Spider 操作超时，请重新应用站点", TransportFault.TIMEOUT)
-                throw timeout
             } catch (cancel: CancellationException) {
-                if (cooperativeCancel) {
+                // A parent node budget also throws TimeoutCancellationException.
+                // Give a warmed SEARCH the same cancellation handshake in both cases.
+                if (cooperativeCancel && (operation == SpiderIpc.SEARCH || cancel !is TimeoutCancellationException)) {
                     val reply = CompletableDeferred<Boolean>()
                     cooperativeCancels[id] = reply
                     val sent = runCatching {
@@ -1261,7 +1266,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                     } else {
                         val expectedGen = generation
                         cleanupScope.launch {
-                            val mustRetire = withTimeoutOrNull(350) { reply.await() } ?: true
+                            val mustRetire = withTimeoutOrNull(700) { reply.await() } ?: true
                             cooperativeCancels.remove(id)
                             if (mustRetire && expectedGen == generation && remote?.binder === server.binder) {
                                 retire(server, id)
@@ -1275,7 +1280,9 @@ internal class TvBoxSpiderBridge(context: Context) {
                     retire(server,id)
                     retiredUntil = android.os.SystemClock.uptimeMillis() + 450
                     if (operation != SpiderIpc.PLAY) sourceSession.revoke()
-                    invalidate("Spider 旧请求已取消，正在回收执行会话")
+                    if (cancel is TimeoutCancellationException) {
+                        invalidate("Spider 操作超时，请重新应用站点", TransportFault.TIMEOUT)
+                    } else invalidate("Spider 旧请求已取消，正在回收执行会话")
                 }
                 throw cancel
             } catch (error: android.os.RemoteException) {

@@ -167,16 +167,71 @@ public final class NativeFongMiHls {
         if (candidate.regionMatches(true, 0, "proxy://", 0, 8)) {
             return NativeFongMiRoute.url(candidate, siteKey, proxy);
         }
-        try {
-            URI uri = new URI(candidate);
-            String host = uri.getHost();
-            boolean local = "http".equalsIgnoreCase(uri.getScheme()) &&
-                host != null && (host.equalsIgnoreCase("localhost") ||
-                host.equals("127.0.0.1") || host.equals("::1"));
-            if (local) return NativeFongMiRoute.url(candidate, siteKey, proxy);
-        } catch (Exception ignored) {
-            // Relative paths and external non-local references are unchanged.
+        if (candidate.regionMatches(true, 0, "http://", 0, 7) ||
+            candidate.regionMatches(true, 0, "https://", 0, 8)) {
+            // Use the same authority, site and capability checks as playerContent,
+            // including IPv6 and alternative loopback forms. Never fall back to a
+            // raw local URL when a malformed reference fails validation.
+            return NativeFongMiRoute.url(sanitizeHttpReference(candidate), siteKey, proxy);
         }
         return original;
+    }
+
+    /**
+     * Escapes illegal literal path/query characters (spaces, pipes, braces, brackets, quotes)
+     * in HTTP(S) HLS references so local loopback detection and Media3 OkHttpDataSource never
+     * fail with Malformed URL, while keeping scheme, authority, %XX escapes, and signed query order intact.
+     */
+    static String sanitizeHttpReference(String candidate) {
+        if (candidate == null || candidate.isEmpty()) return candidate;
+        int schemeEnd;
+        if (candidate.regionMatches(true, 0, "http://", 0, 7)) schemeEnd = 7;
+        else if (candidate.regionMatches(true, 0, "https://", 0, 8)) schemeEnd = 8;
+        else return candidate;
+        int pathStart = candidate.indexOf('/', schemeEnd);
+        int queryStart = candidate.indexOf('?', schemeEnd);
+        int split = pathStart >= 0 && queryStart >= 0 ? Math.min(pathStart, queryStart)
+            : pathStart >= 0 ? pathStart : queryStart;
+        if (split < 0) return candidate;
+        String suffix = candidate.substring(split);
+        StringBuilder out = null;
+        for (int i = 0; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            // Media3 must still be able to substitute HLS variables.
+            if (c == '{' && suffix.startsWith("{$", i)) {
+                int end = suffix.indexOf('}', i + 2);
+                if (end > i && suffix.substring(i + 2, end).matches("[A-Za-z0-9_-]+")) {
+                    if (out != null) out.append(suffix, i, end + 1);
+                    i = end;
+                    continue;
+                }
+            }
+            String escaped = switch (c) {
+                case ' ' -> "%20";
+                case '|' -> "%7C";
+                case '{' -> "%7B";
+                case '}' -> "%7D";
+                case '"' -> "%22";
+                case '<' -> "%3C";
+                case '>' -> "%3E";
+                case '[' -> "%5B";
+                case ']' -> "%5D";
+                case '^' -> "%5E";
+                case '`' -> "%60";
+                case '\\' -> "%5C";
+                default -> null;
+            };
+            if (escaped != null) {
+                if (out == null) {
+                    out = new StringBuilder(candidate.length() + 16);
+                    out.append(candidate, 0, split);
+                    out.append(suffix, 0, i);
+                }
+                out.append(escaped);
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? candidate : out.toString();
     }
 }

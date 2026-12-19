@@ -54,10 +54,10 @@ internal object DetailPlaybackSelection {
             matching.firstOrNull()?.let { return it }
             // A provider may omit the season field on an otherwise numbered line.
             // Only reuse the episode number when no known season contradicts it.
-            val unseasoned = options.filter { it.coordinate?.number == target.number }
-            if (unseasoned.isNotEmpty() && unseasoned.all { it.coordinate?.season == null }) return unseasoned.first()
             if (target.season != null) options.filter { it.coordinate?.season == target.season }
                 .minByOrNull { it.coordinate!!.number }?.let { return it }
+            val unseasoned = options.filter { it.coordinate?.number == target.number }
+            if (unseasoned.isNotEmpty() && unseasoned.all { it.coordinate?.season == null }) return unseasoned.first()
         }
         return first
     }

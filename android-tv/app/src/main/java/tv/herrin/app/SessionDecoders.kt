@@ -50,13 +50,19 @@ internal class DecoderAttempts {
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal class SessionDecoders(
     private val session: String?,
-    private val platform: MediaCodecSelector = MediaCodecSelector.DEFAULT
+    private val platform: MediaCodecSelector = MediaCodecSelector.DEFAULT,
+    private val preferSoftwareAudio: (String) -> Boolean = { mime ->
+        mime == MimeTypes.AUDIO_FLAC && FfmpegLibrary.supportsFormat(mime)
+    }
 ) : MediaCodecSelector, AnalyticsListener {
     private val attempts = DecoderAttempts()
     private val available = ConcurrentHashMap<String, Set<String>>()
     private var videoCodec: String? = null
     private var audioCodec: String? = null
     private var recovered: PlaybackException? = null
+    private var passthroughStuckRecovered = false
+    private var audioCodecErrorReports = 0
+    private var audioSinkErrorReports = 0
 
     fun reset() {
         attempts.clear()
@@ -64,10 +70,17 @@ internal class SessionDecoders(
         videoCodec = null
         audioCodec = null
         recovered = null
+        passthroughStuckRecovered = false
+        audioCodecErrorReports = 0
+        audioSinkErrorReports = 0
     }
 
     override fun getDecoderInfos(mimeType: String, secure: Boolean, tunneling: Boolean): List<MediaCodecInfo> {
         if (secure || tunneling) return platform.getDecoderInfos(mimeType, secure, tunneling)
+        // Android 9 OMX.google.flac.decoder caps input buffers at 32 KiB, causing
+        // 6ch lossless FLAC frames (~34-36 KiB) to throw InsufficientCapacityException
+        // and thrash BUFFERING<->READY 20x/sec. Prefer bundled FFmpeg for FLAC.
+        if (MimeTypes.isAudio(mimeType) && preferSoftwareAudio(mimeType)) return emptyList()
         val change = attempts.current(MimeTypes.isVideo(mimeType))
         if (change?.software == true && change.mime == mimeType) return emptyList()
         val codecs = platform.getDecoderInfos(mimeType, false, false)
@@ -93,12 +106,49 @@ internal class SessionDecoders(
                 session = session)
     }
 
+    override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+        if (audioCodecErrorReports < 3) {
+            audioCodecErrorReports++
+            RuntimeDiagnostics.record("PLAYBACK", "AUDIO_CODEC_ERROR",
+                "COUNT" to audioCodecErrorReports.toLong(),
+                level = "WARN", session = session, error = audioCodecError)
+        }
+    }
+
+    override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+        if (audioSinkErrorReports < 3) {
+            audioSinkErrorReports++
+            RuntimeDiagnostics.record("PLAYBACK", "AUDIO_SINK_ERROR",
+                "COUNT" to audioSinkErrorReports.toLong(),
+                level = "WARN", session = session, error = audioSinkError)
+        }
+    }
+
     fun handled(error: PlaybackException) = recovered === error
 
     fun recover(player: ExoPlayer, error: PlaybackException, audio: AudioSpeedController): Boolean {
-        if (error !is ExoPlaybackException || error.type != ExoPlaybackException.TYPE_RENDERER ||
-            error.errorCode !in 4001..4005 || player.isReleased || player.playerError !== error ||
+        if (player.isReleased || player.playerError !== error ||
             player.currentMediaItem == null || player.isPlayingAd) return false
+        // Bounded single-shot PCM recovery when compressed passthrough/offload
+        // stalls the TV audio HAL and triggers Media3 stuck-player timeout (CODE=1003).
+        if (error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT &&
+            !passthroughStuckRecovered &&
+            player.audioFormat?.let { !protected(it) && it.sampleMimeType in
+                setOf(MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC) } == true &&
+            audio.isPassthroughAllowed() &&
+            audio.outputMode() in setOf("PASSTHROUGH", "OFFLOAD")) {
+            passthroughStuckRecovered = true
+            audio.setAllowPassthrough(false)
+            RuntimeDiagnostics.record("PLAYBACK", "DECODER_RECOVERY",
+                "CODE" to error.errorCode.toLong(), "VIDEO" to 0L,
+                "PCM_RETRY" to 1L, "POSITION_MS" to player.currentPosition.coerceAtLeast(0L),
+                session = session)
+            recovered = error
+            player.prepare()
+            return true
+        }
+        if (error !is ExoPlaybackException || error.type != ExoPlaybackException.TYPE_RENDERER ||
+            error.errorCode !in 4001..4005) return false
         val format = error.rendererFormat ?: return false
         val mime = format.sampleMimeType ?: return false
         val video = MimeTypes.isVideo(mime)

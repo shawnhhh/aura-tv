@@ -132,8 +132,10 @@ internal object OnlineSubtitleSearch {
                 block()
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
-            } catch (_: Exception) {
-                failures.incrementAndGet()
+            } catch (failure: Exception) {
+                if (failures.incrementAndGet() == 1) {
+                    RuntimeDiagnostics.record("SUBTITLES", "ONLINE_PROVIDER_FAILED", level = "WARN", error = failure)
+                }
                 emptyList()
             }
             val xunleiJobs = queries.take(if (provider == null || provider == "xl") 3 else 0).map { q ->

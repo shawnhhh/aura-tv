@@ -31,6 +31,8 @@ internal class SpiderActivationAccess(private val runtime: ReentrantReadWriteLoc
  * Only a call already executing provider code can require process retirement. */
 internal class SpiderSearchRun {
     private val state = AtomicInteger(QUEUED)
+    private val deadline = java.util.concurrent.atomic.AtomicBoolean()
+    fun armDeadline() = !done() && deadline.compareAndSet(false, true)
     fun begin() = state.compareAndSet(QUEUED, RUNNING)
     fun cancelQueued() { state.compareAndSet(QUEUED, FINISHED) }
     fun finish() { state.set(FINISHED) }

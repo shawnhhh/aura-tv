@@ -65,7 +65,6 @@ internal class SpiderOwnedMedia(
     }
 
     internal data class CaptureToken(val generation: Long, val before: Set<Long>)
-
     fun beginCapture(): CaptureToken? {
         // Details/play can run while another site's search is inside plugin code.
         // Reject ambiguous ownership without waiting for it or serializing searches.
@@ -77,7 +76,9 @@ internal class SpiderOwnedMedia(
     fun finishCapture(token: CaptureToken?, site: String?): Boolean {
         if (token == null) return false
         val after = socketIds() ?: return false
-        if (synchronized(searchLock) { token.generation != searchGeneration || searches != 0 }) return false
+        if (synchronized(searchLock) { token.generation != searchGeneration || searches != 0 }) {
+            return false
+        }
         var added = false
         synchronized(this) {
             listeners.keys.retainAll(after)
@@ -93,9 +94,20 @@ internal class SpiderOwnedMedia(
 
     /** A null site means JAR-wide Init.init. Only new listeners created during
      * a successful authorized operation can subsequently supply that operation's media. */
-    fun <T> capture(site: String?, operation: () -> T): T {
+    fun <T> capture(site: String?, operation: () -> T): T =
+        captureInternal(site, allowAsyncBind = false, operation = operation)
+
+    /** Variant for JAR/cloud-drive initialization that may bind a loopback server on a
+     * background thread immediately after init returns while no concurrentSearch is active. */
+    fun <T> captureAllowingAsyncBind(site: String?, operation: () -> T): T =
+        captureInternal(site, allowAsyncBind = true, operation = operation)
+
+    private fun <T> captureInternal(site: String?, allowAsyncBind: Boolean, operation: () -> T): T {
         val token = beginCapture() ?: return operation()
         val result = operation()
+        // Keep the owner's exclusive initialization lock for this bounded
+        // grace period. Never attribute unrelated sockets on a later bind.
+        if (allowAsyncBind) Thread.sleep(60L)
         finishCapture(token, site)
         return result
     }
