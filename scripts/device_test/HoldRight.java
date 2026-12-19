@@ -1,10 +1,14 @@
 import android.app.Instrumentation;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 
 /** Send one timed D-pad hold as the ADB shell, with a matching downTime. */
 public final class HoldRight {
     public static void main(String[] args) {
+        // Bare app_process has no main Looper. On API 28 Instrumentation
+        // treats two null Loopers as the application thread.
+        if (Looper.myLooper() == null) Looper.prepare();
         Instrumentation input = new Instrumentation();
         long start = SystemClock.uptimeMillis();
         try {

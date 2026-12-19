@@ -38,9 +38,12 @@ internal class SpiderSearchRun {
     fun finish() { state.set(FINISHED) }
     fun done() = state.get() == FINISHED
 
-    private companion object {
-        const val QUEUED = 0
-        const val RUNNING = 1
-        const val FINISHED = 2
+    companion object {
+        // The recovery contract includes cancellation delivery, diagnostic
+        // flush, Binder death and process enumeration within five seconds.
+        const val CANCEL_GRACE_MS = 3_500L
+        private const val QUEUED = 0
+        private const val RUNNING = 1
+        private const val FINISHED = 2
     }
 }

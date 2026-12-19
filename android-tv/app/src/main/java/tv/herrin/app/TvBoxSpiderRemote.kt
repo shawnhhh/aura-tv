@@ -294,7 +294,7 @@ class TvBoxSpiderService : Service() {
                 SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
-        }, 5_000L, TimeUnit.MILLISECONDS)
+        }, SpiderSearchRun.CANCEL_GRACE_MS, TimeUnit.MILLISECONDS)
     }
 
     private val worker by lazy { TvBoxSpiderWorker(applicationContext) }
@@ -379,7 +379,7 @@ class TvBoxSpiderService : Service() {
         if (reply != null) {
             val operationBudget = message.data.getLong("operationBudgetMs", 150_000L).coerceIn(200,150_000)
             // Warmed SEARCH calls run concurrently on searchExecutor with a soft timeout so one slow
-            // provider site never blocks other sites or triggers a process-wide watchdog kill.
+            // provider can finish cleanup before the hard deadline for stuck native calls.
             if (operation == SpiderIpc.SEARCH && payload.length <= SpiderIpc.MAX_REQUEST_CHARS) {
                 val parsed = runCatching {
                     val req = JSONObject(payload)

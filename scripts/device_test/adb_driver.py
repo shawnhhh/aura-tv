@@ -173,7 +173,7 @@ class LogcatCapture:
 
     def _pump(self) -> None:
         assert self._proc and self._proc.stdout
-        with self.out_path.open("w", encoding="utf-8") as fh:
+        with self.out_path.open("w", encoding="utf-8", buffering=1) as fh:
             for raw in self._proc.stdout:
                 if self._stop.is_set():
                     break
@@ -320,6 +320,8 @@ class AdbDeviceDriver:
 
     def launch_app(self, wait: bool = True) -> str:
         flags = "-W" if wait else ""
+        if self.package == AUDIT_PACKAGE:
+            flags += " -S"  # Cold launch the isolated test app only.
         return self.shell(f"am start {flags} -n {self.package}/tv.herrin.app.MainActivity", timeout=20)
 
     def current_focus(self) -> str:

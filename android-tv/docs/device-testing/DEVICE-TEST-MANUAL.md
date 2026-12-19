@@ -71,14 +71,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/device_test -p
 
 1. 测试网盘节点（如 `👽玩偶哥哥┃4K弹幕`、`🌈优汐┃搜搜`）前，默认复用设备已有授权，**严禁清除应用数据**。
 2. 若触发 `tv.herrin.app/.SpiderRuntimeActivity` 网盘二维码授权弹窗：
-   - **安全边界**：`SpiderRuntimeActivity` 启用了 `FLAG_SECURE` 防截屏保护，`adb exec-out screencap -p` 会返回 `0` 字节（系统级安全策略，严禁绕过）；非 `FLAG_SECURE` 场景下脚本会自动保存至 `.local-test-artifacts/qr_auth_<provider>.png`。
-   - 脚本或测试人员立即暂停当前步骤，由人工用手机直接扫描电视屏幕二维码并确认登录，随后回复「已扫码 / 已登录」继续执行。
-3. 授权完成后继续断言：二维码弹窗自动关闭、`authorization.jsonl` 存在授权记录、二次点播同网盘不重复弹码，并记录后续起播结果。
-4. 若测试期间产生了任何 `qr_auth_*.png`，测试结束后必须立即删除，严禁进入最终归档包或 Git。
+   - 保留 `FLAG_SECURE`。第三方网盘授权窗口一律不截屏、不保存二维码、不代替用户授权。
+   - 手机直接扫描电视屏幕并确认。脚本等待最多 90 秒。超时保留授权状态并记录未完成。
+3. 检查授权请求的关闭或提供商响应、同一次选择或明确重试的持续播放、是否重复弹码。手机配置配对与网盘提供商授权分别验收。
 
 ## Batch 10～12 业务门禁
 
-`p0-media` 与 `full` 核对已装包和 `--apk` 的 SHA-256、诊断包的构建类型、版本和当前 HEAD。仅本轮 TV 时钟窗口内的数据可参与判定，离线 ZIP、缺少业务证据、只有冒烟通过均返回非零。报告中 `checks` 是实际结果，矩阵描述仅表明覆盖范围。可用 `--card` 指定可见的剧集卡片测试标识。用户原应用只读使用现有库，不自动导入、重扫或代办网盘授权。
+`p0-media` 与 `full` 核对已装包和 `--apk` 的 SHA-256、诊断包的构建类型、版本和源码提交。源码须为当前 HEAD 或其祖先，差异只能包含交接记录、Android 文档、Mac 真机脚本。仅本轮 TV 时钟窗口内的数据可参与判定，离线 ZIP、缺少业务证据、只有冒烟通过均返回非零。报告中 `checks` 是实际结果，矩阵描述仅表明覆盖范围。可用 `--card` 指定可见的剧集卡片测试标识。用户原应用使用现有库，正常播放可能更新观看进度，不自动导入、重扫或代办网盘授权。
 
 当标准包与在机包签名不同时，保留原包并使用相同提交的隔离包。运行下列命令前配置 JDK 17、Android 35 SDK 的 `ANDROID_HOME`、FFmpeg 与 ADB。仅隔离包允许导入受控样片。测试服务只监听主机回环地址，经 ADB reverse 提供只读 PROPFIND、HEAD 和 Range GET。不会访问个人文件。
 
@@ -88,4 +87,4 @@ scripts/device-test.sh --serial "$TV" --vidda-build --apk "$VIDDA_APK" --preflig
 scripts/device-test.sh --serial "$TV" --vidda-build --apk "$VIDDA_APK" --install --suite full --duration 60 --fixture .local-test-artifacts/fixtures/flac-4k.mkv
 ```
 
-隔离场景以两个季度的四集八版本测试增量归并，播放三集验证音视频时钟、帧数及缓冲，自动检测短按、长按、双返回和局域网连接中断后恢复。第三方节点、扫码、真实在线字幕和原应用升级无法从隔离样片判定，整套会如实显示缺项。人工确认遥控器手感、真实账户授权及声画同步。不要在电视执行模拟器专用的 `run_delivery_audit.sh`。
+隔离场景以两季四集八版本测试增量归并，播放三集验证音视频时钟、帧数及缓冲，自动检测短按、长按、双返回和局域网连接中断后恢复。第三方节点、扫码、真实在线字幕和原应用升级无法从隔离样片判定，整套会如实显示缺项。人工确认遥控器手感、真实账户授权及声画同步。不要在电视执行模拟器专用的 `run_delivery_audit.sh`。

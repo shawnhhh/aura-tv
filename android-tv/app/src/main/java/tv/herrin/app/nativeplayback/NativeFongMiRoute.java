@@ -128,6 +128,11 @@ public final class NativeFongMiRoute {
         if (source == null || source.isBlank() || source.length() > MAX_URL ||
             siteKey == null || siteKey.isBlank() || proxy == null) return null;
         if (source.chars().anyMatch(Character::isISOControl)) return null;
+        // The same approved plugin can emit a symbolic callback in both
+        // playerContent and every HLS segment, key or alternate rendition.
+        // Parse it as an alias only, then apply the normal site/authority checks.
+        String alias = symbolicProxy(source);
+        if (alias != null) source = alias;
         final boolean legacy = source.regionMatches(true, 0, "proxy://", 0, 8);
         boolean proxySuffix = false;
         final URI uri;
@@ -520,8 +525,6 @@ public final class NativeFongMiRoute {
         if (value.startsWith("//") && value.length() > 4) value = "https:" + value;
         if (!hasMediaScheme(value)) return null;
         if (value.length() > MAX_URL || value.chars().anyMatch(Character::isISOControl)) return null;
-        String alias = symbolicProxy(value);
-        if (alias != null) return url(alias, siteKey, proxy);
         String normalized = url(value, siteKey, proxy);
         if (normalized != null || !value.regionMatches(true, 0, "http://", 0, 7)) return normalized;
         // Only a playerContent URL can mint a route. Never reinterpret a denied

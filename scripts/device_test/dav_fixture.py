@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import secrets
 from threading import Thread
 import time
 
@@ -57,6 +58,8 @@ class DavHandler(BaseHTTPRequestHandler):
             start, end = int(match[1]), min(int(match[2] or end), end)
             if end < start:
                 return self.send_error(416)
+        if header and self.command == "GET":
+            self.server.range_requests += 1
         self.send_response(206 if header else 200)
         self.send_header("Content-Type", "video/x-matroska")
         self.send_header("Accept-Ranges", "bytes")
@@ -85,9 +88,12 @@ def serve_fixture(driver, asset: Path):
         raise ValueError("ISOLATED_PACKAGE_REQUIRED")
     with ThreadingHTTPServer(("127.0.0.1", 0), DavHandler) as server:
         server.asset = asset
-        server.files = [f"/audit/HerrinAudit.S0{s}E0{e}.{tag}.mkv"
+        # Each test is a different synthetic work. Never resume a previous
+        # episode at the end or clear the user's watch positions.
+        server.title = "HerrinAudit" + "".join(secrets.choice("abcdefghijklmnpqrstuvwxyz") for _ in range(8))
+        server.files = [f"/audit/{server.title}.S0{s}E0{e}.{tag}.mkv"
                         for s, e in ((1, 1), (1, 2), (2, 1)) for tag in ("BluRay", "Remux")]
-        server.transferred = 0
+        server.transferred = server.range_requests = 0
         port = server.server_port
         driver.run("reverse", "--no-rebind", "tcp:17673", f"tcp:{port}")
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -111,8 +117,8 @@ class LibraryAudit:
         if self.server is None:
             return
 
-        def read(path, **data):
-            status, obj = post("/personal" + path, data)
+        def read(route, **data):
+            status, obj = post("/personal" + route, data)
             if status != 200 or not obj.get("ok"):
                 raise ValueError("FIXTURE_LIBRARY_UNAVAILABLE")
             return obj
@@ -142,7 +148,7 @@ class LibraryAudit:
         before = snapshot(6)
         time.sleep(1)  # Allow publication of the initial scan transaction.
         self.before = len(before)
-        self.server.files += [f"/audit/HerrinAudit.S02E02.{tag}.mkv" for tag in ("BluRay", "Remux")]
+        self.server.files += [f"/audit/{self.server.title}.S02E02.{tag}.mkv" for tag in ("BluRay", "Remux")]
         read("/refresh", id=folder)
         after = snapshot(8)
         self.after = len(after)

@@ -69,7 +69,7 @@ fun FilmArtwork(film: Film, modifier: Modifier, contentScale: ContentScale = Con
     val poster = rememberAuthorizedPoster(film, hero = true)
     val initiallyReady = remember(film.id) { poster != null }
     val posterAlpha by animateFloatAsState(if (poster == null) 0f else 1f,
-        animationSpec = if (initiallyReady) snap() else tween(220), label = "poster-fade-in")
+        animationSpec = if (initiallyReady) snap() else tween(RemoteMotionPolicy.HERO_CROSSFADE_MS), label = "poster-fade-in")
     // External titles without an image show a neutral backdrop, not a
     // misleading demo movie photo. No preferences I/O during every frame.
     val hasExternalImage = !film.isOriginalDemo() ||
@@ -194,7 +194,7 @@ private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap?
     // enrichment worker. Do NOT start another TMDB request per visible card:
     // that duplicated network, JSON parsing and image downloads during D-pad.
     // The resulting enriched Film updates the URL and triggers this effect.
-    var poster by remember(film.id, hero) {
+    var poster by remember(film.id, hero, url, allowHttp) {
         val hit = if (enabled && url != null) {
             val cache = AuthorizedPosterCache(context)
             cache.peekMemory(url, allowHttp, hero)
@@ -203,7 +203,7 @@ private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap?
         } else null
         mutableStateOf(hit)
     }
-    LaunchedEffect(url, film.id, hero, enabled) {
+    LaunchedEffect(url, film.id, hero, enabled, allowHttp) {
         if (!enabled) return@LaunchedEffect
         val target = url ?: return@LaunchedEffect
         val cache = AuthorizedPosterCache(context)

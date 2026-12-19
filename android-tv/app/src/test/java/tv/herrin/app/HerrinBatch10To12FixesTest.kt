@@ -58,6 +58,7 @@ class HerrinBatch10To12FixesTest {
     }
 
     @Test fun cancelledSearchArmsOnlyOneHardDeadline() {
+        assertTrue(SpiderSearchRun.CANCEL_GRACE_MS in 1_000L..4_000L)
         val run = SpiderSearchRun()
         assertTrue(run.begin())
         run.cancelQueued()
@@ -69,6 +70,53 @@ class HerrinBatch10To12FixesTest {
         val queued = SpiderSearchRun()
         queued.cancelQueued()
         assertFalse(queued.armDeadline())
+    }
+
+    @Test fun interruptedRenewalDoesNotCrashOrReuseAStaleVod() = kotlinx.coroutines.runBlocking {
+        var reported = false
+        assertNull(refreshedVod("vod", { reported = it.workerLost }) {
+            throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.ERROR, true)
+        })
+        assertTrue(reported)
+        try {
+            refreshedVod("vod", { fail() }) { throw kotlinx.coroutines.CancellationException() }
+            fail("Cancellation must propagate")
+        } catch (_: kotlinx.coroutines.CancellationException) {}
+    }
+
+    @Test fun partialAliasFailureCannotBecomeAnEmptyCacheHit() {
+        assertThrows(SourceCandidateFailure::class.java) { requireCompleteNegativeSearch(false, true) }
+        requireCompleteNegativeSearch(true, true)
+        requireCompleteNegativeSearch(false, false)
+    }
+
+    @Test fun personalFocusKeepsTheRightBackdropAcrossIndexUpdates() {
+        fun item(id: String) = Film(id, id, "", "", "", "", R.drawable.photofilm_orbit)
+        val old = item("personal-index:old")
+        val next = item("personal-index:next")
+        val enriched = next.copy(backdropUrl = "https://fixture.test/b.jpg")
+        assertSame(next, libraryHero(next.id, next, listOf(old), old, old))
+        assertSame(enriched, libraryHero(next.id, next, listOf(old, enriched), null, old))
+        assertSame(old, libraryHero(old.id, next, listOf(old, enriched), enriched, enriched))
+    }
+
+    @Test fun symbolicHlsCallbacksUseTheLiveSiteForKeysAndSegments() {
+        val alias = "http://127.0.0.1:-1/proxy?do=jar&siteKey=approved&part="
+        val manifest = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\""+alias+"key\"\n#EXTINF:6,\n"+alias+"1\n"
+        NativeFongMiProxy("approved", { params ->
+            arrayOf(200, "video/mp2t", ByteArrayInputStream(params.getValue("part").toByteArray()))
+        }, null).use { proxy ->
+            val text = requireNotNull(NativeFongMiHls.rewrite(manifest, "approved", proxy))
+            assertFalse(text.contains(":-1"))
+            val lines = text.lines()
+            val key = lines[1].substringAfter("URI=\"").substringBefore('"')
+            assertEquals("key", URI.create(key).toURL().readText())
+            assertEquals("1", URI.create(lines[3]).toURL().readText())
+            for (invalid in listOf(alias.replace("approved", "foreign"), alias + "k&session=old",
+                    alias.replace("proxy?", "private?"), alias + "k&__herrin_media=other")) {
+                assertNull(NativeFongMiHls.rewrite("#EXTM3U\n"+invalid, "approved", proxy))
+            }
+        }
     }
 
     @Test fun seasonWithMissingEpisodeBeatsAnotherUnseasonedLine() {
@@ -175,6 +223,9 @@ class HerrinBatch10To12FixesTest {
         assertEquals(SourceRelevance.CONFIRMED, HerrinSourceRelevance.classify(breakingBad, tvHit("绝命毒师 [全5季] 【夸克4K原盘】", year = "2012", type = "")))
         assertEquals(SourceRelevance.CONFIRMED, HerrinSourceRelevance.classify(breakingBad, tvHit("绝命毒师", year = "2013")))
 
+        val remake = tvHit("绝命毒师", year = "2013")
+        assertEquals(SourceRelevance.POSSIBLE, HerrinSourceRelevance.classify(breakingBad,
+            remake.copy(film = remake.film.copy(tmdbTvId = 99999))))
         // Spinoffs and unrelated sequels must NOT become CONFIRMED
         assertNotEquals(SourceRelevance.CONFIRMED, HerrinSourceRelevance.classify(breakingBad, tvHit("绝命毒师 El Camino", year = "2019")))
         assertNotEquals(SourceRelevance.CONFIRMED, HerrinSourceRelevance.classify(breakingBad, tvHit("续命之徒：绝命毒师电影", year = "2019", type = "movie")))

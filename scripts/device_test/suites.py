@@ -71,6 +71,26 @@ def git_and_gradle_metadata() -> dict[str, Any]:
     }
 
 
+def matches_delivery(source, head):
+    """Accept a recorded delivery before later reports and host-only driver fixes."""
+    if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source):
+        return False
+    if source == head:
+        return True
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        return False
+    try:
+        subprocess.run(["git", "merge-base", "--is-ancestor", source, head],
+                       cwd=REPO_ROOT, check=True, timeout=10)
+        changes = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", source, head],
+                                          cwd=REPO_ROOT, text=True, timeout=10)
+        return all(name in ("HANDOFF.md", "scripts/device-test.sh") or
+                   name.startswith(("android-tv/docs/", "scripts/device_test/"))
+                   for name in changes.splitlines())
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
 def run_smoke_suite(driver: AdbDeviceDriver, out_dir: Path) -> dict[str, Any]:
     """Black-box smoke suite: cold/warm launch, home render, D-pad nav, no crash."""
     steps: list[dict[str, Any]] = []
@@ -289,6 +309,7 @@ def run_suite_workflow(
                             journey["errors"].append(type(error).__name__)
                     if server:
                         journey["fixture_bytes_served"] = server.transferred
+                        journey["fixture_206"] = server.range_requests
                 else:
                     journey["errors"].append("LIVE_EVIDENCE_REQUIRED")
             suite_result["journey"] = journey
@@ -328,7 +349,7 @@ def run_suite_workflow(
         build = loaded["json"].get("device.json", {})
         verified = bool(install_guard_report and not device_meta["is_emulator"] and
                         not pkg["is_debuggable"] and build.get("debuggable") is False and
-                        build.get("sourceCommit") == repo_meta["head_commit"] and
+                        matches_delivery(build.get("sourceCommit"), repo_meta["head_commit"]) and
                         build.get("versionCode") == pkg["version_code"] and
                         build.get("buildType") in ("perf", "vidda", "release"))
         evidence = evaluate(loaded["jsonl"] if not diag_zip else {}, journey, suite, audit,

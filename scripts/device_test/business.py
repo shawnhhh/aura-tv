@@ -83,16 +83,21 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
     nodes = driver.dump_ui()
     if full:
         def focused():
-            return next((n.bounds for n in driver.dump_ui() if n.focused and n.bounds[2] > n.bounds[0]), None)
+            return next(((n.short_id, n.bounds) for n in driver.dump_ui()
+                         if n.focused and n.bounds[2] > n.bounds[0]), None)
         before = focused()
-        driver.key("DPAD_RIGHT")
+        # After a LAN export, focus returns to the rightmost Settings icon.
+        go, back = ("DPAD_LEFT", "DPAD_RIGHT") if before and before[0] == "settings" else (
+            "DPAD_RIGHT", "DPAD_LEFT")
+        driver.key(go)
         middle = focused()
-        driver.key("DPAD_LEFT")
+        driver.key(back)
         result["focus"] = bool(before and middle and before != middle and focused() == before)
+        nodes = driver.dump_ui()
 
     # Probe a real configured TVBox node independently from the personal library.
     online = next((n for n in nodes if n.short_id.startswith("card-tmdb-tv-")
-                   and (not card or card == n.short_id)), None)
+                   and (not card or not card.startswith("card-tmdb-tv-") or card == n.short_id)), None)
     if online and not fixture:
         driver.tap(*online.center)
         _, detail = driver.wait_for(lambda ns: find(ns, "source-node-menu") and
@@ -128,8 +133,9 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
     if mine:
         driver.tap(*mine.center)
     def personal(ns):
-        return next((n for n in ns if n.short_id.startswith("card-personal-index:") or
-                     (card and n.short_id == card)), None)
+        if card and not card.startswith("card-tmdb-tv-"):
+            return find(ns, card)
+        return next((n for n in ns if n.short_id.startswith("card-personal-index:")), None)
     _, nodes = driver.wait_for(personal, timeout_s=20)
     series = personal(nodes)
     if not series:
@@ -222,22 +228,32 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
         audio = [e.get("name", "") for e in evidence("DECODER_INITIALIZED") if e.get("track") == "AUDIO"]
         height = max((v.get("HEIGHT", 0) for v in data("DECODED_VIDEO_SIZE")), default=0)
         span = progress[-1]["POSITION_MS"]-progress[0]["POSITION_MS"] if progress else 0
-        # Measure rebuffering only before the first intentional seek.
+        window = progress[:13]
+        growth = {key: window[-1][key] - window[0][key] for key in
+                  ("POSITION_MS", "VIDEO_FRAMES", "AUDIO_BUFFERS")} if window else {}
+        # Count every stall through the measured window. Media3 dispatches
+        # BUFFERING synchronously inside seekTo, before REMOTE_SEEK_TAP.
+        # Do not include later D-pad exercises in the uninterrupted window.
         states = []
+        measured = 0
         for row in records:
             if row["event"] in ("REMOTE_SEEK_TAP", "SEEK_RELEASE"):
                 break
+            if row["event"] == "RENDER_PROGRESS":
+                measured += 1
+                if measured == 13:
+                    break
             if row["event"] == "PLAYBACK_STATE":
                 states.append(row["fields"]["STATE"])
         rebuffer = states[states.index(3):].count(2) if 3 in states else 0
-        stable = (len(progress) >= 13 and progress[12]["POSITION_MS"] - progress[0]["POSITION_MS"] >= 59000
+        stable = (measured == 13 and progress[12]["POSITION_MS"] - progress[0]["POSITION_MS"] >= 59000
                   and rebuffer == 0 and
                   all(b["VIDEO_FRAMES"] > a["VIDEO_FRAMES"] and b["AUDIO_BUFFERS"] > a["AUDIO_BUFFERS"]
                       and 2500 <= b["POSITION_MS"] - a["POSITION_MS"] <= 8000
                       for a, b in zip(progress[:12], progress[1:13])))
         outcomes.append({"started": boot, "video": video, "audio": audio, "height": height,
                          "input": bool(data("VIDEO_DECODER_INPUT")), "span_ms": span,
-                         "progress_samples": len(progress), "rebuffers": rebuffer, "stable": stable})
+                         "first_window": growth, "progress_samples": len(progress), "rebuffers": rebuffer, "stable": stable})
     good = [s for s in outcomes if s["started"] and s["height"] >= 2160 and s["input"] and s["video"]]
     found = events("node_search_coverage", "NODE_COMPLETED_FOUND")
     confirms = len({r["object"] for r in found if r.get("object") and
@@ -247,15 +263,32 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
     faults = len(fields("playback", "AUDIO_CODEC_ERROR")) + len(fields("playback", "AUDIO_SINK_ERROR"))
     malformed = sum(f.get("CODE") == 1004 for f in fields("playback", "PLAYBACK_ERROR"))
     blocked = len(events("playback", "ADDRESS_LISTENER_UNATTRIBUTED"))
-    shown = events("authorization", "LEGACY_AUTH_DIALOG_SHOWN")
-    linked = any(r["event"] == "SUSTAINED_PLAYBACK" and r["wallMs"] > shown[0]["wallMs"]
-                 for r in rows.get("playback.jsonl", [])) if shown else False
+    # A different WebDAV or TVBox playback after a cancelled QR must never
+    # count as authorization success. Require the provider's own close event
+    # and sustained rendering on this attempt or its explicit retry.
+    auth = rows.get("authorization.jsonl", [])
+    dialogs = {"LEGACY_AUTH_DIALOG_SHOWN": "LEGACY_AUTH_DIALOG_CLOSED",
+               "AUTH_WINDOW_SHOWN": "AUTH_PROVIDER_RESPONSE_RECEIVED"}
+    shown = [r for r in auth if r["event"] in dialogs]
+    linked = False
+    if len(shown) == 1 and shown[0].get("session"):
+        prompt = shown[0]
+        sid = prompt["session"]
+        closes = [r["wallMs"] for r in auth if r["event"] == dialogs[prompt["event"]] and
+                  r.get("session") == sid and r["wallMs"] >= prompt["wallMs"]]
+        if closes:
+            children = {r.get("session") for r in events("playback", "SELECTION_STARTED")
+                        if r.get("parentSession") == sid and r["wallMs"] >= min(closes)}
+            linked = any(r.get("session") and r["session"] in children | {sid} and
+                         r["wallMs"] > min(closes) for r in events("playback", "SUSTAINED_PLAYBACK"))
     checks = {
         "delivery": verified and export_ok,
-        "CAT-02": confirms >= 2 and len(pids) <= 1 and bool(fields("playback", "SEARCH_RETURNED")),
+        "CAT-02": confirms >= 2 and len(pids) == 1 and bool(fields("playback", "SEARCH_RETURNED")),
         "CAT-03": journey.get("season_sync", False),
         "CAT-04": len(outcomes) >= 2 and all(s["started"] for s in outcomes) and not malformed and not blocked,
-        "CAT-05": bool(good) and all(s["height"] >= 480 and s["video"] for s in outcomes),
+        "CAT-05": bool(good) and all(s["height"] >= 480 and s["input"] and any(
+            re.match(r"^(?:omx|c2)\.(?!google\.|android\.|ffmpeg\.)", n, re.I) for n in s["video"])
+            for s in outcomes),
         "CAT-06": journey.get("attempts", 0) > 0 and not blocked and
                   len(shown) == 1 and linked,
         "CAT-08": len([s for s in good if s["stable"]]) >= (3 if fixture else 4)

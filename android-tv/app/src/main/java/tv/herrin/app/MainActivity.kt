@@ -2695,6 +2695,9 @@ private fun Herrin(startup: StartupPresentation) {
     val showGroup = showCatalog.groupFor(film.id).takeUnless {
         screen == "detail" && film.id == bypassGroupFilmId
     }
+    // Library works are not necessarily in the TMDB catalogue. Use the
+    // focused shelf object even when filmId would resolve to catalog[0].
+    var libraryFocus by remember(category) { mutableStateOf<Film?>(null) }
     val heroSelections = remember { mutableStateMapOf<String, String>() }
     // The actual focused card retains its immediate OK action. Only hero publication waits for dwell.
     val heroFocus = remember(category, screen) { mutableStateOf<String?>(null) }
@@ -2720,17 +2723,25 @@ private fun Herrin(startup: StartupPresentation) {
         remember(homeFilms, recentIndexFilms) { (homeFilms + recentIndexFilms).distinctBy(Film::id) }
     } else tmdbBrowseState.films(tmdbBrowsePage)
     val categoryHero = BrowseHeroSelection.select(categoryHeroFilms, heroSelections[category])
-    val displayFilm = if (screen == "browse" && category !in setOf("直播", "我的"))
-        categoryHero ?: Film("loading-$category", "", "", category, "", "", R.drawable.photofilm_orbit)
-        else showGroup?.displayFilm ?: film
+    val displayFilm = when {
+        screen == "browse" && category == "我的" -> {
+            val selected = libraryFocus?.takeIf { it.id == filmId }
+            remember(filmId, selected, personalBrowseFilms, resolvedSnapshot[filmId], film) {
+                libraryHero(filmId, selected, personalBrowseFilms, resolvedSnapshot[filmId], film)
+            }
+        }
+        screen == "browse" && category != "直播" ->
+            categoryHero ?: Film("loading-$category", "", "", category, "", "", R.drawable.photofilm_orbit)
+        else -> showGroup?.displayFilm ?: film
+    }
     LaunchedEffect(category, categoryHero?.id, screen) {
         if (screen == "browse" && category !in setOf("直播", "我的") && categoryHero != null) filmId = categoryHero.id
     }
     // Focus/title change in the current input frame. Large hero decode and
     // full-screen crossfade should not run for every intermediate cursor stop.
-    var backdropFilm by remember { mutableStateOf(displayFilm) }
+    var backdropFilm by remember(screen, category) { mutableStateOf(displayFilm) }
     LaunchedEffect(displayFilm, screen, category) {
-        if (screen == "search") delay(RemoteMotionPolicy.HERO_DWELL_MS)
+        if (screen == "search" || (screen == "browse" && category == "我的")) delay(RemoteMotionPolicy.HERO_DWELL_MS)
         backdropFilm = displayFilm
     }
     // Item providers may outlive the frame which created them during a category change.
@@ -3984,7 +3995,7 @@ private fun Herrin(startup: StartupPresentation) {
         if ((!splash || startup.prepareHome) && screen != "player" && screen != "live-player" &&
             (!sourceConfigured || films.isNotEmpty())) {
             key(if (screen == "browse") category else screen) {
-                HeroArtworkTransition(backdropFilm.takeIf { it.id == displayFilm.id } ?: displayFilm,
+                HeroArtworkTransition(if (screen == "search" || category == "我的" && screen == "browse") backdropFilm else displayFilm,
                     reduced = reduceMotion, modifier = Modifier.fillMaxSize())
             }
             // Cinematic image stays full-bleed. Scrims protect legibility without flattening the artwork.
@@ -4501,7 +4512,7 @@ private fun Herrin(startup: StartupPresentation) {
                             HerrinMyLibrary.shelves(recentIndexFilms + myRecent, saved, myPersonal, favorites)
                         }
                         PersonalLibraryShelves(shelves, reduceMotion, pendingToolbarFocus ?: focusId, ::requester,
-                            focus = { item, tag -> focusId = tag; filmId = item.id },
+                            focus = { item, tag -> libraryFocus = item; focusId = tag; filmId = item.id },
                             open = { item, tag, resumePersonal ->
                                 focusId = tag
                                 if (item.id.startsWith("personal-index:")) openMovie(item)
