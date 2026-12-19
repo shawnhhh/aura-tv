@@ -12,6 +12,8 @@ Key design guarantees:
 from __future__ import annotations
 
 import json
+import socket
+import urllib.parse
 import os
 import re
 import shutil
@@ -30,7 +32,7 @@ from .apk_guard import ApkInfo, inspect_apk
 from .redact import redact_text
 
 PACKAGE_NAME = "tv.herrin.app"
-MAIN_ACTIVITY = "tv.herrin.app/.MainActivity"
+AUDIT_PACKAGE = PACKAGE_NAME + ".vidda"
 
 KEYCODES = {
     "HOME": 3,
@@ -156,7 +158,10 @@ class LogcatCapture:
         if self.clear_first:
             subprocess.run([self.adb_bin, "-s", self.serial, "logcat", "-c"], capture_output=True, timeout=10)
         self._proc = subprocess.Popen(
-            [self.adb_bin, "-s", self.serial, "logcat", "-v", "threadtime"],
+            [self.adb_bin, "-s", self.serial, "logcat", "-v", "threadtime", "-T", "1",
+             "HerrinPlaybackDiag:I", "AndroidRuntime:E", "ActivityManager:I",
+             "ExoPlayerImplInternal:W", "MediaCodecRenderer:W", "MediaCodec:W",
+             "ACodec:W", "AudioTrack:W", "FLACDecoder:W", "art:I", "*:S"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -172,6 +177,8 @@ class LogcatCapture:
             for raw in self._proc.stdout:
                 if self._stop.is_set():
                     break
+                if "ActivityManager" in raw and PACKAGE_NAME not in raw:
+                    continue
                 clean = redact_text(raw)
                 fh.write(clean)
                 self.line_count += 1
@@ -207,7 +214,10 @@ class LogcatCapture:
 class AdbDeviceDriver:
     """Safe black-box ADB driver for Android TV devices."""
 
-    def __init__(self, serial: str, adb_bin: Optional[str] = None):
+    def __init__(self, serial: str, adb_bin: Optional[str] = None, package: str = PACKAGE_NAME):
+        if package not in (PACKAGE_NAME, AUDIT_PACKAGE):
+            raise ValueError("Unknown HERRIN package")
+        self.package = package
         self.serial = serial
         self.adb_bin = adb_bin or resolve_adb()
 
@@ -250,14 +260,14 @@ class AdbDeviceDriver:
         ip_match = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", ip_out)
         ip_addr = ip_match.group(1) if ip_match else self.serial.split(":")[0]
 
-        pm_path = self.shell(f"pm path {PACKAGE_NAME}", timeout=10).strip()
+        pm_path = self.shell(f"pm path {self.package}", timeout=10).strip()
         code_apk = ""
         for line in pm_path.splitlines():
             if line.startswith("package:"):
                 code_apk = line[len("package:") :].strip()
                 break
 
-        pkg_dump = self.shell(f"dumpsys package {PACKAGE_NAME}", timeout=15)
+        pkg_dump = self.shell(f"dumpsys package {self.package}", timeout=15)
         vcode_m = re.search(r"versionCode=(\d+)", pkg_dump)
         vname_m = re.search(r"versionName=([^\s]+)", pkg_dump)
         pabi_m = re.search(r"primaryCpuAbi=([^\s]+)", pkg_dump)
@@ -273,7 +283,7 @@ class AdbDeviceDriver:
                 self.run("pull", code_apk, str(local_apk), timeout=45, check=True)
                 apk_info = inspect_apk(local_apk)
 
-        run_as_check = self.shell(f"run-as {PACKAGE_NAME} id 2>&1", timeout=10).strip()
+        run_as_check = self.shell(f"run-as {self.package} id 2>&1", timeout=10).strip()
 
         return {
             "serial": self.serial,
@@ -288,7 +298,7 @@ class AdbDeviceDriver:
             "abilist": abilist,
             "is_emulator": props["ro.kernel.qemu"] == "1",
             "installed_package": {
-                "package": PACKAGE_NAME,
+                "package": self.package,
                 "installed": bool(code_apk),
                 "code_path": code_apk,
                 "version_code": int(vcode_m.group(1)) if vcode_m else None,
@@ -310,7 +320,7 @@ class AdbDeviceDriver:
 
     def launch_app(self, wait: bool = True) -> str:
         flags = "-W" if wait else ""
-        return self.shell(f"am start {flags} -n {MAIN_ACTIVITY}", timeout=20)
+        return self.shell(f"am start {flags} -n {self.package}/tv.herrin.app.MainActivity", timeout=20)
 
     def current_focus(self) -> str:
         out = self.shell("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'", timeout=10)
@@ -336,7 +346,7 @@ class AdbDeviceDriver:
         self.shell("input keyevent 4; sleep 0.35; input keyevent 4", timeout=10)
         time.sleep(1.0)
 
-    def open_settings_and_export_diagnostics(self, out_zip: Path, include_media: bool = False) -> dict[str, object]:
+    def open_settings_and_export_diagnostics(self, out_zip: Path, include_media: bool = False, *, audit=None) -> dict[str, object]:
         """Navigate to Settings -> LanConfigDialog and pull HERRIN-diagnostics.zip without run-as."""
         for _ in range(5):
             dn = self.dump_ui(retries=1)
@@ -367,7 +377,7 @@ class AdbDeviceDriver:
             self.key("BACK", 0.5)
             return {"ok": False, "error": "LAN_CONFIG_QR_DIALOG_TIMEOUT"}
         try:
-            return self.export_diagnostics_via_lan_http(out_zip, include_media=include_media)
+            return self.export_diagnostics_via_lan_http(out_zip, include_media=include_media, audit=audit)
         finally:
             self.key("BACK", 0.5)
             self.key("BACK", 0.5)
@@ -389,11 +399,12 @@ class AdbDeviceDriver:
         return out_path
 
     def dump_ui(self, retries: int = 2) -> list[UiNode]:
-        remote = "/data/local/tmp/herrin_ui_dump.xml"
+        # Never reuse an earlier hierarchy when UIAutomator times out.
+        remote = f"/data/local/tmp/herrin-ui-{os.getpid()}.xml"
         xml_text = ""
         for attempt in range(retries + 1):
-            self.shell(f"uiautomator dump {remote} >/dev/null 2>&1 || true", timeout=20)
-            xml_text = self.shell(f"cat {remote} 2>/dev/null || true", timeout=15)
+            xml_text = self.shell(f"uiautomator dump {remote} >/dev/null 2>&1 && cat {remote}; "
+                                  f"rm -f {remote}", timeout=25)
             if "<hierarchy" in xml_text:
                 break
             time.sleep(0.5)
@@ -468,7 +479,7 @@ class AdbDeviceDriver:
         if "phone-config-dialog" in combined or "手机扫码配置" in combined:
             return None
         if "SpiderRuntimeActivity" in focus_text or any(
-            kw in combined for kw in ("扫码登录", "二维码", "请扫码", "扫码授权", "百度网盘", "夸克网盘", "阿里云盘", "UC网盘", "115")
+            kw in combined for kw in ("扫码登录", "二维码", "请扫码", "扫码授权")
         ):
             if "夸克" in combined or "quark" in combined.lower():
                 return "quark"
@@ -485,16 +496,16 @@ class AdbDeviceDriver:
 
     def capture_gfxinfo_window(self, duration_s: int = 60, sample_interval_s: int = 5) -> dict[str, object]:
         """Collect real frame timing & jank metrics over a live playback window."""
-        self.shell(f"dumpsys gfxinfo {PACKAGE_NAME} reset >/dev/null 2>&1 || true", timeout=10)
+        self.shell(f"dumpsys gfxinfo {self.package} reset >/dev/null 2>&1 || true", timeout=10)
         samples = []
         started = time.monotonic()
         while time.monotonic() - started < duration_s:
             time.sleep(min(sample_interval_s, max(1.0, duration_s - (time.monotonic() - started))))
-            out = self.shell(f"dumpsys gfxinfo {PACKAGE_NAME}", timeout=15)
+            out = self.shell(f"dumpsys gfxinfo {self.package}", timeout=15)
             parsed = parse_gfxinfo(out)
             parsed["elapsed_s"] = round(time.monotonic() - started, 1)
             samples.append(parsed)
-        final_out = self.shell(f"dumpsys gfxinfo {PACKAGE_NAME}", timeout=15)
+        final_out = self.shell(f"dumpsys gfxinfo {self.package}", timeout=15)
         final_summary = parse_gfxinfo(final_out)
         return {
             "duration_s": round(time.monotonic() - started, 1),
@@ -503,7 +514,7 @@ class AdbDeviceDriver:
         }
 
     def capture_system_snapshots(self) -> dict[str, str]:
-        mem = redact_text(self.shell(f"dumpsys meminfo {PACKAGE_NAME}", timeout=15))
+        mem = redact_text(self.shell(f"dumpsys meminfo {self.package}", timeout=15))
         codecs = redact_text(self.shell("dumpsys media.player 2>/dev/null | head -n 120; echo '---MEDIA_CODEC---'; dumpsys media.codec 2>/dev/null | head -n 160", timeout=15))
         audio = redact_text(self.shell("dumpsys audio 2>/dev/null | grep -E 'stream|AudioTrack|format|sampleRate|channel|mode|output|active' -i | head -n 120", timeout=15))
         return {"meminfo": mem, "media_codec": codecs, "audio": audio}
@@ -520,7 +531,7 @@ class AdbDeviceDriver:
                 return proc.stdout.strip()
         return None
 
-    def export_diagnostics_via_lan_http(self, out_zip: Path, include_media: bool = False) -> dict[str, object]:
+    def export_diagnostics_via_lan_http(self, out_zip: Path, include_media: bool = False, *, audit=None) -> dict[str, object]:
         """Pull official HERRIN-diagnostics.zip from non-debuggable R8 APK via LanConfigServer.
 
         Assumes the TV is currently displaying LanConfigDialog (`phone-config-dialog`).
@@ -539,6 +550,17 @@ class AdbDeviceDriver:
 
         origin, pairing_token = qr_url.split("#", 1)
         origin = origin.rstrip("/")
+        # Pair only with the selected TV. Never relay a QR capability to a redirect.
+        target = urllib.parse.urlsplit(origin)
+        if (target.hostname != self.serial.split(":")[0] or target.username or target.password or
+                target.path or target.query or not target.port):
+            return {"ok": False, "error": "UNEXPECTED_QR_ORIGIN"}
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        http = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
         def post_json(path: str, payload: dict[str, object], session_key: str = "") -> tuple[int, dict[str, object]]:
             body = json.dumps(payload).encode("utf-8")
@@ -550,7 +572,7 @@ class AdbDeviceDriver:
                 headers["X-Herrin-Session"] = session_key
             req = urllib.request.Request(f"{origin}{path}", data=body, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with http.open(req, timeout=15) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                     return resp.status, json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as err:
@@ -591,6 +613,15 @@ class AdbDeviceDriver:
             return {"ok": False, "error": "PAIR_APPROVAL_NOT_GRANTED"}
 
         try:
+            if audit is not None:
+                # Abort a request *before* sending credentials or a complete body.
+                # Then check recovery using the original paired session.
+                with socket.create_connection((target.hostname, target.port), timeout=3) as sock:
+                    sock.sendall((f"POST /session/resume HTTP/1.1\r\nHost: {target.netloc}\r\n"
+                                  f"Origin: {origin}\r\nContent-Type: application/json\r\n"
+                                  "Content-Length: 8\r\n\r\n{").encode("ascii"))
+                audit.recovered = post_json("/session/resume", {}, session_key)[0] == 200
+                audit.inspect_library(lambda path, payload: post_json(path, payload, session_key))
             # Step 3: trigger export
             st_exp, exp_resp = post_json("/diagnostics/export", {"operation": "", "includeMedia": include_media}, session_key)
             if st_exp not in (200, 202):
@@ -617,16 +648,25 @@ class AdbDeviceDriver:
             if st_t != 200 or not t_resp.get("download"):
                 return {"ok": False, "error": f"EXPORT_TICKET_HTTP_{st_t}"}
             dl_path = str(t_resp["download"])
+            if not dl_path.startswith("/diagnostics/download?"):
+                return {"ok": False, "error": "UNEXPECTED_DOWNLOAD_ROUTE"}
             dl_req = urllib.request.Request(f"{origin}{dl_path}", method="GET")
-            with urllib.request.urlopen(dl_req, timeout=60) as resp:
+            with http.open(dl_req, timeout=60) as resp:
                 data = resp.read()
             out_zip.write_bytes(data)
             return {"ok": True, "bytes": len(data), "zip_path": str(out_zip)}
         finally:
             # Step 6: immediately revoke LAN pairing session
             try:
-                post_json("/end", {}, session_key)
-            except Exception:
+                ended = post_json("/end", {}, session_key)[0] == 200
+                if audit is not None and ended:
+                    try:
+                        status, _ = post_json("/session/resume", {}, session_key)
+                        audit.revoked = status in (401, 403, 410)
+                    except (ConnectionRefusedError, ConnectionResetError, urllib.error.URLError) as error:
+                        audit.revoked = isinstance(getattr(error, "reason", error),
+                                                   (ConnectionRefusedError, ConnectionResetError))
+            except (OSError, ValueError):
                 pass
 
 

@@ -235,7 +235,8 @@ def _parse_axml_manifest_attrs(apk_path: Path) -> tuple[Optional[str], Optional[
             attr_count = struct.unpack_from("<H", raw, pos + 28)[0]
             elem = strings[name_idx] if name_idx < len(strings) else ""
             if elem in ("manifest", "application"):
-                base = pos + hdr_size
+                # attributeStart is relative to ResXMLTree_attrExt, after the node header.
+                base = pos + hdr_size + attr_start
                 for i in range(attr_count):
                     aoff = base + i * attr_size
                     if aoff + 20 > pos + csize:
@@ -246,6 +247,8 @@ def _parse_axml_manifest_attrs(apk_path: Path) -> tuple[Optional[str], Optional[
                     val_data = struct.unpack_from("<I", raw, aoff + 16)[0]
                     aname = strings[aname_idx] if aname_idx < len(strings) else ""
                     if elem == "manifest":
+                        if raw_val_idx < 0 and val_type == 3:
+                            raw_val_idx = val_data
                         if aname == "package" and 0 <= raw_val_idx < len(strings):
                             package_name = strings[raw_val_idx]
                         elif aname == "versionCode" and val_type in (0x10, 0x11):
@@ -345,7 +348,11 @@ def verify_safe_overwrite(
     candidate: ApkInfo,
 ) -> dict[str, object]:
     """Enforce zero-data-loss install policy: abort on signature mismatch or downgrade."""
-    if candidate.package_name and candidate.package_name != installed_package:
+    if not candidate.package_name or candidate.version_code is None or candidate.debuggable is None:
+        raise ValueError("APK_MANIFEST_UNREADABLE")
+    if installed_version_code is not None and not installed_cert_sha256:
+        raise ValueError("INSTALLED_CERT_UNREADABLE")
+    if candidate.package_name != installed_package:
         raise ValueError(
             f"PACKAGE_MISMATCH: installed={installed_package} candidate={candidate.package_name}"
         )

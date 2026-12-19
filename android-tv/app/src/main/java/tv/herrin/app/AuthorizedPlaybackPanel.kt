@@ -438,6 +438,13 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                 sustained = true
                 HerrinPlaybackDiagnosticJournal.record("MEDIA3", "SUSTAINED_PLAYBACK", "POSITION_MS=${shownPosition.coerceAtMost(99999)}", media.diagnosticSessionId)
             }
+            if (tick % 10 == 0 && sustained && player.isPlaying && !remoteHoldSeek.isHeld) {
+                RuntimeDiagnostics.record("PLAYBACK", "RENDER_PROGRESS",
+                    "POSITION_MS" to shownPosition,
+                    "VIDEO_FRAMES" to (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0).toLong(),
+                    "AUDIO_BUFFERS" to ((player as? androidx.media3.exoplayer.ExoPlayer)?.audioDecoderCounters?.renderedOutputBufferCount ?: 0).toLong(),
+                    session = media.diagnosticSessionId)
+            }
             if (tick % 5 == 0 &&
                 (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED))
                 reportProgress()
@@ -716,11 +723,14 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                     key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD && it == key.eventTime
                 }
                 val beforeSeekPos = livePosition
+                val tap = !remoteHoldSeek.isLongPress
                 val target = remoteHoldSeek.up(direction, key.eventTime, livePosition, liveDuration, downTime)
                 if (target == null) return true
                 seekKeyCode = KeyEvent.KEYCODE_UNKNOWN
                 seekPreview = null; kernelRemoteHeld = false; seekGestureEpoch++
                 seekTrace.finish(target) { shownPosition = playback.manager.seekTo(target) }
+                if (tap) RuntimeDiagnostics.record("PLAYBACK", "REMOTE_SEEK_TAP",
+                    "DELTA_MS" to (target - livePosition), session = media.diagnosticSessionId)
                 controlsInteractionEpoch++
                 val resume = resumeAfterSeek; resumeAfterSeek = null; resume?.invoke()
                 // Tier 3 Skip Intro auto-learning for series without embedded chapters or IntroDB data.

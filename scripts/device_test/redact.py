@@ -17,8 +17,6 @@ SAFE_PUBLIC_HOSTS = {
     "github.com",
     "api.themoviedb.org",
     "image.tmdb.org",
-    "127.0.0.1",
-    "localhost",
 }
 
 _SENSITIVE_KV = re.compile(
@@ -79,6 +77,8 @@ def redact_text(text: str) -> str:
     if not text:
         return text
     out = _URL_RE.sub(_redact_url, text)
+    out = re.sub(r'(?i)(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]*?(?=\s+https?://|[\r\n]|$)', r'\1<REDACTED>', out)
+    out = re.sub(r'(?i)("(?:cookie|token|pairing|session|password|authorization|ticket)"\s*:\s*)"[^"]*"', r'\1"<REDACTED>"', out)
     out = _BEARER_OR_BASIC.sub(r"\1 <REDACTED>", out)
     out = _JWT.sub("<JWT_REDACTED>", out)
     out = _SENSITIVE_KV.sub(r"\1<REDACTED>", out)
@@ -106,6 +106,7 @@ def redact_value(value: Any) -> Any:
                     "pairing",
                     "ticket",
                     "authorization",
+                    "x-herrin-session",
                 )
             ):
                 result[k] = "<REDACTED>"

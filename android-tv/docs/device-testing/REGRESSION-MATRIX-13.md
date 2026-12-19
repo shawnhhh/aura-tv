@@ -39,16 +39,16 @@ Herrin/
 | 类别 | 编号 | 核心用例与可断言验收标准 | 归属套件 | 自动化状态 | 对应诊断数据源 |
 | --- | --- | --- | --- | --- | --- |
 | **(1) 冷启动及黑屏** | `CAT-01` | 冷启动进入首页无黑屏卡死；`home_ready` 控件就绪；V13 字标平滑过渡；`STARTUP_FRAME_DISTRIBUTION` P95/掉帧无明显退化 | `smoke` | **已自动化**（视觉观感归属人工验收项） | `startup.jsonl`、`performance.jsonl`、`logcat` |
-| **(2) 影视源自动加载与全节点并发搜索** | `CAT-02` | `http://www.饭太硬.net/tv`（IDN/BMP 解包）正常加载；按 `type/api/searchable/quickSearch`/网盘分组统计；输出配置/JAR 初始化、单节点 P50/P95/Max 及 Top 10 慢/超时/空/错节点 | `p0-media` | **已自动化**（本轮已在 Vidda C1 跑通） | `detail_nodes.jsonl`、`node_search_coverage.jsonl`、`playback.jsonl` |
-| **(3) 详情页季数/线路/集数同步** | `CAT-03` | 对比全局搜索与详情页搜索关键字/节点集/过滤差异；切换节点/季 Tab/线路后集数卡片与主播放按钮坐标同步一致 | `p0-media` | **已自动化**（本轮已在 Vidda C1 跑通） | `detail_nodes.jsonl`、`node_search_coverage.jsonl`、`uiautomator` |
-| **(4) 首次播放失败、解码失败与重复缓冲** | `CAT-04` | 多节点抽测起播；断言 `FIRST_FRAME` + `SUSTAINED_PLAYBACK`；不可播节点按 JAR/Spider、空 `playerContent`、Header 403/404/429、`parse=1`、本地代理、解码器/状态机分类归因 | `p0-media` | **已自动化**（本轮已在 Vidda C1 跑通 11 组） | `playback.jsonl`、`exceptions.jsonl`、`logcat` |
+| **(2) 影视源自动加载与全节点并发搜索** | `CAT-02` | `http://www.饭太硬.net/tv`（IDN/BMP 解包）正常加载；按 `type/api/searchable/quickSearch`/网盘分组统计；输出配置/JAR 初始化、单节点 P50/P95/Max 及 Top 10 慢/超时/空/错节点 | `p0-media` | **既有实测基线，按当轮报告验收** | `detail_nodes.jsonl`、`node_search_coverage.jsonl`、`playback.jsonl` |
+| **(3) 详情页季数/线路/集数同步** | `CAT-03` | 对比全局搜索与详情页搜索关键字/节点集/过滤差异；切换节点/季 Tab/线路后集数卡片与主播放按钮坐标同步一致 | `p0-media` | **既有实测基线，按当轮报告验收** | `detail_nodes.jsonl`、`node_search_coverage.jsonl`、`uiautomator` |
+| **(4) 首次播放失败、解码失败与重复缓冲** | `CAT-04` | 多节点抽测起播；断言 `FIRST_FRAME` + `SUSTAINED_PLAYBACK`；不可播节点按 JAR/Spider、空 `playerContent`、Header 403/404/429、`parse=1`、本地代理、解码器/状态机分类归因 | `p0-media` | **既有 11 组基线，按当轮报告验收** | `playback.jsonl`、`exceptions.jsonl`、`logcat` |
 | **(5) 实际播放分辨率、码率与硬解** | `CAT-05` | 断言 `DECODED_VIDEO_SIZE`、`VIDEO_DECODER_INPUT`、`DECODER_INITIALIZED`（确认硬解 `OMX.MS.*`/`c2.mtk.*` vs FFmpeg 软解）且无异常 200p/260p 降质 | `p0-media` | **已自动化**（百度 SVIP 真实画质需人工验收项配合真实账号） | `playback.jsonl`、`dumpsys media.codec` |
 | **(6) 网盘二维码授权、过期与重复授权** | `CAT-06` | 复用现网有效授权不清除；触发网盘二维码时暂停人机协同扫码；扫码后断言弹窗关闭、`authorization.jsonl` 记录及同盘不重复弹窗 | `p0-media` | **半自动（人机协同） / 人工验收项**（`FLAG_SECURE` 禁止 ADB 截屏二维码） | `authorization.jsonl`、`dumpsys window` |
-| **(7) 遥控器焦点、返回键与长按快进** | `CAT-07` | 方向键连续导航焦点可见不丢失、播放中单击左右 ±10s/长按加速预览、首次返回提示「再按一次退出播放」且 2s 内二次返回退出 | `full` | **待自动实现**（物理遥控器手感与跟手度归属人工验收项） | `focus.jsonl`、`remote_performance.json` |
+| **(7) 遥控器焦点、返回键与长按快进** | `CAT-07` | 方向键连续导航焦点可见不丢失、播放中单击左右 ±10s/长按加速预览、首次返回提示「再按一次退出播放」且 2s 内二次返回退出 | `full` | **已接入**（焦点往返、±10s、长按轨迹与双返回，手感人工验收） | `focus.jsonl`、`remote_performance.json` |
 | **(8) WebDAV/SMB/网盘个人媒体库** | `CAT-08` | 复用已配 WebDAV 个人库只读播放多集 4K 视频（如《苍穹浩瀚》4 集各 60s），四维度量化视频解码、音轨同步/缓冲抖动、吞吐/HTTP206/302、字幕/写盘/GC/`gfxinfo` | `p0-media` | **已自动化**（WebDAV 多集本轮已跑通；SMB/网盘库待自动实现） | `playback.jsonl`、`personal.jsonl`、`gfxinfo`、`logcat` |
-| **(9) 影视刮削与增量同步** | `CAT-09` | 多季剧集与多清晰度版本归并正确（如 8 集 16 版本不拆成 16 集）、增量同步不丢已有索引、不阻塞前台交互 | `full` | **待自动实现** | `scraping.jsonl`、`grouping.jsonl`、`classification.jsonl` |
+| **(9) 影视刮削与增量同步** | `CAT-09` | 多季剧集与多清晰度版本归并正确（如 8 集 16 版本不拆成 16 集）、增量同步不丢已有索引、不阻塞前台交互 | `full` | **已接入隔离 WebDAV 样片增量扫描与分组断言** | `scraping.jsonl`、`grouping.jsonl`、`classification.jsonl` |
 | **(10) 字幕渲染、在线字幕切换、音轨与音画同步** | `CAT-10` | 播放中打开字幕抽屉→在线搜索→下载挂载→多集高频连续切换轨道无崩溃/无卡死；断言 `subtitles.jsonl`、`exceptions.jsonl` 完整性与跨集续配 | `p0-media` | **已自动化**（本轮已在 Vidda C1 跑通 S01E01～S02E01；字幕样式/重影主观观感归属人工验收项） | `subtitles.jsonl`、`exceptions.jsonl`、`logcat` |
-| **(11) 手机扫码配置与网络异常恢复** | `CAT-11` | 纯 HTTP 局域网扫码配对、TV 确认、诊断 ZIP 导出、会话结束即撤销；断网/超时后恢复提示明确不死锁 | `full` | **已自动化（配对+诊断导出已内置）**（弱网/断网恢复待自动实现；手机 Safari 实操归属人工验收项） | `settings.jsonl`、`LanConfigServer` |
+| **(11) 手机扫码配置与网络异常恢复** | `CAT-11` | 纯 HTTP 局域网扫码配对、TV 确认、诊断 ZIP 导出、会话结束即撤销；断网/超时后恢复提示明确不死锁 | `full` | **已自动化（配对+诊断导出已内置）**（请求中断、重连与会话撤销已接入，真实断网待测；手机 Safari 实操归属人工验收项） | `settings.jsonl`、`LanConfigServer` |
 | **(12) 长时间播放、内存泄漏与性能退化** | `CAT-12` | 连续播放 ≥30 分钟定时采样 `dumpsys meminfo` PSS 与 `dumpsys gfxinfo` 帧率/Jank，断言无持续内存上涨、OOM 或进程异常退出 | `soak` | **框架已就绪**（`--suite soak --duration 1800`） | `meminfo`、`gfxinfo`、`logcat` |
 | **(13) 版本升级及用户数据保留** | `CAT-13` | 候选 R8 包通过 ABI 自动匹配 + v1/v2/v3 签名一致校验后 `adb install -r` 覆盖安装，断言 WebDAV、影视源、网盘授权、收藏与历史记录 100% 保留；签名不一致立即中止 | `full` | **已自动化**（`apk_guard.py` 离线单测 + `--apk` 预检通过） | `dumpsys package`、`apk_guard.py` |
 

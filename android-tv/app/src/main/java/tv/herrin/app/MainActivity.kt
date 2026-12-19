@@ -3886,7 +3886,11 @@ private fun Herrin(startup: StartupPresentation) {
             return
         }
         playerBackGate.press(key, SystemClock.uptimeMillis(), closeTopLayer,
-            onFirstPrompt = { playerExitPromptEpoch++ }) {
+            onFirstPrompt = {
+                playerExitPromptEpoch++
+                RuntimeDiagnostics.record("FOCUS", "PLAYER_BACK_PROMPT")
+            }) {
+            RuntimeDiagnostics.record("FOCUS", "PLAYER_BACK_EXIT")
             showPlayerExitHint = false
             playbackPicker = null
             back()

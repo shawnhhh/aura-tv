@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from .adb_driver import AdbDeviceDriver, PACKAGE_NAME, list_devices, resolve_adb
+from .adb_driver import AdbDeviceDriver, AUDIT_PACKAGE, PACKAGE_NAME, list_devices, resolve_adb
 from .apk_guard import select_best_apk, verify_safe_overwrite
 from .suites import REPO_ROOT, run_suite_workflow
 
@@ -40,7 +40,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=int, default=60, help="Sampling window seconds (playback/soak).")
     parser.add_argument("--no-export", action="store_true", help="Skip automatic LanConfigServer ZIP export.")
     parser.add_argument("--preflight-only", action="store_true", help="Run 3.0 device/ABI/signature preflight only.")
+    parser.add_argument("--vidda-build", action="store_true", help="Target the isolated ARM R8 audit app only.")
+    parser.add_argument("--fixture", type=Path, help="Synthetic FLAC MKV, isolated audit package only.")
+    parser.add_argument("--card", help="Exact visible series card test ID (optional).")
     args = parser.parse_args(argv)
+    if args.install and (not args.apk or args.preflight_only):
+        parser.error("--install requires --apk and cannot be combined with --preflight-only")
+    if args.fixture and (not args.vidda_build or not args.fixture.is_file() or args.suite not in ("full","p0-media")):
+        parser.error("A local fixture requires --vidda-build and a business suite")
+    if args.duration <= 0:
+        parser.error("Duration must be positive")
 
     adb_bin = resolve_adb()
     devices = list_devices(adb_bin)
@@ -64,17 +73,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-    driver = AdbDeviceDriver(serial=serial, adb_bin=adb_bin)
+    package = AUDIT_PACKAGE if args.vidda_build else PACKAGE_NAME
+    driver = AdbDeviceDriver(serial=serial, adb_bin=adb_bin, package=package)
     info = driver.collect_device_and_package_info(pull_apk_for_cert=True)
     pkg = info["installed_package"]
 
     install_guard_report = None
     if args.apk:
         best, all_candidates = select_best_apk(args.apk, info["abilist"])
+        if pkg["installed"] and (not pkg["cert_sha256"] or pkg["version_code"] is None):
+            parser.error("Cannot validate installed package identity")
+        if args.suite in ("full", "p0-media") and (best.debuggable or best.variant_class != "arm-multi"):
+            parser.error("Device business suites require the ARM R8 delivery APK")
         guard = verify_safe_overwrite(
             installed_cert_sha256=pkg.get("cert_sha256"),
             installed_version_code=pkg.get("version_code"),
-            installed_package=PACKAGE_NAME,
+            installed_package=package,
             candidate=best,
         )
         install_guard_report = {
@@ -120,10 +134,11 @@ def main(argv: list[str] | None = None) -> int:
         no_export=args.no_export,
         diag_zip=args.diag_zip,
         install_guard_report=install_guard_report,
+        fixture=args.fixture, card=args.card,
     )
     print(f"REPORT_JSON={json_path}")
     print(f"REPORT_MD={md_path}")
-    return 0
+    return 0 if json.loads(json_path.read_text())["suite_result"]["passed"] else 1
 
 
 if __name__ == "__main__":

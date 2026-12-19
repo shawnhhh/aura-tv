@@ -53,7 +53,7 @@ bash scripts/device-test.sh --serial 192.168.31.55:5555 --apk /path/to/apk-dir -
 bash scripts/device-test.sh --serial 192.168.31.55:5555 --suite smoke
 
 # 5. 运行 P0 媒体专项套件（自动采集 logcat + gfxinfo + 免 run-as 导出 HERRIN-diagnostics.zip + 生成 MD/JSON 报告）
-bash scripts/device-test.sh --serial 192.168.31.55:5555 --suite p0-media --duration 60
+bash scripts/device-test.sh --serial 192.168.31.55:5555 --apk /path/to/app-perf-arm.apk --suite p0-media --duration 60
 
 # 6. 结合已有诊断包复跑分析与报告生成（不重复导出）
 bash scripts/device-test.sh --serial 192.168.31.55:5555 --suite p0-media --no-export --diag-zip .local-test-artifacts/runs/diag_final_all_p0.zip
@@ -75,3 +75,17 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/device_test -p
    - 脚本或测试人员立即暂停当前步骤，由人工用手机直接扫描电视屏幕二维码并确认登录，随后回复「已扫码 / 已登录」继续执行。
 3. 授权完成后继续断言：二维码弹窗自动关闭、`authorization.jsonl` 存在授权记录、二次点播同网盘不重复弹码，并记录后续起播结果。
 4. 若测试期间产生了任何 `qr_auth_*.png`，测试结束后必须立即删除，严禁进入最终归档包或 Git。
+
+## Batch 10～12 业务门禁
+
+`p0-media` 与 `full` 核对已装包和 `--apk` 的 SHA-256、诊断包的构建类型、版本和当前 HEAD。仅本轮 TV 时钟窗口内的数据可参与判定，离线 ZIP、缺少业务证据、只有冒烟通过均返回非零。报告中 `checks` 是实际结果，矩阵描述仅表明覆盖范围。可用 `--card` 指定可见的剧集卡片测试标识。用户原应用只读使用现有库，不自动导入、重扫或代办网盘授权。
+
+当标准包与在机包签名不同时，保留原包并使用相同提交的隔离包。运行下列命令前配置 JDK 17、Android 35 SDK 的 `ANDROID_HOME`、FFmpeg 与 ADB。仅隔离包允许导入受控样片。测试服务只监听主机回环地址，经 ADB reverse 提供只读 PROPFIND、HEAD 和 Range GET。不会访问个人文件。
+
+```sh
+bash scripts/device_test/generate_flac.sh
+scripts/device-test.sh --serial "$TV" --vidda-build --apk "$VIDDA_APK" --preflight-only
+scripts/device-test.sh --serial "$TV" --vidda-build --apk "$VIDDA_APK" --install --suite full --duration 60 --fixture .local-test-artifacts/fixtures/flac-4k.mkv
+```
+
+隔离场景以两个季度的四集八版本测试增量归并，播放三集验证音视频时钟、帧数及缓冲，自动检测短按、长按、双返回和局域网连接中断后恢复。第三方节点、扫码、真实在线字幕和原应用升级无法从隔离样片判定，整套会如实显示缺项。人工确认遥控器手感、真实账户授权及声画同步。不要在电视执行模拟器专用的 `run_delivery_audit.sh`。
