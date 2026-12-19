@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 
 /** Real HLS playlist URI conversion; never touches MP4/TS bytes. */
 public final class NativeFongMiHls {
-    public static final int MAX_MANIFEST_BYTES = 256 * 1024;
+    // 2-hour movies with 2-second signed CDN segments commonly exceed 256 KiB (up to ~1.5 MiB).
+    public static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final Pattern URI_ATTRIBUTE =
         Pattern.compile("URI=\"([^\"\\r\\n]{1,4096})\"");
 
@@ -38,6 +39,31 @@ public final class NativeFongMiHls {
         return "HLS_HEADER_INVALID";
     }
 
+    /** Returns a canonical playlist starting with #EXTM3U if the input is a valid HLS playlist
+     * (allowing leading comments or Spider playlists starting directly with #EXT-X- / #EXTINF:). */
+    public static String normalizeHeader(String playlist) {
+        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
+        String header = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
+        String trimmed = header.stripLeading();
+        if (trimmed.startsWith("#EXTM3U")) return trimmed;
+        if (trimmed.startsWith("#EXT-X-") || trimmed.startsWith("#EXTINF:")) {
+            return "#EXTM3U\n" + trimmed;
+        }
+        int headLimit = Math.min(trimmed.length(), 512);
+        String prefix = trimmed.substring(0, headLimit);
+        int marker = prefix.indexOf("\n#EXTM3U");
+        if (marker >= 0) {
+            String before = prefix.substring(0, marker);
+            boolean onlyComments = true;
+            for (String line : before.split("\n")) {
+                String t = line.trim();
+                if (!t.isEmpty() && !t.startsWith("#")) { onlyComments = false; break; }
+            }
+            if (onlyComments) return trimmed.substring(marker + 1);
+        }
+        return null;
+    }
+
     /** A callback may carry one media reference, never a multiline URL list. */
     public static String singleReference(String body) {
         if (body == null) return null;
@@ -54,10 +80,8 @@ public final class NativeFongMiHls {
 
     /** Only a fetched same-origin manifest has a trustworthy remote relative base. */
     public static String resolveReferences(String playlist, String source) {
-        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
-        String body = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
-        body = body.stripLeading();
-        if (!body.startsWith("#EXTM3U")) return null;
+        String body = normalizeHeader(playlist);
+        if (body == null) return null;
         final URI base;
         try { base = new URI(source); } catch (Exception ignored) { return null; }
         StringBuilder output = new StringBuilder();
@@ -99,9 +123,13 @@ public final class NativeFongMiHls {
     }
 
     public static String rewrite(String playlist, String siteKey, NativeFongMiProxy proxy) {
-        if (playlist == null || playlist.length() > MAX_MANIFEST_BYTES) return null;
-        String header = playlist.startsWith("\uFEFF") ? playlist.substring(1) : playlist;
-        if (!header.stripLeading().startsWith("#EXTM3U")) return null;
+        return rewrite(playlist, siteKey, proxy, null);
+    }
+
+    interface Reference { String bind(String original); }
+    static String rewrite(String playlist, String siteKey, NativeFongMiProxy proxy, Reference mapper) {
+        String header = normalizeHeader(playlist);
+        if (header == null) return null;
         // Emit a canonical UTF-8 HLS header. A decoded U+FEFF BOM can make
         // Media3's HlsPlaylistParser reject otherwise valid Spider playlists.
         String[] lines = header.split("\n", -1);
@@ -114,7 +142,7 @@ public final class NativeFongMiHls {
                 Matcher finder = URI_ATTRIBUTE.matcher(plain);
                 StringBuffer output = new StringBuffer();
                 while (finder.find()) {
-                    String bound = translate(finder.group(1), siteKey, proxy);
+                    String bound = mapper == null ? translate(finder.group(1), siteKey, proxy) : mapper.bind(finder.group(1));
                     if (bound == null) return null;
                     finder.appendReplacement(output,
                         Matcher.quoteReplacement("URI=" + (char) 34 + bound + (char) 34));
@@ -124,7 +152,7 @@ public final class NativeFongMiHls {
             } else if (plain.isBlank()) {
                 changed = plain;
             } else {
-                changed = translate(plain, siteKey, proxy);
+                changed = mapper == null ? translate(plain, siteKey, proxy) : mapper.bind(plain.trim());
                 if (changed == null) return null;
             }
             result.append(changed);
@@ -139,16 +167,71 @@ public final class NativeFongMiHls {
         if (candidate.regionMatches(true, 0, "proxy://", 0, 8)) {
             return NativeFongMiRoute.url(candidate, siteKey, proxy);
         }
-        try {
-            URI uri = new URI(candidate);
-            String host = uri.getHost();
-            boolean local = "http".equalsIgnoreCase(uri.getScheme()) &&
-                host != null && (host.equalsIgnoreCase("localhost") ||
-                host.equals("127.0.0.1") || host.equals("::1"));
-            if (local) return NativeFongMiRoute.url(candidate, siteKey, proxy);
-        } catch (Exception ignored) {
-            // Relative paths and external non-local references are unchanged.
+        if (candidate.regionMatches(true, 0, "http://", 0, 7) ||
+            candidate.regionMatches(true, 0, "https://", 0, 8)) {
+            // Use the same authority, site and capability checks as playerContent,
+            // including IPv6 and alternative loopback forms. Never fall back to a
+            // raw local URL when a malformed reference fails validation.
+            return NativeFongMiRoute.providerReference(sanitizeHttpReference(candidate), siteKey, proxy);
         }
         return original;
+    }
+
+    /**
+     * Escapes illegal literal path/query characters (spaces, pipes, braces, brackets, quotes)
+     * in HTTP(S) HLS references so local loopback detection and Media3 OkHttpDataSource never
+     * fail with Malformed URL, while keeping scheme, authority, %XX escapes, and signed query order intact.
+     */
+    static String sanitizeHttpReference(String candidate) {
+        if (candidate == null || candidate.isEmpty()) return candidate;
+        int schemeEnd;
+        if (candidate.regionMatches(true, 0, "http://", 0, 7)) schemeEnd = 7;
+        else if (candidate.regionMatches(true, 0, "https://", 0, 8)) schemeEnd = 8;
+        else return candidate;
+        int pathStart = candidate.indexOf('/', schemeEnd);
+        int queryStart = candidate.indexOf('?', schemeEnd);
+        int split = pathStart >= 0 && queryStart >= 0 ? Math.min(pathStart, queryStart)
+            : pathStart >= 0 ? pathStart : queryStart;
+        if (split < 0) return candidate;
+        String suffix = candidate.substring(split);
+        StringBuilder out = null;
+        for (int i = 0; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            // Media3 must still be able to substitute HLS variables.
+            if (c == '{' && suffix.startsWith("{$", i)) {
+                int end = suffix.indexOf('}', i + 2);
+                if (end > i && suffix.substring(i + 2, end).matches("[A-Za-z0-9_-]+")) {
+                    if (out != null) out.append(suffix, i, end + 1);
+                    i = end;
+                    continue;
+                }
+            }
+            String escaped = switch (c) {
+                case ' ' -> "%20";
+                case '|' -> "%7C";
+                case '{' -> "%7B";
+                case '}' -> "%7D";
+                case '"' -> "%22";
+                case '<' -> "%3C";
+                case '>' -> "%3E";
+                case '[' -> "%5B";
+                case ']' -> "%5D";
+                case '^' -> "%5E";
+                case '`' -> "%60";
+                case '\\' -> "%5C";
+                default -> null;
+            };
+            if (escaped != null) {
+                if (out == null) {
+                    out = new StringBuilder(candidate.length() + 16);
+                    out.append(candidate, 0, split);
+                    out.append(suffix, 0, i);
+                }
+                out.append(escaped);
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? candidate : out.toString();
     }
 }

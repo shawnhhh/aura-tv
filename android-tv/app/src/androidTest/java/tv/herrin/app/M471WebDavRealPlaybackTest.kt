@@ -96,10 +96,15 @@ class M471WebDavRealPlaybackTest {
             assertEquals("The source's own Authorization header must be preserved",
                 requiredAuth, media.headers["Authorization"])
 
+            val requestsBeforePrepare = events.size
+            val prepared = (verifySelectedPersonalMedia(media) as? PlaybackResult.Ready)?.media
+                ?: throw AssertionError("The selected WebDAV file must pass the combined media validation")
+            assertEquals(listOf("GET" to "bytes=0-1023"), events.drop(requestsBeforePrepare))
+            assertEquals(requiredAuth, prepared.headers["Authorization"])
             ActivityScenario.launch<PlaybackTestActivity>(
                 Intent(instrument.targetContext, PlaybackTestActivity::class.java)
-                    .putExtra("fixture", media.uri)
-                    .putExtra("fixtureAuthorization", media.headers["Authorization"])
+                    .putExtra("fixture", prepared.uri)
+                    .putExtra("fixtureAuthorization", prepared.headers["Authorization"])
             ).use { scenario ->
                 var frames = 0
                 var failure: String? = null

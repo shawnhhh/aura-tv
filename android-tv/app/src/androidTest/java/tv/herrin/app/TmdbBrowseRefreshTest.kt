@@ -28,6 +28,7 @@ class TmdbBrowseRefreshTest {
     @get:Rule(order=0) val fixture=object:ExternalResource() {
         override fun before() {
             val c=InstrumentationRegistry.getInstrumentation().targetContext
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             clearTmdbBrowseTestCache(c)
             File(c.filesDir,"tmdb-home-pages").deleteRecursively()
@@ -74,6 +75,7 @@ class TmdbBrowseRefreshTest {
                 .put("responses_with_changed_id",changedRows.get())
                 .put("cached_changed_id",cachedTmdbBrowseTestFilms(c,token).any{it.id=="tmdb-movie-12"}).toString())
             MetadataFetchers.overrideForTests=null
+            HerrinPersonalCredentialStore(c, "tmdb").clear()
             c.getSharedPreferences("herrin",0).edit().clear().commit()
             clearTmdbBrowseTestCache(c)
         }

@@ -68,4 +68,23 @@ class SpiderAuthorizationInstrumentedTest {
             assertNull(SpiderAuthorizationUi.requests.value)
         } finally { client.close() }
     }
+
+    @Test fun disposalOfOldOperationCannotCancelReplacementAuthorization() {
+        val owner = Any()
+        val replies = mutableListOf<Pair<Int, String?>>()
+        val payload = """{"qrcode":"https://example.invalid/fixture"}"""
+        try {
+            inst.runOnMainSync {
+                SpiderAuthorizationUi.receive(owner, 1, 1, payload) { replies += 1 to it }
+                SpiderAuthorizationUi.receive(owner, 2, 1, payload) { replies += 2 to it }
+                SpiderAuthorizationUi.cancelDialog(owner, 1, 1)
+                assertEquals(2, SpiderAuthorizationUi.requests.value?.operation)
+                assertEquals(listOf(1 to null), replies)
+                SpiderAuthorizationUi.receive(owner, 2, 1, payload) { replies += 2 to it }
+                SpiderAuthorizationUi.cancelDialog(owner, 2, 1)
+                assertNull(SpiderAuthorizationUi.requests.value)
+                assertEquals(listOf(1 to null, 2 to null), replies)
+            }
+        } finally { inst.runOnMainSync { SpiderAuthorizationUi.clear(owner) } }
+    }
 }

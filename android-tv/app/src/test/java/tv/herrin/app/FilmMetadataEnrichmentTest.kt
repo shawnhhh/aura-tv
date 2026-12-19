@@ -6,6 +6,29 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class FilmMetadataEnrichmentTest {
+    @Test fun recentDetailsRefreshCreditsWithoutReplacingTheBoundResource() = kotlinx.coroutines.runBlocking {
+        var requests = 0
+        val official = HerrinTmdbDiscovery(ArtworkJsonFetcher { _, _ ->
+            requests++
+            if (requests == 1) """{"id":490,"title":"受控电影","overview":"已保留简介"}"""
+            else """{"id":490,"title":"受控电影","overview":"已保留简介","credits":{"cast":[{"name":"受控演员","character":"角色"}],"crew":[]}}"""
+        })
+        val history = Film("tmdb-movie-490", "受控电影", "", "电影", "2026", "", 1)
+        val first = official.detail(history, "fixture")
+        assertEquals("已保留简介", first.synopsis)
+        assertTrue(first.people.isEmpty())
+        val latest = official.detail(history, "fixture")
+        assertEquals(listOf("受控演员"), latest.people.map(FilmPerson::name))
+        assertEquals("受控电影", official.identified("movie", 490, "fixture")?.title)
+        assertEquals("Partial data must remain eligible for another lookup", 2, requests)
+        val route = PlaybackEpisode(77, "正片", listOf(PlaybackLine("chosen", "现有版本", "https://controlled.invalid/file")))
+        val current = history.copy(cmsVodId = "validator-source-490", playbackEpisodes = listOf(route))
+        val merged = FilmMetadataEnrichment.mergeOfficialDetails(current, latest)
+        assertEquals(listOf(route), merged.playbackEpisodes)
+        assertEquals(current.cmsVodId, merged.cmsVodId)
+        assertEquals(latest.people, merged.people)
+    }
+
     @get:Rule val temp = TemporaryFolder()
 
     private val token = "abcDEF1234567890abcDEF1234567890"

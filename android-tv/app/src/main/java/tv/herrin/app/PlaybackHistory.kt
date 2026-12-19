@@ -1,7 +1,6 @@
 package tv.herrin.app
 
 import android.content.Context
-import java.security.MessageDigest
 
 data class WatchPosition(val positionMs: Long, val durationMs: Long, val updatedAtMs: Long) {
     val fraction: Float get() = if (durationMs <= 0L) 0f
@@ -21,17 +20,28 @@ class PlaybackHistory(private val context: Context) {
         val id = film.id
         val entries = readIndex()
         val coordinate = HerrinPlaybackCoordinate.from(film, episode, line)
-        val scopeHash = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).joinToString("") { "%02x".format(it) }
+        val indexedFile = film.playbackEpisodes.firstOrNull { it.number == episode }
+            ?.lines?.firstOrNull { it.id == line }?.let { PersonalMediaPlaybackEntry.route(it, null) }?.file
+        val scopeHash = SourceHealthIndex.digest(scope)
         val next = org.json.JSONArray().put(org.json.JSONObject().put("id", id).put("scope", scopeHash)
             .put("key", key(scope, id, episode, line)).put("position", position).put("duration", duration)
             .put("season", coordinate?.season ?: 0).put("logicalEpisode", coordinate?.episode ?: 0)
             .put("portable", coordinate?.canMapAcrossSources == true)
+            .put("indexedFile", indexedFile)
             .put("episode", episode).put("line", line.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]{1,150}")) } ?: "").put("at", at))
         for (i in 0 until entries.length()) if (entries.optJSONObject(i)?.optString("id") != id && next.length() < 100)
             next.put(entries.getJSONObject(i))
         val ordered = (0 until next.length()).map { next.getJSONObject(it) }.sortedByDescending { it.optLong("at") }
         prefs.edit().putString("recent-index", org.json.JSONArray(ordered).toString()).apply()
-        try { snapshots.save("history-index", id, listOf(film)) } catch (_: java.io.IOException) {
+        try {
+            val existing = snapshots.load("history-index", id).firstOrNull()
+            val toSave = if (existing != null && existing.id == film.id &&
+                film.id.startsWith("tmdb-") && existing.metadataSource == "TMDB" &&
+                (film.actors.isEmpty() || film.backdropUrl == null)) {
+                FilmMetadataEnrichment.mergeOfficialDetails(film, existing)
+            } else film
+            snapshots.save("history-index", id, listOf(toSave))
+        } catch (_: java.io.IOException) {
             HerrinPlaybackDiagnosticJournal.record("RECOVERY", "HISTORY_INDEX_WRITE_FAILED")
         }
     }
@@ -70,13 +80,44 @@ class PlaybackHistory(private val context: Context) {
         return WatchPosition(if (completed) duration else row.optLong("position"), duration, row.optLong("at"))
     }
 
-    @Synchronized fun resolveIndexed(film: Film, scope: String): Pair<PlaybackRequest, Long>? {
+    @Synchronized fun resolveIndexed(film: Film, scope: String, personalFileRoutes: Boolean = false): Pair<PlaybackRequest, Long>? {
         val rows = readIndex()
-        val row = (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull { it.optString("id") == film.id } ?: return null
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()).joinToString("") { "%02x".format(it) }
+        val hash = SourceHealthIndex.digest(scope)
+        val existingRoutes = film.playbackEpisodes.asSequence().flatMap { entry ->
+            entry.lines.asSequence().mapNotNull { line ->
+                PersonalMediaPlaybackEntry.route(line, null)?.let { Triple(entry, line, it) }
+            }
+        }.toList()
+        val fileIds = existingRoutes.mapTo(hashSetOf()) { it.third.file }
+        val indexedPrivateLines = if (film.id.startsWith("personal-"))
+            film.playbackEpisodes.flatMap { it.lines }.mapNotNull { line ->
+                val id = line.id.removePrefix("personal-file:")
+                line.id.takeIf { id != line.id && line.uri == "personal-index:$id" }
+            }.toSet() else emptySet()
+        val row = (0 until rows.length()).asSequence().map { rows.getJSONObject(it) }.firstOrNull {
+            it.optString("id") == film.id || it.optString("indexedFile") in fileIds ||
+                it.optString("scope") == hash &&
+                it.optString("id").startsWith("personal-") && it.optString("line") in indexedPrivateLines
+        } ?: return null
+        val exact = existingRoutes.firstOrNull { (_, _, route) ->
+            if (row.has("indexedFile")) route.file == row.optString("indexedFile")
+            else {
+                val savedLine = row.optString("line")
+                val source = route.connection?.let { "personal:$it" }
+                savedLine == "personal-file:" + route.file || source != null &&
+                    savedLine == "personal-file-" + SourceHealthIndex.digest("${source.length}:$source|${route.file}").take(32)
+            }
+        }
+        if (exact != null) {
+            val watched = prefs.getBoolean(row.optString("key") + ":watched", false)
+            return PlaybackRequest(film.id, exact.first.number, exact.second.id) to
+                if (watched) 0L else row.optLong("position")
+        }
         val choices = film.playbackEpisodes.flatMap { ep -> ep.lines.map { ep to it } }.filter { (ep, line) ->
-            if (row.optBoolean("portable")) HerrinPlaybackCoordinate(row.optInt("season").takeIf { it > 0 }, row.optInt("logicalEpisode")).accepts(ep,line)
-            else row.optString("scope") == hash && ep.number == row.optInt("episode") && line.id == row.optString("line")
+            if (line.id in indexedPrivateLines) row.optString("scope") == hash && line.id == row.optString("line")
+            else if (row.optBoolean("portable")) HerrinPlaybackCoordinate(row.optInt("season").takeIf { it > 0 }, row.optInt("logicalEpisode")).accepts(ep,line)
+            else row.optString("scope") == hash && line.id == row.optString("line") &&
+                (ep.number == row.optInt("episode") || personalFileRoutes && line.id.matches(Regex("personal-file-[a-f0-9]{32}")))
         }
         val selected = choices.firstOrNull { it.second.id == row.optString("line") } ?: choices.firstOrNull() ?: return null
         val watched = prefs.getBoolean(row.optString("key") + ":watched", false)
@@ -88,8 +129,7 @@ class PlaybackHistory(private val context: Context) {
 
     private fun key(scope: String, filmId: String, episode: Int, lineId: String): String {
         val plain = "${scope.length}:${scope}|${filmId.length}:${filmId}|${episode}|${lineId.length}:${lineId}"
-        return MessageDigest.getInstance("SHA-256").digest(plain.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        return SourceHealthIndex.digest(plain)
     }
 
     @Synchronized fun begin(scope: String, film: String, episode: Int, line: String): Long {
@@ -124,7 +164,8 @@ class PlaybackHistory(private val context: Context) {
     ) {
         // CMS / Spider adapters can expose up to 300 source positions; these are global
         // source indexes, *not* per-season episode numbers.
-        if (scope.isBlank() || filmId.isBlank() || lineId.isBlank() || episode !in 1..300) return
+        val maxEpisode = if (lineId.startsWith("personal-file:") || lineId.startsWith("personal-file-")) 100_000 else 300
+        if (scope.isBlank() || filmId.isBlank() || lineId.isBlank() || episode !in 1..maxEpisode) return
         val token = key(scope, filmId, episode, lineId)
         val completed = ended || durationMs > 0L && positionMs >= durationMs - 3_000L
         if (completed) { clear(scope, filmId, episode, lineId); prefs.edit().putBoolean("${token}:watched", true).apply(); return }

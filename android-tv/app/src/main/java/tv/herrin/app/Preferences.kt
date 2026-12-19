@@ -7,6 +7,12 @@ class Preferences(context: Context) : FavoritesStore {
     @Volatile private var tokenCache: String? = null
     private val tokenVault = HerrinPersonalCredentialStore(context, "tmdb")
     private val prefs = context.getSharedPreferences("herrin", Context.MODE_PRIVATE)
+    init {
+        if (!prefs.getBoolean("cloud_removed_v1", false)) {
+            HerrinPersonalCredentialStore(context, "cloud").clear()
+            check(prefs.edit().remove("cloud_webdav_url").remove("cloud_allow_http").putBoolean("cloud_removed_v1", true).commit())
+        }
+    }
     // Retain the old offline-demo key and its contents; all remote favorites are
     // scoped to the canonical endpoint to avoid collisions between source IDs.
     private fun favoriteKey(scope: String): String {
@@ -45,7 +51,13 @@ class Preferences(context: Context) : FavoritesStore {
     /** User-applied URL. Only a matching, explicitly applied Spider JAR may auto-run again. */
     var tvBoxWarehouseUrl: String
         get() = prefs.getString("tvbox_warehouse_url", "") ?: ""
-        set(value) { prefs.edit().putString("tvbox_warehouse_url", value).apply() }
+        set(value) {
+            prefs.edit().putString("tvbox_warehouse_url", TvBoxUrl.normalize(value, true) ?: value)
+                .putString("tvbox_warehouse_display_url", value).apply()
+        }
+    val tvBoxWarehouseDisplayUrl: String
+        get() = prefs.getString("tvbox_warehouse_display_url", null)
+            ?.takeIf { TvBoxUrl.same(it, tvBoxWarehouseUrl) } ?: TvBoxUrl.display(tvBoxWarehouseUrl)
     /** Trust is scoped to the exact source URL and exact URL+MD5 JAR spec. */
     var tvBoxTrustedSpiderRootUrl: String
         get() = prefs.getString("tvbox_trusted_spider_root", "") ?: ""
@@ -53,6 +65,26 @@ class Preferences(context: Context) : FavoritesStore {
     var tvBoxTrustedSpiderJarSpec: String
         get() = prefs.getString("tvbox_trusted_spider_jar", "") ?: ""
         set(value) { prefs.edit().putString("tvbox_trusted_spider_jar", value).apply() }
+    internal fun tvBoxRuntimeGrants(root: String) = TvBoxSpiderPolicy.Grants(root,
+        prefs.getStringSet("tvbox_runtime_grants", emptySet()).orEmpty().toSet(),
+        tvBoxTrustedSpiderRootUrl, tvBoxTrustedSpiderJarSpec)
+
+    fun approveTvBoxRuntime(root: String, warehouse: String, runtime: String): Boolean {
+        val key = TvBoxSpiderPolicy.grantKey(root, warehouse, runtime) ?: return false
+        if (!TvBoxUrl.same(root, tvBoxWarehouseUrl)) return false
+        val grants = tvBoxRuntimeGrants(root)
+        val directJar = TvBoxSpiderPolicy.pinnedJar(runtime)?.takeIf { TvBoxUrl.same(root, warehouse) }
+        val updateLegacyPair = directJar != null && (
+            !TvBoxUrl.same(root, grants.legacyRoot) || directJar != TvBoxSpiderPolicy.pinnedJar(grants.legacyJar))
+        if (key in grants.accepted && !updateLegacyPair) return false
+        val edit = prefs.edit().putStringSet("tvbox_runtime_grants", grants.accepted + key)
+        // Keep the original direct-warehouse consent readable across versions.
+        // A child warehouse or a script must never overwrite the legacy pair.
+        if (updateLegacyPair) edit.putString("tvbox_trusted_spider_root", root)
+            .putString("tvbox_trusted_spider_jar", runtime)
+        edit.apply()
+        return true
+    }
     /** Optimization hint only: never grants permission to execute a changed Spider JAR. */
     var tvBoxLastWorkingRootUrl: String
         get() = prefs.getString("tvbox_last_working_root", "") ?: ""
@@ -90,33 +122,37 @@ class Preferences(context: Context) : FavoritesStore {
     var nasWebDavUrl: String
         get() = prefs.getString("nas_webdav_url", "") ?: ""
         set(value) { prefs.edit().putString("nas_webdav_url", value.trim()).apply() }
-    var cloudWebDavUrl: String
-        get() = prefs.getString("cloud_webdav_url", "") ?: ""
-        set(value) { prefs.edit().putString("cloud_webdav_url", value.trim()).apply() }
     var nasAllowHttp: Boolean
         get() = prefs.getBoolean("nas_allow_http", false)
         set(value) { prefs.edit().putBoolean("nas_allow_http", value).apply() }
-    var cloudAllowHttp: Boolean
-        get() = prefs.getBoolean("cloud_allow_http", false)
-        set(value) { prefs.edit().putBoolean("cloud_allow_http", value).apply() }
-    internal fun acceptPersistedToken(value: String) { tokenCache = value }
+    internal fun acceptPersistedToken(value: String) { tokenCache = TmdbTokenEntry.normalize(value) }
     fun invalidateTokenCache() { tokenCache = null }
     /** Optional personal TMDB API Read Access Token; empty disables metadata calls. */
     var tmdbReadToken: String
         get() {
             tokenCache?.let { return it }
-            val stored = if (prefs.getBoolean("tmdb_token_saved", false)) tokenVault.load().second else ""
-            val legacy = prefs.getString("tmdb_read_token", "").orEmpty()
+            // The vault commits independently. A process death before the
+            // old marker was persisted must not make its credentials invisible.
+            val stored = tokenVault.loadPayload()
+            val legacy = TmdbTokenEntry.normalize(prefs.getString("tmdb_read_token", "").orEmpty())
+            if (stored != null) {
+                if (legacy.isNotBlank()) prefs.edit().remove("tmdb_read_token").apply()
+                return TmdbTokenEntry.normalize(stored.substringAfter('\u0000', "")).also { tokenCache = it }
+            }
             if (legacy.isNotBlank() && tokenVault.save("", legacy)) {
                 prefs.edit().remove("tmdb_read_token").putBoolean("tmdb_token_saved", true).commit()
                 tokenCache = legacy
                 return legacy
             }
-            return stored.ifBlank { legacy }.also { tokenCache = it }
+            RuntimeDiagnostics.record("SETTINGS", "TMDB_CREDENTIAL_STATE",
+                "LEGACY_PRESENT" to if (legacy.isNotBlank()) 1L else 0L,
+                "VAULT_MARKER" to if (prefs.getBoolean("tmdb_token_saved", false)) 1L else 0L)
+            return legacy.also { tokenCache = it }
         }
         set(value) {
-            check(tokenVault.save("", value.trim())) { "Credential storage unavailable" }
-            tokenCache = value.trim()
+            val normalized = TmdbTokenEntry.normalize(value)
+            check(tokenVault.save("", normalized)) { "Credential storage unavailable" }
+            tokenCache = normalized
             prefs.edit().remove("tmdb_read_token").putBoolean("tmdb_token_saved", true).apply()
         }
 }

@@ -9,6 +9,8 @@
 package tv.herrin.app
 
 import android.content.Context
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
 import tv.herrin.app.nativeplayback.FongMiPlaybackAdapter
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
@@ -17,9 +19,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
@@ -31,14 +38,20 @@ internal object FongMiExoPlayerFactory {
         val preferAac: Boolean = false,
         val tunneling: Boolean = false,
         val preferredTextLanguages: List<String> = listOf("zh", "zho", "chi"),
-        // Retains Herrin's real vendor-codec fallback while the native module is absent.
-        // This tries installed platform codecs and must never be advertised as FFmpeg.
+        // MediaCodec initialization fallback is independent of the software renderers.
         val platformDecoderFallback: Boolean = true
     ) {
         init { require(bufferMultiplier in 1..10) }
     }
 
-    fun create(context: Context, media: PlaybackMedia, settings: Settings = Settings()): ExoPlayer {
+    fun create(
+        context: Context,
+        media: PlaybackMedia,
+        settings: Settings = Settings(),
+        audioController: AudioSpeedController? = null,
+        subtitles: SubtitleClock? = null,
+        decoders: SessionDecoders = SessionDecoders(media.diagnosticSessionId)
+    ): ExoPlayer {
         // The existing Compose surface, MediaSession, remote controls and
         // recovery retain sole ownership of this player. Reuse the native
         // adapter's resolved-URI boundary; never allocate a second Exo.
@@ -52,13 +65,58 @@ internal object FongMiExoPlayerFactory {
             else -> throw IllegalArgumentException("Unsupported media URI scheme")
         }
         val appContext = context.applicationContext
-        val renderers = DefaultRenderersFactory(appContext)
+        val renderers = object : DefaultRenderersFactory(appContext) {
+            override fun buildVideoRenderers(
+                context: Context, mode: Int,
+                selector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                fallback: Boolean, handler: android.os.Handler,
+                listener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                joiningMs: Long, out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                super.buildVideoRenderers(context, mode, selector, fallback, handler, listener, joiningMs, out)
+                // Media3 maps a handled track to the first capable renderer.
+                // Leave platform codecs first, including OEM HDR and secure paths.
+                out.add(FfmpegVideoRenderer(
+                    joiningMs, handler, listener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
+            }
+
+            override fun buildAudioRenderers(
+                context: Context, mode: Int,
+                selector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                fallback: Boolean, sink: AudioSink, handler: android.os.Handler,
+                listener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
+                out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                super.buildAudioRenderers(context, mode, selector, fallback, sink, handler, listener, out)
+                // Keep hardware and passthrough first. PCM uses the same sink and speed controller.
+                out.add(FfmpegAudioRenderer(handler, listener, sink))
+            }
+
+            override fun buildTextRenderers(
+                context: Context, output: androidx.media3.exoplayer.text.TextOutput, looper: android.os.Looper,
+                mode: Int, out: ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                val first = out.size
+                super.buildTextRenderers(context, subtitles?.route(output) ?: output, looper, mode, out)
+                if (subtitles != null) for (i in first until out.size) out[i] = subtitles.wrap(out[i])
+            }
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                val sink = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .build()
+                return if (audioController != null) SwitchableAudioSink(sink, audioController) else sink
+            }
+        }
+            .setMediaCodecSelector(decoders)
             .setEnableDecoderFallback(settings.platformDecoderFallback)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .experimentalSetEnableMediaCodecVideoRendererPrewarming(true)
         val selector = DefaultTrackSelector(appContext)
         selector.setParameters(selector.buildUponParameters().apply {
-            setForceHighestSupportedBitrate(true)
             setTunnelingEnabled(settings.tunneling)
             setPreferredTextLanguages(*settings.preferredTextLanguages.toTypedArray())
             if (settings.preferAac) setPreferredAudioMimeType("audio/mp4a-latm")
@@ -81,6 +139,7 @@ internal object FongMiExoPlayerFactory {
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory(appContext, media))
             .build().apply {
+                addAnalyticsListener(decoders)
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
                 setHandleAudioBecomingNoisy(true)
                 playWhenReady = true
@@ -90,15 +149,37 @@ internal object FongMiExoPlayerFactory {
     fun mediaSourceFactory(context: Context, media: PlaybackMedia): ExoMediaSourceFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
-        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)))
+        val standard = ExoMediaSourceFactory.createDefaultExtractorsFactory()
+        val extractors = PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId)
+        return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)), extractors).apply {
+            setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(4) {
+                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val status = PlaybackFailureHints.causes(info.exception)
+                        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()?.responseCode
+                    // A missing asset, revoked credential or another final 4xx
+                    // cannot be fixed by reloading the same URL or rendition.
+                    if (status != null && status in 400..499 && status != 408) return C.TIME_UNSET
+                    return super.getRetryDelayMsFor(info)
+                }
+
+                override fun getFallbackSelectionFor(options: LoadErrorHandlingPolicy.FallbackOptions,
+                    info: LoadErrorHandlingPolicy.LoadErrorInfo): LoadErrorHandlingPolicy.FallbackSelection? = null
+            })
+        }
     }
 
     /** Same HTTP request stack/settings for the player and opt-in real-source diagnostics. */
-    internal fun httpDataSourceFactory(media: PlaybackMedia): DefaultHttpDataSource.Factory =
+    internal fun httpDataSourceFactory(media: PlaybackMedia): HttpDataSource.Factory =
+        if (media.mediaId?.startsWith("spider/") == true ||
+            tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
+            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(SpiderMediaTransport(media).client())
+        else
         DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(media.allowHttpRedirects)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(12_000)
+            .setAllowCrossProtocolRedirects(media.allowHttpRedirects ||
+                tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(media.uri))
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
             .setDefaultRequestProperties(FongMiPlaybackItemSupport.extractHeaders(mediaItem(media)))
 
     fun mediaItem(media: PlaybackMedia, uri: String = media.uri,

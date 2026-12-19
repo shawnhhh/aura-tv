@@ -5,5 +5,8 @@ package tv.herrin.app.fongmi.parse;
 import java.util.Map;
 public interface ParseCallback {
     void onParseSuccess(Map<String, String> headers, String url, String from);
+    default void onParseSuccess(Map<String, String> headers, String url, String from, java.util.List<String> alternateUrls) {
+        onParseSuccess(headers, url, from);
+    }
     void onParseError();
 }

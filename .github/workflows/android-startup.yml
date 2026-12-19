@@ -1,5 +1,10 @@
 name: HERRIN Android 12 Startup Compatibility
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      use_delivery_debug:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -19,17 +24,40 @@ jobs:
         with:
           name: HERRIN-debug-apk
           path: startup-apk
+      - uses: actions/download-artifact@v4
+        if: inputs.use_delivery_debug
+        with:
+          name: HERRIN-personal-library-debug-diagnostic
+          path: startup-apk
+      - name: Verify delivery Debug against checkout and checksum
+        if: inputs.use_delivery_debug
+        working-directory: startup-apk
+        run: |
+          test "$(cat SOURCE_COMMIT.txt)" = "$(git rev-parse HEAD)"
+          test "$(awk 'NR==1 {print $1}' SHA256SUMS.txt)" = "$(sha256sum app-debug.apk | cut -d' ' -f1)"
+          sha256sum app-debug.apk
       - uses: gradle/actions/setup-gradle@v4
-        if: ${{ contains(fromJSON('["codex/herrin-global-search-20261107","codex/herrin-p0-live-playback-20261110"]'), github.head_ref || github.ref_name) }}
+        if: ${{ !inputs.use_delivery_debug && contains(fromJSON('["codex/herrin-global-search-20261107","codex/herrin-p0-live-playback-20261110"]'), github.head_ref || github.ref_name) }}
         with:
           gradle-version: '8.9'
           cache-read-only: true
       - name: Build P0 startup diagnostic APK locally without publishing it
-        if: ${{ contains(fromJSON('["codex/herrin-global-search-20261107","codex/herrin-p0-live-playback-20261110"]'), github.head_ref || github.ref_name) }}
+        if: ${{ !inputs.use_delivery_debug && contains(fromJSON('["codex/herrin-global-search-20261107","codex/herrin-p0-live-playback-20261110"]'), github.head_ref || github.ref_name) }}
         run: |
           gradle -p android-tv --build-cache :app:assembleDebug
           mkdir -p startup-apk
           cp android-tv/app/build/outputs/apk/debug/app-debug.apk startup-apk/app-debug.apk
+          git rev-parse HEAD > startup-apk/SOURCE_COMMIT.txt
+          (cd startup-apk && sha256sum app-debug.apk > SHA256SUMS.txt)
+          cat startup-apk/SOURCE_COMMIT.txt startup-apk/SHA256SUMS.txt
+      - name: Preserve source-bound diagnostic APK (not acceptance)
+        if: ${{ !inputs.use_delivery_debug && contains(fromJSON('["codex/herrin-global-search-20261107","codex/herrin-p0-live-playback-20261110"]'), github.head_ref || github.ref_name) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: HERRIN-startup-debug-diagnostic
+          path: startup-apk/
+          if-no-files-found: error
+          retention-days: 14
       - name: Install startup frame extraction dependency
         run: |
           sudo apt-get update -qq

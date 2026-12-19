@@ -34,10 +34,20 @@ internal class PosterRequestBudget(
         heroes = Semaphore(heroCapacity, true)
     }
 
-    fun acquire(hero: Boolean, cancelled: () -> Boolean = { false }): Boolean {
+    fun acquire(hero: Boolean, cancelled: () -> Boolean = { false }): Boolean = acquire(hero, false, cancelled)
+
+    fun acquire(hero: Boolean, prefetch: Boolean, cancelled: () -> Boolean): Boolean {
         val permits = if (hero) heroes else tiles
         if (cancelled()) return false
         try {
+            // Background warming must leave capacity for a visible tile and
+            // must not queue ahead of waiting foreground work.
+            if (prefetch) {
+                if (permits.availablePermits() <= 1 || !permits.tryAcquire(0, TimeUnit.MILLISECONDS)) return false
+                if (!cancelled()) return true
+                permits.release()
+                return false
+            }
             while (!cancelled()) {
                 if (!permits.tryAcquire(WAIT_POLL_MS, TimeUnit.MILLISECONDS)) continue
                 if (!cancelled()) return true

@@ -15,14 +15,23 @@ import com.fongmi.android.tv.player.media.PlaySpec
 class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
         private val mediaId: String = media.mediaId ?: java.util.UUID.randomUUID().toString(),
         persistTrackPreferences: Boolean = true) : AutoCloseable {
-    val media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
+    var media = media.copy(headers = media.headers.toMap(), subtitles = media.subtitles.toList())
+        private set
     private val trackPreferences = PlaybackTrackPreferences(context)
     private val createdAt = android.os.SystemClock.elapsedRealtime()
-    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media))
+    private val audioController = AudioSpeedController()
+    internal val decoders = SessionDecoders(media.diagnosticSessionId)
+    internal val subtitleClock = SubtitleClock(context, media)
+    val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController,
+        subtitles = subtitleClock, decoders = decoders), audioController)
         .apply {
+            subtitleClock.connect(player)
+            recoverDecoder = { error -> decoders.recover(player, error, this@HerrinPlaybackAdapter.audioController) }
             if (persistTrackPreferences) {
-                restorePreferredTracks(trackPreferences.load())
-                onTrackPreference = trackPreferences::save
+                // A manual choice on one channel must not change text on unrelated media.
+                val scoped = media.subtitleChannel.isNotBlank()
+                restorePreferredTracks(trackPreferences.load().filterNot { scoped && it.type == C.TRACK_TYPE_TEXT })
+                onTrackPreference = { if (!scoped || it.type != C.TRACK_TYPE_TEXT) trackPreferences.save(it) }
             }
             onDiagnostic = { event, detail ->
                 HerrinPlaybackDiagnosticJournal.record("MEDIA3", event, if (event == "FIRST_FRAME") "MS=${(android.os.SystemClock.elapsedRealtime()-createdAt).coerceAtMost(99999)}" else detail, this@HerrinPlaybackAdapter.media.diagnosticSessionId)
@@ -31,18 +40,24 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     val player get() = manager.player
     fun item(uri: String = media.uri, mime: String? = media.declaredMime): MediaItem =
         MediaItemFactory.from(PlaySpec(mediaId, media, uri, mime))
-    fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) =
+    fun start(uri: String = media.uri, mime: String? = media.declaredMime, position: Long = C.TIME_UNSET) {
+        decoders.reset()
         manager.start(PlaySpec(mediaId, media, uri, mime), position)
+    }
     fun play() = manager.play()
     fun pause() = manager.pause()
     fun seekTo(position: Long) = manager.seekTo(position)
     fun prepareRemote(mediaId: String, url: String, mime: String?) {
         tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)
+        decoders.reset()
         manager.start(PlaySpec(mediaId, media, url, mime))
     }
-    override fun close() = manager.close()
+    override fun close() { subtitleClock.close(); manager.close() }
 
     companion object {
+        internal fun externalSubtitleTrackId(uri: String): String =
+            "external:" + java.util.UUID.nameUUIDFromBytes(uri.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+
         @JvmStatic fun createRemote(context: Context, mediaId: String, url: String,
                 headers: Map<String, String>, mime: String?): HerrinPlaybackAdapter {
             tv.herrin.app.nativeplayback.FongMiPlaybackAdapter.requireResolvedMediaUrl(url)

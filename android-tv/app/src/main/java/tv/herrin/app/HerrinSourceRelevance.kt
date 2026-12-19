@@ -6,11 +6,13 @@ internal enum class SourceRelevance(val label: String) {
 }
 internal object HerrinSourceRelevance {
     fun classify(target: HerrinFilmIdentity, offer: HerrinSourceMovie): SourceRelevance {
+        if (HerrinFilmIdentityMatch.titleMatches(target, offer)) {
+            return if (HerrinFilmIdentityMatch.metadataMatches(target, offer))
+                SourceRelevance.CONFIRMED else SourceRelevance.POSSIBLE
+        }
         val wanted = target.names.map(ArtworkTitle::normalize).filter { it.isNotBlank() }
-        val names = (listOf(offer.film.title) + offer.titleAliases).map(ArtworkTitle::normalize).filter { it.isNotBlank() }
-        val exact = wanted.any { it in names }
-        if (exact) return if (HerrinFilmIdentityMatch.matches(target, offer))
-            SourceRelevance.CONFIRMED else SourceRelevance.POSSIBLE
+        val names = (listOf(offer.film.title) + offer.titleAliases)
+            .map(ArtworkTitle::normalize).filter { it.isNotBlank() }
         // Series/subtitle differences are manual choices, never automatic matches.
         // Require enough shared title and at least half of the longer name.
         val related = wanted.any { a -> names.any { b ->

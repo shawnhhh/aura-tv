@@ -1,8 +1,46 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val herrinSourceCommit = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "rev-parse", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().takeIf { value -> value.matches(Regex("[0-9a-f]{40}")) } ?: "unknown" }
+
+// Only the four Android native builds are consumed from this GPL source project.
+// Compile the decoder bridge against the app's existing Media3 ABI. No second
+// ExoPlayer, Java classes, manifest, dependencies or subtitle stack from the AAR.
+val decoderNative by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val decoderDir = layout.buildDirectory.dir("generated/nextlib")
+val unpackDecoderNative by tasks.registering {
+    val checksum = "792e782e082ed4281f9c583465b46a3cd5cbef8b988186fa8c633e0d8b864c5c"
+    val abis = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    val libraries = listOf("media3ext", "avcodec", "avutil", "swresample", "swscale")
+    val entries = abis.flatMap { abi -> libraries.map { "jni/$abi/lib$it.so" } }
+    inputs.files(decoderNative)
+    inputs.property("expectedSha256", checksum)
+    inputs.property("entries", entries)
+    outputs.dir(decoderDir)
+    doLast {
+        val archive = decoderNative.singleFile
+        val digest = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+        check(digest.joinToString("") { "%02x".format(it) } == checksum) { "Unexpected NextLib native archive" }
+        project.sync {
+            from(zipTree(archive)) { include(entries) }
+            into(decoderDir)
+        }
+        check(entries.all { decoderDir.get().file(it).asFile.length() > 0L }) { "Incomplete decoder ABI" }
+    }
+}
+tasks.named("preBuild").configure { dependsOn(unpackDecoderNative) }
+
 android {
     namespace = "tv.herrin.app"
     compileSdk = 35
@@ -10,16 +48,58 @@ android {
         applicationId = "tv.herrin.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 72
-        versionName = "0.4.68-alpha"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
+        versionCode = 84
+        versionName = "0.4.80-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildFeatures { compose = true }
+    packaging {
+        jniLibs {
+            // Compress FFmpeg/NextLib .so payloads inside the APK instead of storing all 4 ABIs
+            // uncompressed (~30 MiB bloat), while preserving full ARM + x86 emulator parity.
+            useLegacyPackaging = true
+        }
+    }
+    buildFeatures { compose = true; buildConfig = true }
+    sourceSets.getByName("main").java.srcDir("../vendor/nextlib-video/src")
+    sourceSets.getByName("main").jniLibs.srcDir(decoderDir.map { it.dir("jni") })
     // Compile the exact Apache-2.0 Sardine v0.9 sources instead of relying on
     // a JitPack-produced AAR. Preserve its public Java ABI and consumer rules.
     sourceSets.getByName("main").java.srcDir("../vendor/sardine-android/src/main/java")
     sourceSets.getByName("main").assets.srcDir("../vendor/sardine-android/assets")
-    buildTypes.getByName("release").proguardFiles("../vendor/sardine-android/proguard-rules.pro")
+    buildTypes {
+        getByName("release") {
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+        // R8-optimized, non-debuggable performance build signed with the standard
+        // Android debug key (no committed secrets) so TV users can upgrade in-place
+        // over debug builds and evaluate full release-grade Compose frame pacing.
+        create("perf") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release", "debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "../vendor/sardine-android/proguard-rules.pro"
+            )
+        }
+        // Installable ARM R8 audit build for televisions whose existing package
+        // was signed by a different ephemeral CI key. No shared storage or UID.
+        create("vidda") {
+            initWith(getByName("perf"))
+            applicationIdSuffix = ".vidda"
+            ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+            matchingFallbacks += listOf("release", "debug")
+        }
+    }
     // Live provider tests are opt-in, only compiled when explicitly requested.
     // The ordinary 113-case TV suite never downloads or executes remote Spider code.
     if (project.providers.gradleProperty("herrinLiveSourceTest").orNull == "true") {
@@ -58,6 +138,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    // Shared UI boundary only. Original engine classes are isolated until the
+    // complete kernel build and host classpath migration have passed.
+    implementation(project(":kernel-contract"))
+    // Original SpiderDialog UI is independent of native playback archives.
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.fragment:fragment:1.8.5")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("com.github.bumptech.glide:glide:4.16.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     // GPL-3.0 CatVod SDK is source-compiled in this app module to avoid
     // AGP 8.7/D8 cross-module dexing failures; source stays in its own packages.
@@ -94,10 +182,13 @@ dependencies {
     // No demo stream or unauthorized provider is bundled.
     val media3 = "1.9.4"
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // One FFmpeg runtime for both Media3 software renderers, including PCM at variable speed.
+    decoderNative("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.17.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

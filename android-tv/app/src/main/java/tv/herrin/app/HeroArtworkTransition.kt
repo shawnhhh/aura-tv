@@ -40,3 +40,9 @@ internal fun HeroArtworkTransition(film: Film, reduced: Boolean, modifier: Modif
         }
     }
 }
+
+/** Same-ID enrichment may arrive after focus. Never switch to an unrelated catalog item. */
+internal fun libraryHero(id: String, selected: Film?, library: List<Film>, resolved: Film?, fallback: Film): Film {
+    val indexed = if (id.startsWith("personal-index:")) library.firstOrNull { it.id == id } else null
+    return indexed ?: resolved?.takeIf { it.id == id } ?: selected?.takeIf { it.id == id } ?: fallback
+}
