@@ -331,7 +331,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                     val stuck = error.cause as? androidx.media3.common.util.StuckPlayerException
                     if (stuck != null) RuntimeDiagnostics.record("PLAYBACK", "PLAYER_STUCK",
                         "TYPE" to stuck.stuckType.toLong(), "TIMEOUT_MS" to stuck.timeoutMs.toLong(),
-                        "BUFFERED_MS" to player.totalBufferedDuration, "POSITION_MS" to player.currentPosition,
+                        "BUFFERED_MS" to this@apply.totalBufferedDuration, "POSITION_MS" to this@apply.currentPosition,
                         session = media.diagnosticSessionId)
                     val deadline = error.cause is com.fongmi.android.tv.player.PlayerManager.LoadingDeadline
                     journey.onFailure(if (deadline) PlaybackFailureHints.Category.UNKNOWN
