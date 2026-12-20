@@ -49,8 +49,8 @@ android {
         minSdk = 26
         targetSdk = 35
         buildConfigField("String", "SOURCE_COMMIT", "\"${herrinSourceCommit.get()}\"")
-        versionCode = 84
-        versionName = "0.4.80-alpha"
+        versionCode = 85
+        versionName = "0.4.81-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     packaging {

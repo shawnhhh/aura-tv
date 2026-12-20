@@ -375,6 +375,7 @@ class TvBoxSpiderService : Service() {
         val id = message.arg1
         val operation = message.what
         val payload = message.data.getString("payload").orEmpty()
+        val messageRecovering = message.data.getBoolean("recoveringInit")
         val foregroundAuthorization = operation == SpiderIpc.PLAY && message.data.getBoolean("foregroundAuthorization")
         if (reply != null) {
             val operationBudget = message.data.getLong("operationBudgetMs", 150_000L).coerceIn(200,150_000)
@@ -531,7 +532,8 @@ class TvBoxSpiderService : Service() {
                                 require(secret.matches(Regex("[a-f0-9-]{36}"))) { "Spider 授权会话无效" }
                                 val access = SpiderActivationAccess(runtimeRwLock)
                                 val result = worker.browse(site, warehouse, secret,
-                                    loadHome = !request.optBoolean("searchOnly"), access = access)
+                                    loadHome = !request.optBoolean("searchOnly"), access = access,
+                                    recoveringInit = messageRecovering)
                                 when (result) {
                                     is SpiderResult.Ready -> JSONObject().put("ok", true)
                                         .put("films", JSONArray().apply {
@@ -1031,7 +1033,8 @@ internal class TvBoxSpiderBridge(context: Context) {
                     if (authority?.configuration != configurationEpoch.get() || !sourceSession.isCurrent(ticket))
                         return SpiderResult.Failure("来源配置已改变，已取消旧检索")
                     val before = workerDeaths.get()
-                    val outcome = sendRequest(operation, payload, ticket, cooperativeCancel = true)
+                    val outcome = sendRequest(operation, payload, ticket, cooperativeCancel = true,
+                        recoveringInit = activationRecovery.recovering(runtimeKey))
                     if (outcome is SpiderResult.Failure && workerDeaths.get() != before && !outcome.authorizationEnded) {
                         val retry = activationRecovery.lost(runtimeKey)
                         RuntimeDiagnostics.record("DETAIL","SPIDER_WARMUP_LOST","RETRY" to if (retry) 1L else 0L)
@@ -1208,7 +1211,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     }
 
     private suspend fun sendRequest(operation: Int, payload: JSONObject,
-        sourceEpoch: Long? = null, cooperativeCancel: Boolean = false): SpiderResult<JSONObject> = try {
+        sourceEpoch: Long? = null, cooperativeCancel: Boolean = false, recoveringInit: Boolean = false): SpiderResult<JSONObject> = try {
         val diagnosticStart = System.nanoTime()
         val diagnosticEvent = when(operation) {
             SpiderIpc.BROWSE -> "INITIALIZE"; SpiderIpc.SEARCH -> "SEARCH"
@@ -1236,6 +1239,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                     data = Bundle().apply {
                         putString("payload", encoded)
                         putLong("operationBudgetMs", budget)
+                        putBoolean("recoveringInit", recoveringInit)
                         putBoolean("foregroundAuthorization", foregroundAuthorization)
                         putString("diagnosticSession", PlaybackDiagnosticSession.id())
                     }
@@ -1329,7 +1333,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                     evidence = JSONObject().put("category", category))
             }
             SpiderResult.Failure(failureMessage, authorizationEnded = result.optBoolean("authorizationEnded"),
-                bootFault = boot)
+                bootFault = boot, searchDeadline = operation == SpiderIpc.SEARCH && result.optBoolean("searchTimeout"))
         }
     } catch (timeout: TimeoutCancellationException) {
         kotlinx.coroutines.currentCoroutineContext().let { context -> context[Job]?.ensureActive() }

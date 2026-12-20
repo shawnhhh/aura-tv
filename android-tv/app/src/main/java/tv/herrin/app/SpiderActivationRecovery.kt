@@ -6,6 +6,8 @@ internal class SpiderActivationRecovery(private val now: () -> Long) {
     private data class Failure(val count: Int, val at: Long)
     private val failures = linkedMapOf<String, Failure>()
 
+    fun recovering(key: String): Boolean = failures.containsKey(key)
+
     // Null means this JAR is still cooling down after successive cold starts
     // died. Successful activations, other JARs and explicit playback do not wait.
     fun delayBefore(key: String): Long? {

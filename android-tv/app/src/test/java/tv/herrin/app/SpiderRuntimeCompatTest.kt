@@ -8,6 +8,18 @@ class SpiderRuntimeCompatTest {
     private val site = TvBoxSite("测试站点", true, key = "same", spiderApi = "csp_Demo",
         extension = "original", headers = mapOf("Authorization" to "old-secret"))
 
+    @Test fun bootstrapLoaderIsScopedEvenWhenConstructorThrows() {
+        val original = Thread.currentThread().contextClassLoader
+        val plugin = object : ClassLoader(original) {}
+        val child = SpiderRuntimeCompat.withLoader(plugin) { Thread().contextClassLoader }
+        assertSame(plugin, child)
+        assertSame(original, Thread.currentThread().contextClassLoader)
+        assertThrows(IllegalStateException::class.java) {
+            SpiderRuntimeCompat.withLoader(plugin) { error("init rejected") }
+        }
+        assertSame(original, Thread.currentThread().contextClassLoader)
+    }
+
     @Test fun sourceEditsInvalidateTheEntireCookieAndSpiderSession() {
         val key = SpiderRuntimeCompat.sessionKey("jar", site)
         assertEquals(64, key.length)

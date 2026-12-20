@@ -476,7 +476,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: SourceCandidateFailure) {
                         failureStage = failure.stage; failureCode = failure.outcome
-                        update(Outcome.FAILED, workerLost = failure.workerLost)
+                        update(if (failure.outcome == SourceSearchOutcome.TIMEOUT) Outcome.TIMEOUT else Outcome.FAILED,
+                            workerLost = failure.workerLost)
                     } catch (failure: SourceHttpFailure) {
                         failureCode = SourceHealthIndex.httpOutcome(failure.code); update(Outcome.FAILED)
                     } catch (_: Exception) { update(Outcome.FAILED) }

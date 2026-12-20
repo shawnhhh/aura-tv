@@ -14,6 +14,16 @@ internal object SpiderRuntimeCompat {
     private const val MAX_NATIVE_BYTES = 16 * 1024 * 1024L
     private val nativeName = Regex("lib[A-Za-z0-9_.-]+\\.so")
 
+    // Reflective bootstrap and any child threads it creates must resolve
+    // plugin resources through the approved loader. Never leave that loader
+    // installed on a dispatcher thread after this synchronous call.
+    fun <T> withLoader(loader: ClassLoader, block: () -> T): T {
+        val thread = Thread.currentThread()
+        val previous = thread.contextClassLoader
+        thread.contextClassLoader = loader
+        return try { block() } finally { thread.contextClassLoader = previous }
+    }
+
     // Include all initialization inputs. String.hashCode collisions and same-key
     // source edits must never keep the old Spider's cookies or runtime alive.
     fun sessionKey(jar: String, site: TvBoxSite): String {

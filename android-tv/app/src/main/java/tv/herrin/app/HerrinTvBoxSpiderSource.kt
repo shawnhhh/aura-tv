@@ -38,6 +38,13 @@ internal class HerrinTvBoxSpiderSource(
                     if (found.isNotEmpty()) break
                     throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.ERROR,workerLost = true)
                 }
+                // A deadline leaves the provider draining its previous call.
+                // Re-entering that same slot immediately with an alias can burn
+                // a second 5.5 s and starve all remaining sites.
+                if (search.searchDeadline) {
+                    if (found.isNotEmpty()) break
+                    throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.TIMEOUT)
+                }
                 failedQueries = true
                 continue
             }

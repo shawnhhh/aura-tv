@@ -34,7 +34,8 @@ internal sealed interface SpiderResult<out T> {
     data class Ready<T>(val value: T) : SpiderResult<T>
     data class Failure(val message: String, val authorizationEnded: Boolean = false,
                        val workerLost: Boolean = false, val retryWarmup: Boolean = false,
-                       val bootFault: SpiderBootFault? = null, val expiredBeforePlay: Boolean = false) : SpiderResult<Nothing>
+                       val bootFault: SpiderBootFault? = null, val expiredBeforePlay: Boolean = false,
+                       val searchDeadline: Boolean = false) : SpiderResult<Nothing>
 }
 
 internal object SpiderVodCodec {
@@ -771,12 +772,12 @@ internal class TvBoxSpiderWorker(private val context: Context) {
 
     suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single,
             originSecret: String = localOriginSecret, loadHome: Boolean = true,
-            access: SpiderActivationAccess? = null): SpiderResult<List<Film>> {
+            access: SpiderActivationAccess? = null, recoveringInit: Boolean = false): SpiderResult<List<Film>> {
         // Capture before dispatching to IO: a queued old browse cannot reopen
         // the worker after close. A fresh explicit browse receives a new epoch.
         val invocation = synchronized(lifecycle) { epoch }
         return attempt(boot = true) {
-            fun load() = browseInSession(invocation, site, config, originSecret, loadHome)
+            fun load() = browseInSession(invocation, site, config, originSecret, loadHome, recoveringInit)
             if (access == null) load() else {
                 // Hold the JVM lock entirely on this interruptible worker thread.
                 // The service mutex still serializes every BROWSE/DETAILS/PLAY.
@@ -796,7 +797,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
     }
 
     private fun browseInSession(invocation: Long, site: TvBoxSite,
-            config: TvBoxConfig.Single, originSecret: String, loadHome: Boolean): List<Film> {
+            config: TvBoxConfig.Single, originSecret: String, loadHome: Boolean, recoveringInit: Boolean): List<Film> {
         val spiderApi = site.spiderApi
         val scriptApi = site.scriptApi
         if (spiderApi == null && scriptApi == null) error("站点没有可执行的 CatVod API")
@@ -898,30 +899,30 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 }
             } else {
             SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.DOWNLOAD)
-            val file = SpiderJarCache.obtain(context, jar!!)
-            checkOpen(ticket)
-            // One ephemeral cookie jar per site slot; never shared across sites.
-            val httpHost = SpiderHttpSessionHost()
-            Runtime.set(context.applicationContext)
-            // Obtain an operation-owned real window in this same :spider process.
-            // The foreground main Activity approves its launch; no Activity crosses Binder.
-            Runtime.setActivity(SpiderRuntimeActivityHost::activity)
-            SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.NATIVE)
-            val native = SpiderJarCache.nativeLibrary(context, file)
-            val nativeFolder = SpiderRuntimeCompat.nativeDirectory(context, file)
-                ?: native?.parentFile
-            SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.LOADER)
+            val jar = requireNotNull(jar)
+            // An already loaded JAR holds its verified code and JNI libraries.
+            // No archive scan or separate loader for another site in this grant.
             val cached = synchronized(lifecycle) {
                 checkOpen(ticket)
-                // A -> B -> A may leave A's JNI library attached to its first
-                // class loader. Reuse only the same verified jar and grant.
-                jarRuntime ?: warmPool.loadedJar(jar,originSecret)?.let { slot ->
-                    JarRuntime(jar,originSecret,requireNotNull(slot.loader),slot.proxy.staticOrigins(),slot.proxy)
-                }
+                jarRuntime?.takeIf { it.jar == jar && it.secret == originSecret }
+                    ?: warmPool.loadedJar(jar, originSecret)?.let { slot ->
+                        JarRuntime(jar,originSecret,requireNotNull(slot.loader),slot.proxy.staticOrigins(),slot.proxy)
+                    }
             }
-            val loader = cached?.loader ?: DexClassLoader(file.absolutePath, file.parentFile!!.absolutePath,
-                nativeFolder?.absolutePath ?: file.parentFile!!.absolutePath,
-                RuntimeModule.getSpiderClassLoader())
+            val httpHost = SpiderHttpSessionHost()
+            Runtime.set(context.applicationContext)
+            Runtime.setActivity(SpiderRuntimeActivityHost::activity)
+            val loader = cached?.loader ?: run {
+                val file = SpiderJarCache.obtain(context, jar)
+                checkOpen(ticket)
+                SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.NATIVE)
+                val native = SpiderJarCache.nativeLibrary(context, file)
+                val nativeFolder = SpiderRuntimeCompat.nativeDirectory(context, file) ?: native?.parentFile
+                SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.LOADER)
+                DexClassLoader(file.absolutePath, file.parentFile!!.absolutePath,
+                    nativeFolder?.absolutePath ?: file.parentFile!!.absolutePath,
+                    RuntimeModule.getSpiderClassLoader())
+            }
             val created = java.util.concurrent.atomic.AtomicReference<Spider>()
             val callback = NativeFongMiProxy.SpiderCallback { params ->
                 SpiderProxyDiagnostics.observe(context) { created.get()?.proxy(params) }
@@ -952,9 +953,20 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 val initFailure = if (cached != null) null else runCatching {
                     privateMedia.captureAllowingAsyncBind(null) {
                         val initializer = loader.loadClass("com.github.catvod.spider.Init")
-                        initializer.getMethod("init", Context::class.java).invoke(null, context)
+                        SpiderRuntimeCompat.withLoader(loader) {
+                            initializer.getMethod("init", Context::class.java).invoke(null, context)
+                        }
                     }
                 }.exceptionOrNull()
+                // A dead cold worker can leave posted initialization behind. Only on
+                // recovery, give a new JAR one bounded looper turn before constructing
+                // the first site. Do not extend the listener ownership window.
+                if (cached == null && initFailure == null && recoveringInit) {
+                    val barrier = java.util.concurrent.CountDownLatch(1)
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ barrier.countDown() }, 1200)
+                    check(barrier.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "Spider 初始化未完成" }
+                    RuntimeDiagnostics.record("DETAIL", "SPIDER_INIT_SETTLED")
+                }
                 initFailure?.let { SpiderInitPolicy.blocking(it)?.let { cause ->
                     initialize { throw cause }
                 } }
@@ -978,9 +990,11 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     initialize { instance.init(context, site.extension) }
                     return instance
                 }
-                val spiderInstance = if (requiresExclusiveListenerCapture(site))
-                    privateMedia.captureAllowingAsyncBind(site.key, ::createSpider)
-                else privateMedia.capture(site.key, ::createSpider)
+                val spiderInstance = SpiderRuntimeCompat.withLoader(loader) {
+                    if (requiresExclusiveListenerCapture(site))
+                        privateMedia.captureAllowingAsyncBind(site.key, ::createSpider)
+                    else privateMedia.capture(site.key, ::createSpider)
+                }
                 val slot = SpiderWarmPool.SiteSlot(
                     key = slotKey,
                     site = site,
