@@ -66,6 +66,12 @@ internal object SeasonPlayback {
         return PlaybackRequest(film.id, next.number, line.id)
     }
 
+    fun selectedResume(resume: SeasonResume?, season: Int?, episode: Int, line: String): SeasonResume? =
+        resume?.takeIf {
+            season == null || (it.entry.season == season && it.line.id == line &&
+                it.entry.sourceNumber(it.line) == episode)
+        }
+
     fun latest(layout: SeasonLayout, load: (Int, String) -> WatchPosition?): SeasonResume? =
         layout.sections.asSequence().flatMap { section -> section.episodes.asSequence() }
             .flatMap { entry -> entry.lines.asSequence().mapNotNull { line ->

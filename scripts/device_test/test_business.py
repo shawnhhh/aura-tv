@@ -100,6 +100,12 @@ class BusinessTests(unittest.TestCase):
         for event in ("SELECTION_STARTED", "FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"):
             self.add(event, "target", at=20)
         self.assertTrue(self.checks()["CAT-04"])
+        self.journey["require_target_window"] = True
+        self.assertFalse(self.checks()["CAT-04"])
+        for tick in range(13):
+            self.add("RENDER_PROGRESS", "target", at=tick+25, POSITION_MS=tick*5000,
+                     VIDEO_FRAMES=tick, AUDIO_BUFFERS=tick)
+        self.assertTrue(self.checks()["CAT-04"])
 
     def test_query_timings_never_merge_unattributed_ipc_into_one_provider(self):
         from scripts.device_test.analyzers import analyze_search_coverage

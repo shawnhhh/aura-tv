@@ -8,8 +8,12 @@ internal object HerrinDiscoveryNodes {
         SourceHealthIndex.digest(root + "|" + TvBoxAutoSites.identity(site, jar) + "|" + site.apiType + "|" + SourceHealthIndex.digest(site.extension) + "|" +
             SourceHealthIndex.digest(site.headers.entries.sortedBy { it.key }.joinToString()))
 
-    private fun fingerprint(id: String, site: TvBoxSite, allowHttp: Boolean) = SourceHealthIndex.digest(
-        listOf(id, site.click, site.searchable, site.quickSearch, allowHttp).joinToString("\u0000"))
+    private fun fingerprint(id: String, site: TvBoxSite, allowHttp: Boolean, identity: HerrinFilmIdentity): String {
+        val routing = listOf(id, site.click, site.searchable, site.quickSearch, allowHttp)
+        // Old type inference could cache a negative for category-less TV rows.
+        val matching = if (identity.mediaType == "tv") routing + "provider-tv-type-v2" else routing
+        return SourceHealthIndex.digest(matching.joinToString("\u0000"))
+    }
 
     enum class Eligibility { CMS, PINNED_JAVA, APPROVED_SCRIPT, SEARCH_DISABLED, NO_RUNTIME,
         RUNTIME_UNPINNED, RUNTIME_UNAPPROVED, INACTIVE_SCRIPT, UNSUPPORTED_API }
@@ -65,7 +69,7 @@ internal object HerrinDiscoveryNodes {
                         is TvBoxVodDetailResult.Error -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,
                             result.httpCode?.let { SourceHealthIndex.httpOutcome(it) } ?: result.outcome)
                     }
-                }, site = site, config = owner, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))
+                }, site = site, config = owner, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp, identity))
         }
         if(config != null) spiders.forEach { site ->
             if (site.searchable == 0) return@forEach
@@ -109,7 +113,7 @@ internal object HerrinDiscoveryNodes {
                                 SourceSearchOutcome.ERROR,workerLost = result.workerLost)
                         }
                     }
-                }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp))
+                }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp, identity))
         }
         return nodes.distinctBy { it.id }
     }

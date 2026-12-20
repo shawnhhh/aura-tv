@@ -95,6 +95,11 @@ class M424SeasonEpisodesTest {
         assertEquals(3, latest.entry.season)
         assertEquals("cms-1", latest.line.id)
         assertEquals(294_000, latest.position.positionMs)
+        assertSame(latest, SeasonPlayback.selectedResume(latest, null, 1, "cms-0"))
+        assertSame(latest, SeasonPlayback.selectedResume(latest, 3, 1, "cms-1"))
+        assertNull(SeasonPlayback.selectedResume(latest, 2, 1, "cms-0"))
+        assertNull(SeasonPlayback.selectedResume(latest, 3, 1, "cms-0"))
+        assertNull(SeasonPlayback.selectedResume(latest, 3, 2, "cms-1"))
         assertEquals("04:54", formatSeasonClock(latest.position.positionMs))
         assertEquals("23:40", formatSeasonClock(latest.position.durationMs))
     }

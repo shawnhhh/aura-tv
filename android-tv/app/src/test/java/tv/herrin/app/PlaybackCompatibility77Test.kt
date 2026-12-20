@@ -13,6 +13,36 @@ import java.net.URL
 class PlaybackCompatibility77Test {
     private fun body(value: Any) = JSONObject().put("url", value).toString()
 
+    @Test fun ownedRangePastTwoGiBPreservesLengthAndReportsPrematureEof() {
+        var bytes = byteArrayOf(4, 5, 6)
+        NativeFongMiProxy("range", { error("unexpected callback") }, null).use { proxy ->
+            proxy.ownedMedia = object : NativeFongMiProxy.OwnedMedia {
+                override fun bind(source: String, site: String, capability: String) = "fixture"
+                override fun child(id: String, site: String, capability: String, reference: String): String? = null
+                override fun clear() = Unit
+                override fun open(id: String, site: String, capability: String, head: Boolean,
+                                  headers: Map<String, String>): Array<Any> {
+                    assertEquals("bytes=20906576638-", headers["range"])
+                    return arrayOf(206, "video/x-matroska", ByteArrayInputStream(bytes),
+                        mapOf("Content-Range" to "bytes 20906576638-20906576640/20906576641"))
+                }
+            }
+            val url = "http://127.0.0.1:${proxy.port()}/proxy?siteKey=range&__herrin_media=fixture&session=${proxy.sessionToken()}"
+            val request = okhttp3.Request.Builder().url(url).header("Range", "bytes=20906576638-").build()
+            val client = okhttp3.OkHttpClient()
+            client.newCall(request).execute().use { response ->
+                assertEquals(206, response.code)
+                assertEquals(3L, response.body!!.contentLength())
+                assertArrayEquals(bytes, response.body!!.bytes())
+            }
+            bytes = byteArrayOf(4)
+            client.newCall(request).execute().use { response ->
+                assertEquals(206, response.code)
+                assertThrows(java.io.IOException::class.java) { response.body!!.bytes() }
+            }
+        }
+    }
+
     @Test fun aSymbolicPortNeverOpensAListenerOrBypassesSiteOrSession() {
         NativeFongMiProxy("a", { p ->
             assertEquals("p+q=x",p["v"])

@@ -363,8 +363,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             ?: PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
                         PlaybackFailureHints.safeCode(error.errorCodeName))
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)
-                    latestProgressCallback(currentPosition.coerceAtLeast(0L),
-                        duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L, false)
+                    // currentPosition can be the unrendered target of a failed seek.
+                    // Keep the last progress recorded while playback was ready.
                     playback.manager.stop()
                 }
             }
@@ -378,6 +378,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         onDispose { exo?.removeAnalyticsListener(decoderEvidence) }
     }
     fun reportProgress() {
+        if (errorMessage != null ||
+            player.playbackState !in setOf(Player.STATE_READY, Player.STATE_ENDED)) return
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         latestProgressCallback(player.currentPosition.coerceAtLeast(0L), duration,
             player.playbackState == Player.STATE_ENDED)

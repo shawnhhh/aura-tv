@@ -3170,6 +3170,13 @@ private fun Herrin(startup: StartupPresentation) {
     } ?: seasonLayout?.sections?.firstOrNull {
         it.number == seasonResume?.entry?.season
     } ?: seasonLayout?.sections?.firstOrNull()
+    val selectedSeasonResume = SeasonPlayback.selectedResume(seasonResume, detailSelectedSeason, episode, line)
+    val selectedGroupResume = groupResume?.takeIf { (source, _) ->
+        detailSelectedSeason == null || (source.season == detailSelectedSeason &&
+            source.film.id == film.id && source.source.number == episode && source.line.id == line)
+    }
+    val groupPlayEntry = groupFocusedEpisode?.takeIf { it.season == groupSection?.number }
+        ?: groupSection?.episodes?.firstOrNull()
     val detailSeasonEntries = detailSeason?.episodes.orEmpty()
     val detailSeasonSource = detailSeasonEntries.firstOrNull { entry ->
         entry.contains(episode, line)
@@ -5780,14 +5787,16 @@ private fun Herrin(startup: StartupPresentation) {
                                     } else false
                                 }
                                 if (canPlayDetail) DetailPlayCta(DetailPlayLabel.text(
-                                    season = groupResume?.first?.season ?: seasonResume?.entry?.season ?: detailSeason?.number ?:
+                                    season = selectedGroupResume?.first?.season ?: groupPlayEntry?.season ?:
+                                        selectedSeasonResume?.entry?.season ?: detailSeason?.number ?:
                                         SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.first ?:
                                         SeasonEpisodes.explicitSeason(currentLines.firstOrNull { it.id == line }?.title.orEmpty()),
-                                    episode = groupResume?.first?.number ?: seasonResume?.entry?.number ?:
+                                    episode = selectedGroupResume?.first?.number ?: groupPlayEntry?.number ?: selectedSeasonResume?.entry?.number ?:
                                         (detailSeasonSource ?: detailSeasonEntries.firstOrNull())?.number ?:
                                         SeasonEpisodes.explicitEpisode(currentEpisode?.title.orEmpty())?.second ?:
                                         SeasonEpisodes.explicitNumber(currentEpisode?.title.orEmpty()),
-                                    positionMs = groupResume?.second?.positionMs ?: seasonResume?.position?.positionMs ?: resume?.positionMs ?:
+                                    positionMs = selectedGroupResume?.second?.positionMs ?: selectedSeasonResume?.position?.positionMs ?:
+                                        resume?.positionMs?.takeIf { groupPlayEntry == null } ?:
                                         tmdbState.automaticResume?.takeIf { it.film == film.id && it.episode == episode && it.line == line }?.position
                                 ), modifier = Modifier.testTag("detail-play-cta").focusRequester(requester("detail-play-cta"))
                                     .focusProperties { right = requester("detail-favorite") }
@@ -5806,18 +5815,18 @@ private fun Herrin(startup: StartupPresentation) {
                                         val chosenLine = chosen?.lines?.firstOrNull { it.id == detailLine } ?: chosen?.lines?.firstOrNull()
                                         if (chosen != null && chosenLine != null)
                                             playDiscoveryEpisode(chosen.number, chosenLine.id, "detail-play-cta")
-                                    } else if (showGroup != null && groupResume != null)
-                                        playGroupSource(groupResume.first)
-                                    else if (showGroup != null && groupSection?.episodes?.isNotEmpty() == true)
-                                        playGroupEpisode(groupSection.episodes.first())
+                                    } else if (showGroup != null && selectedGroupResume != null)
+                                        playGroupSource(selectedGroupResume.first)
+                                    else if (showGroup != null && groupPlayEntry != null)
+                                        playGroupEpisode(groupPlayEntry)
                                     else if (showGroup != null)
                                         groupDetailStatus = "还没有可播放选集；请等待详情返回或改选原始条目"
                                     else if (spiderActive && film.playbackEpisodes.isEmpty())
                                         spiderStatus = "Spider 尚未返回播放选集，请稍后重试或选择其他站点"
                                     else if (providerFilms != null && film.playbackEpisodes.isEmpty())
                                         cmsDetailStatus = "该影视点尚未返回可播放选集；请检查来源或更换站点"
-                                    else if (seasonResume != null)
-                                        playSeasonEpisode(seasonResume.entry, seasonResume.line.id)
+                                    else if (selectedSeasonResume != null)
+                                        playSeasonEpisode(selectedSeasonResume.entry, selectedSeasonResume.line.id)
                                     else if (seasonLayout != null && detailSeasonEntries.isNotEmpty())
                                         playSeasonEpisode(detailSeasonSource ?: detailSeasonEntries.first())
                                     else screen = "player"

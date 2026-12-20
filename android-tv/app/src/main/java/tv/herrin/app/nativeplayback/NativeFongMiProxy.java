@@ -299,7 +299,9 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
                     raw.close();
                 return error(Response.Status.FORBIDDEN);
             }
-            return fromUpstreamResponse(response);
+            long rangeLength = ownedId != null && session.getMethod() == Method.GET
+                ? ownedRangeLength(response, session.getHeaders().get("range")) : -1;
+            return fromUpstreamResponse(response, rangeLength);
         } catch (Throwable failure) {
             // Never disclose plugin URLs, credentials or stack traces on wire.
             diagnosticFailure("PROXY_CALLBACK_OR_REWRITE_FAILED");
@@ -523,8 +525,53 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
         return false;
     }
 
+    private static final java.util.regex.Pattern CONTENT_RANGE =
+        java.util.regex.Pattern.compile("bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19}|\\*)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern BYTE_RANGE =
+        java.util.regex.Pattern.compile("bytes=([0-9]{1,19})-([0-9]{0,19})",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static long ownedRangeLength(Object[] values, String request) {
+        if (values == null || values.length < 4 || !Integer.valueOf(206).equals(values[0]) ||
+            !(values[3] instanceof Map<?, ?> headers)) return -1;
+        String contentRange = null;
+        String contentLength = null;
+        for (Map.Entry<?, ?> entry : headers.entrySet()) {
+            if (!(entry.getKey() instanceof String key) || !(entry.getValue() instanceof String value)) continue;
+            if ("Content-Range".equalsIgnoreCase(key)) contentRange = value;
+            else if ("Content-Length".equalsIgnoreCase(key)) contentLength = value;
+            else if ("Content-Encoding".equalsIgnoreCase(key) && !value.equalsIgnoreCase("identity")) return -1;
+        }
+        if (contentRange == null) return -1;
+        var actual = CONTENT_RANGE.matcher(contentRange);
+        if (!actual.matches()) return -1;
+        try {
+            long start = Long.parseLong(actual.group(1));
+            long end = Long.parseLong(actual.group(2));
+            long total = "*".equals(actual.group(3)) ? -1 : Long.parseLong(actual.group(3));
+            if (start > end || end == Long.MAX_VALUE || (total >= 0 && end >= total)) return -1;
+            if (request == null) {
+                if (start != 0 || total < 0 || end != total - 1) return -1;
+            } else {
+                var wanted = BYTE_RANGE.matcher(request);
+                if (!wanted.matches() || Long.parseLong(wanted.group(1)) != start ||
+                    (!wanted.group(2).isEmpty() && end > Long.parseLong(wanted.group(2)))) return -1;
+            }
+            long length = end - start + 1;
+            if (contentLength != null && Long.parseLong(contentLength) != length) return -1;
+            return length;
+        } catch (NumberFormatException overflow) {
+            return -1;
+        }
+    }
+
     /** FongMi Proxy.createResponse(Object[]) with a private-host error body. */
     public static Response fromUpstreamResponse(Object[] values) {
+        return fromUpstreamResponse(values, -1);
+    }
+
+    private static Response fromUpstreamResponse(Object[] values, long rangeLength) {
         if (values == null || values.length == 0) {
             return error(BAD_GATEWAY);
         }
@@ -548,9 +595,17 @@ public final class NativeFongMiProxy extends NanoHTTPD implements AutoCloseable 
             code >= 100 && code <= 599 ? new CustomStatus(code) :
             Response.Status.INTERNAL_ERROR;
         try {
-            Response result = input == null
-                ? NanoHTTPD.newFixedLengthResponse(status, mime, "")
-                : NanoHTTPD.newChunkedResponse(status, mime, input);
+            Response result;
+            if (input == null) {
+                result = NanoHTTPD.newFixedLengthResponse(status, mime, "");
+            } else if (rangeLength > 0) {
+                // The peer-verified listener supplied a matching, identity-encoded 206.
+                // Keep its long length so a truncated body reaches Media3 as an I/O error.
+                result = NanoHTTPD.newFixedLengthResponse(status, mime, input, rangeLength);
+                result.closeConnection(true);
+            } else {
+                result = NanoHTTPD.newChunkedResponse(status, mime, input);
+            }
             if (values.length > 3 && values[3] instanceof Map) {
                 Map<?, ?> headers = (Map<?, ?>) values[3];
                 for (Map.Entry<?, ?> header : headers.entrySet()) {

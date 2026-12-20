@@ -284,8 +284,12 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
                 continue
             if provider:
                 result["target_start_ms"] = device_start_ms(driver)
+                result["require_target_window"] = bool(edition and duration >= 60)
             result["attempts"] += 1
-            driver.tap(*cta.center)
+            if edition:
+                driver.key("OK")
+            else:
+                driver.tap(*cta.center)
             ok, ns = driver.wait_for(lambda ns: find(ns, "player-root-focus") or
                                      find(ns, "player-error") or driver.detect_cloud_qr_provider(ns),
                                      timeout_s=30)
@@ -297,7 +301,14 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
                     result["errors"].append("PROVIDER_APPROVAL_PENDING")
                     return result
             if ok and find(ns, "player-root-focus"):
-                time.sleep(20 if provider else 9)
+                if edition:
+                    end = time.monotonic() + duration + 15
+                    while time.monotonic() < end:
+                        if not find(driver.dump_ui(), "player-root-focus"):
+                            break
+                        time.sleep(min(5, max(0, end - time.monotonic())))
+                else:
+                    time.sleep(20 if provider else 9)
                 if find(driver.dump_ui(), "player-root-focus"):
                     driver.exit_player_fast()
             elif provider:
@@ -426,7 +437,8 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
         if row.get("session"):
             sessions[row["session"]].append(row)
     outcomes = []
-    for records in sessions.values():
+    stable_sessions = set()
+    for session_id, records in sessions.items():
         kinds = {r["event"] for r in records}
         if not kinds.intersection({"SELECTION_STARTED", "PLAYBACK_INITIALIZING"}):
             continue
@@ -464,6 +476,8 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
                   all(b["VIDEO_FRAMES"] > a["VIDEO_FRAMES"] and b["AUDIO_BUFFERS"] > a["AUDIO_BUFFERS"]
                       and 2500 <= b["POSITION_MS"] - a["POSITION_MS"] <= 8000
                       for a, b in zip(progress[:12], progress[1:13])))
+        if boot and stable:
+            stable_sessions.add(session_id)
         outcomes.append({"started": boot, "video": video, "audio": audio, "height": height,
                          "input": bool(data("VIDEO_DECODER_INPUT")), "span_ms": span,
                          "first_window": growth, "progress_samples": len(progress), "rebuffers": rebuffer, "stable": stable})
@@ -500,6 +514,8 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
         end = journey.get("target_end_ms", 0)
         targets = {r.get("session") for r in events("playback", "SELECTION_STARTED")
                    if r.get("session") and start <= r["wallMs"] < end}
+        if journey.get("require_target_window"):
+            targets &= stable_sessions
         target_ok = any({"FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"} <= {
             r["event"] for r in sessions[sid] if start <= r["wallMs"] < end} for sid in targets)
     else:
