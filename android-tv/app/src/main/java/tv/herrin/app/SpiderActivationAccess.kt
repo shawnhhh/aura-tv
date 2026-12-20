@@ -35,7 +35,37 @@ internal class SpiderSearchRun {
     fun armDeadline() = !done() && deadline.compareAndSet(false, true)
     fun begin() = state.compareAndSet(QUEUED, RUNNING)
     fun cancelQueued() { state.compareAndSet(QUEUED, FINISHED) }
-    fun finish() { state.set(FINISHED) }
+    // Only calls started by this invocation belong to it. The OkHttp client
+    // and its dispatcher may also serve playback and other search threads.
+    private val calls = mutableSetOf<okhttp3.Call>()
+    private var cancelled = false
+
+    fun track(call: okhttp3.Call) {
+        val stop = synchronized(calls) {
+            if (!cancelled && state.get() == RUNNING) calls.add(call)
+            cancelled
+        }
+        if (stop) call.cancel()
+    }
+
+    fun release(call: okhttp3.Call) { synchronized(calls) { calls.remove(call) } }
+
+    fun cancelCalls(): Int {
+        val pending = synchronized(calls) {
+            if (done() || cancelled) return 0
+            cancelled = true
+            calls.toList().also { calls.clear() }
+        }
+        pending.forEach { it.cancel() }
+        return pending.size
+    }
+
+    fun finish() {
+        synchronized(calls) {
+            state.set(FINISHED)
+            calls.clear()
+        }
+    }
     fun done() = state.get() == FINISHED
 
     companion object {

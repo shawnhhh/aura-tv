@@ -58,7 +58,7 @@ internal class HerrinTvBoxSpiderSource(
             }
             val films = (search as? SpiderResult.Ready)?.value.orEmpty()
             for (film in films) {
-                val kind = ArtworkTitle.identify(film).mediaType ?: identity.mediaType
+                val kind = TvBoxCategories.offerType(film, identity.mediaType)
                 val offered = HerrinSourceMovie(
                     sourceId = id, sourceType = type, film = film,
                     mediaType = kind,

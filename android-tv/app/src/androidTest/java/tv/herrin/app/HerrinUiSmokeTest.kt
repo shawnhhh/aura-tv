@@ -184,8 +184,26 @@ class HerrinUiSmokeTest {
     }
 
     private fun capture(label: String) {
-        // PixelCopy synchronizes the rendered root before the device screenshot (not just semantics).
-        compose.onAllNodes(isRoot()).onFirst().captureToImage()
+        // Wait for an actual submitted frame. An unused root PixelCopy immediately
+        // before screencap adds another surface read on the TV emulator. Tests
+        // inspecting individual pixels still capture and check their own bitmaps.
+        compose.waitForIdle()
+        val committed = java.util.concurrent.CountDownLatch(1)
+        val activity = compose.activity
+        val fence = compose.runOnUiThread {
+            val decor = activity.window.decorView
+            if (Build.VERSION.SDK_INT >= 29 && decor.isAttachedToWindow && decor.isHardwareAccelerated) {
+                decor.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+                decor.invalidate()
+                true
+            } else false
+        }
+        if (fence) {
+            assertTrue("Window frame must reach the swap chain before capture",
+                committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        } else {
+            compose.onAllNodes(isRoot()).onFirst().captureToImage()
+        }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         fun shell(command: String) {
             instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->

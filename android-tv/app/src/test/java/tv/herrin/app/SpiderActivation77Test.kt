@@ -9,6 +9,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SpiderActivation77Test {
+    @Test fun timeoutsCancelOnlyOutstandingCallsInTheRightSearch() {
+        val a = SpiderSearchRun().also { assertTrue(it.begin()) }
+        val b = SpiderSearchRun().also { assertTrue(it.begin()) }
+        val client = okhttp3.OkHttpClient()
+        fun call() = client.newCall(okhttp3.Request.Builder().url("https://fixture.test").build())
+        val pending = call()
+        val other = call()
+        val completed = call()
+        val failed = call()
+        val delayed = SpiderNetworkTrace.inSearch(a) {
+            SpiderNetworkTrace.listener().callStart(pending)
+            SpiderNetworkTrace.listener().apply { callStart(completed); callEnd(completed) }
+            SpiderNetworkTrace.inSearch(b) { SpiderNetworkTrace.listener().callStart(other) }
+            SpiderNetworkTrace.listener().apply { callStart(failed); callFailed(failed, java.io.IOException()) }
+            SpiderNetworkTrace.listener()
+        }
+        assertSame(okhttp3.EventListener.NONE, SpiderNetworkTrace.listener())
+        assertEquals(1, a.cancelCalls())
+        assertTrue(pending.isCanceled())
+        assertFalse(other.isCanceled() || completed.isCanceled() || failed.isCanceled())
+        val late = call()
+        delayed.callStart(late)
+        assertTrue(late.isCanceled())
+        assertEquals(0, a.cancelCalls())
+        b.finish()
+        assertEquals(0, b.cancelCalls())
+        assertFalse(other.isCanceled())
+    }
+
     @Test fun queuedCancellationCannotBeMisreadAsAHungProvider() {
         val waiting = SpiderSearchRun()
         waiting.cancelQueued()

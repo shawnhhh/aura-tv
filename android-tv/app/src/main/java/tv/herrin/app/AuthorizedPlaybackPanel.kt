@@ -438,6 +438,18 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             val polledDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
             if (polledDuration != null) shownDuration = polledDuration
             tick++
+            if (!sustained && tick <= 40 && tick % 5 == 0) {
+                val audio = (player as? ExoPlayer)?.audioDecoderCounters
+                val video = player.videoDecoderCounters
+                RuntimeDiagnostics.record("PLAYBACK", "STARTUP_PROGRESS",
+                    "STATE" to player.playbackState.toLong(), "POSITION_MS" to shownPosition,
+                    "BUFFERED_MS" to player.totalBufferedDuration, "LOADING" to if (player.isLoading) 1L else 0L,
+                    "VIDEO_IN" to (video?.queuedInputBufferCount ?: 0).toLong(),
+                    "VIDEO_OUT" to (video?.renderedOutputBufferCount ?: 0).toLong(),
+                    "AUDIO_IN" to (audio?.queuedInputBufferCount ?: 0).toLong(),
+                    "AUDIO_OUT" to (audio?.renderedOutputBufferCount ?: 0).toLong(),
+                    session = media.diagnosticSessionId)
+            }
             if (!sustained && player.isPlaying && shownPosition > initialPosition + 1_000 &&
                 (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 3) {
                 sustained = true

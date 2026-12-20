@@ -107,7 +107,16 @@ internal class SpiderOwnedMedia(
         val result = operation()
         // Keep the owner's exclusive initialization lock for this bounded
         // grace period. Never attribute unrelated sockets on a later bind.
-        if (allowAsyncBind) Thread.sleep(60L)
+        if (allowAsyncBind) {
+            // Only JAR initialization and an exclusively activated drive site
+            // can enter here. Stop early on a new local socket, not an outgoing
+            // network connection. A concurrent search invalidates the entire token.
+            for (waitMs in longArrayOf(60L, 80L, 160L)) {
+                Thread.sleep(waitMs)
+                if (synchronized(searchLock) { token.generation != searchGeneration || searches != 0 }) return result
+                if (sockets().any { it.peer == null && it.inode !in token.before }) break
+            }
+        }
         finishCapture(token, site)
         return result
     }

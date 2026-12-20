@@ -11,6 +11,27 @@ import java.lang.reflect.InvocationTargetException
 class TvBoxSpiderBridgeTest {
     private val site = TvBoxSite("测试站", true, key = "video", spiderApi = "csp_Demo")
 
+    @Test fun missingProviderTypeIsNotMovieEvidenceAndDetailCanCorrectIt() {
+        val row = """{"list":[{"vod_id":"1","vod_name":"穹顶之上","vod_year":"2026"}]}"""
+        val spider = SpiderVodCodec.listing(row, site).single()
+        val request = HerrinFilmIdentity(343700, "tv", listOf("穹顶之上"), 2026)
+        val listed = SpiderIpc.readFilm(SpiderIpc.film(spider))
+        assertTrue(listed.providerCategoryMissing)
+        val offer = HerrinSourceMovie("node", HerrinSourceType.TVBOX_SPIDER,
+            listed, TvBoxCategories.offerType(listed, request.mediaType))
+        assertTrue(HerrinFilmIdentityMatch.matches(request, offer))
+        assertFalse(HerrinFilmIdentityMatch.matches(request.copy(names = listOf("穹顶之下")), offer))
+        assertEquals("tv", TvBoxCategories.offerType(TvBoxVodCodec.decode(row).single(), "tv"))
+        val series = SpiderVodCodec.detail("""{"list":[{"vod_id":"1","type_name":"欧美剧"}]}""", listed)
+        assertEquals("剧集", TvBoxCategories.checkedDetail(request, offer, series).film.category)
+        val movie = SpiderVodCodec.detail("""{"list":[{"vod_id":"1","type_name":"动作电影"}]}""", listed)
+        assertEquals("movie", TvBoxCategories.offerType(movie, "tv"))
+        for (wrong in listOf(movie, series.copy(year = "1999"))) {
+            try { TvBoxCategories.checkedDetail(request, offer, wrong); fail("conflicting detail") }
+            catch (e: SourceCandidateFailure) { assertEquals(SourceSearchOutcome.NO_MATCH, e.outcome) }
+        }
+    }
+
     @Test fun unlabelledUrlsNeverInheritQualityFromThePreviousUrl() {
         val first = "https://video.example/2160p/movie.m3u8"
         val second = "https://video.example/preview.m3u8"

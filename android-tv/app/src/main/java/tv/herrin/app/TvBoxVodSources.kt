@@ -125,6 +125,7 @@ internal object TvBoxVodCodec {
             Film(id = "tvbox-$index-${id.hashCode().toUInt().toString(16)}", title = title,
                 subtitle = item.optString("vod_remarks").take(80),
                 category = TvBoxCategories.topLevel(item.optString("type_name")),
+                providerCategoryMissing = TvBoxCategories.missing(item.optString("type_name")),
                 year = item.optString("vod_year").take(10),
                 synopsis = SourceText.synopsis(item.optString("vod_content")),
                 artwork = R.drawable.photofilm_orbit, artworkUrl = artwork,
@@ -144,7 +145,8 @@ internal object TvBoxVodCodec {
             ?: error("CMS 详情未返回所选影片")
         return film.copy(
             subtitle = found.subtitle.ifBlank { film.subtitle },
-            category = found.category.ifBlank { film.category },
+            category = if (found.providerCategoryMissing) film.category else found.category,
+            providerCategoryMissing = film.providerCategoryMissing && found.providerCategoryMissing,
             year = found.year.ifBlank { film.year },
             synopsis = found.synopsis.ifBlank { film.synopsis },
             artworkUrl = found.artworkUrl ?: film.artworkUrl,

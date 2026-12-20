@@ -40,6 +40,20 @@ class OwnedSpiderMedia75Test {
                 other.start(InetAddress.getByName("127.0.0.1"), 0)
                 val otherUrl = "http://127.0.0.1:" + other.port + "/file.mp4"
                 assertNull(bind(otherUrl))
+                MockWebServer().use { delayed ->
+                    val thread = relay.captureAllowingAsyncBind("fixture") {
+                        kotlin.concurrent.thread {
+                            Thread.sleep(95)
+                            delayed.start(InetAddress.getByName("127.0.0.1"), 0)
+                        }
+                    }
+                    thread.join(2000)
+                    assertFalse(thread.isAlive)
+                    val target = "http://127.0.0.1:" + delayed.port + "/media.mp4"
+                    assertNotNull(bind(target))
+                    assertNull(bind(target, "different"))
+                    assertNull(bind(otherUrl))
+                }
                 MockWebServer().use { server ->
                     relay.capture("fixture") { server.start(InetAddress.getByName("127.0.0.1"), 0) }
                     val root = "http://127.0.0.1:" + server.port

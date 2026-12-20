@@ -41,7 +41,7 @@ internal class HerrinTvBoxCmsSource(
             completed++
             DiscoveryProtocolTrace.record(site.key, "CMS_SEARCH", result.films.size, result.films.size, name)
             for (film in result.films) {
-                val categoryType = ArtworkTitle.identify(film).mediaType ?: identity.mediaType
+                val categoryType = TvBoxCategories.offerType(film, identity.mediaType)
                 val entry = HerrinSourceMovie(id, type, film, categoryType,
                     resolutionClaim = HerrinFilmIdentityMatch.resolutionClaim(film.title +
                         " " + film.subtitle),

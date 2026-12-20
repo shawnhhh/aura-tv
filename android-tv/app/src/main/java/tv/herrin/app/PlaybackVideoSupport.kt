@@ -106,10 +106,26 @@ internal class PlaybackVideoExtractors(
                 super.init(object : ForwardingExtractorOutput(output) {
                     override fun track(id: Int, type: Int): TrackOutput {
                         val target = super.track(id,type)
-                        if (type != C.TRACK_TYPE_VIDEO) return target
+                        if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_AUDIO) return target
                         return object : ForwardingTrackOutput(target) {
+                            private var count = 0
+                            private var clear = false
+
+                            override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int,
+                                                        cryptoData: TrackOutput.CryptoData?) {
+                                super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
+                                if (!clear || count >= 64 || cryptoData != null) return
+                                when (++count) {
+                                    1, 16, 64 -> RuntimeDiagnostics.record("PLAYBACK", "TRACK_START_SAMPLE",
+                                        "TYPE" to type.toLong(), "TRACK" to id.toLong(), "COUNT" to count.toLong(),
+                                        "TIME_US" to timeUs, "BYTES" to size.toLong(), session = session)
+                                }
+                            }
+
                             override fun format(format: Format) {
-                                val mapped = PlaybackVideoSupport.forDevice(context,format)
+                                clear = format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE
+                                val mapped = if (type == C.TRACK_TYPE_VIDEO) PlaybackVideoSupport.forDevice(context,format)
+                                    else format
                                 if (mapped !== format) RuntimeDiagnostics.record("PLAYBACK","DV7_HEVC_BASE",session = session)
                                 super.format(mapped)
                             }

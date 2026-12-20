@@ -157,6 +157,7 @@ internal object SpiderIpc {
         }
         return JSONObject().put("id", film.id).put("title", film.title)
             .put("subtitle", film.subtitle).put("category", film.category)
+            .put("categoryMissing", film.providerCategoryMissing)
             .put("year", film.year).put("synopsis", film.synopsis)
             .put("artworkUrl", film.artworkUrl ?: "")
             .put("backdropUrl", film.backdropUrl ?: "").put("episodes", film.episodes)
@@ -182,6 +183,7 @@ internal object SpiderIpc {
         return Film(
             id = obj.optString("id"), title = obj.optString("title"),
             subtitle = obj.optString("subtitle"), category = obj.optString("category"),
+            providerCategoryMissing = obj.optBoolean("categoryMissing"),
             year = obj.optString("year"), synopsis = obj.optString("synopsis"),
             artwork = R.drawable.photofilm_orbit,
             episodes = obj.optInt("episodes", 1),
@@ -295,6 +297,8 @@ class TvBoxSpiderService : Service() {
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
         }, SpiderSearchRun.CANCEL_GRACE_MS, TimeUnit.MILLISECONDS)
+        val cancelled = run.cancelCalls()
+        if (cancelled > 0) RuntimeDiagnostics.record("DETAIL", "SEARCH_HTTP_CANCELLED", "CALLS" to cancelled.toLong())
     }
 
     private val worker by lazy { TvBoxSpiderWorker(applicationContext) }
@@ -404,7 +408,9 @@ class TvBoxSpiderService : Service() {
                                         if (!lifetime.begin()) return@submit SpiderResult.Failure("检索已取消")
                                         if (!searchingSites.add(site.key)) return@submit SpiderResult.Failure("站点仍在结束上次搜索")
                                         try {
-                                            worker.searchWarmSiteBlocking(site, keyword)
+                                            SpiderNetworkTrace.inSearch(lifetime) {
+                                                worker.searchWarmSiteBlocking(site, keyword)
+                                            }
                                         } finally {
                                             searchingSites.remove(site.key)
                                         }

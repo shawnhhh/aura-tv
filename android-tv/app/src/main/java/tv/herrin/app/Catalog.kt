@@ -27,7 +27,10 @@ data class Film(val id: String, val title: String, val subtitle: String, val cat
                 internal val indexedTmdbKey: String? = null,
                 internal val indexedAliases: Set<String> = emptySet(),
                 internal val indexedWorkKey: String? = null,
-                internal val indexedSearchNames: List<String> = emptyList())
+                internal val indexedSearchNames: List<String> = emptyList(),
+                // The display bucket defaults to movies. It isn't type evidence
+                // when a provider omitted type_name from a search row.
+                internal val providerCategoryMissing: Boolean = false)
 class DemoCatalog : CatalogSource {
     override fun titles() = listOf(
         Film("orbit", "最后的轨道", "THE LAST ORBIT", "电影", "2026", "在寂静的远方，一位航行者寻找回家的信号。原创虚构故事，合成影像仅用于界面演示。", R.drawable.photofilm_orbit),

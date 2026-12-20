@@ -61,7 +61,7 @@ internal object HerrinDiscoveryNodes {
                 details = { offer ->
                     if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.DETAILS,SourceSearchOutcome.AUTH_REQUIRED)
                     when(val result=source.details(offer)) {
-                        is TvBoxVodDetailResult.Ready -> HerrinSourceDiscovery.Detail(result.film)
+                        is TvBoxVodDetailResult.Ready -> TvBoxCategories.checkedDetail(identity, offer, result.film)
                         is TvBoxVodDetailResult.Error -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,
                             result.httpCode?.let { SourceHealthIndex.httpOutcome(it) } ?: result.outcome)
                     }
@@ -100,10 +100,11 @@ internal object HerrinDiscoveryNodes {
                         val fresh = if (owned || bridge.isApprovedSourceFilm(offer.film)) offer else
                             HerrinTvBoxSpiderSource(site, bridge, diagnosticNode = nodeId).searchCandidates(identity)
                                 .firstOrNull { it.film.spiderVodId == offer.film.spiderVodId }
-                        if(fresh == null) throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.NO_MATCH)
+                        if (fresh == null || (fresh !== offer && !HerrinFilmIdentityMatch.matches(identity, fresh)))
+                            throw SourceCandidateFailure(SourceSearchStage.SEARCH, SourceSearchOutcome.NO_MATCH)
                         SpiderDiscoveryTurn.beforeRequest()
                         when(val result=bridge.details(fresh.film)) {
-                            is SpiderResult.Ready -> HerrinSourceDiscovery.Detail(result.value)
+                            is SpiderResult.Ready -> TvBoxCategories.checkedDetail(identity, fresh, result.value)
                             is SpiderResult.Failure -> throw SourceCandidateFailure(SourceSearchStage.DETAILS,
                                 SourceSearchOutcome.ERROR,workerLost = result.workerLost)
                         }

@@ -64,6 +64,7 @@ internal object SpiderVodCodec {
             Film(id = "spider-${site.key.hashCode().toUInt().toString(16)}-${id.hashCode().toUInt().toString(16)}-$index",
                 title = title, subtitle = vod.optString("vod_remarks").take(80),
                 category = TvBoxCategories.topLevel(vod.optString("type_name")),
+                providerCategoryMissing = TvBoxCategories.missing(vod.optString("type_name")),
                 year = vod.optString("vod_year").take(10),
                 synopsis = SourceText.synopsis(vod.optString("vod_content")),
                 artwork = R.drawable.photofilm_orbit,
@@ -107,7 +108,8 @@ internal object SpiderVodCodec {
                 .ifBlank { film.synopsis },
             year = item.optString("vod_year").trim().take(10).ifBlank { film.year },
             subtitle = item.optString("vod_remarks").trim().take(80).ifBlank { film.subtitle },
-            category = if (detailedCategory.isNotBlank()) TvBoxCategories.topLevel(detailedCategory)
+            providerCategoryMissing = film.providerCategoryMissing && TvBoxCategories.missing(detailedCategory),
+            category = if (!TvBoxCategories.missing(detailedCategory)) TvBoxCategories.topLevel(detailedCategory)
                 else film.category,
             artworkUrl = TvBoxUrl.normalize(item.optString("vod_pic"), allowHttp = true)
                 ?: film.artworkUrl,
