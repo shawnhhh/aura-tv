@@ -15,6 +15,41 @@ class DiscoveryLayoutPrefetchTest {
 
     private fun key(id: String) = "node:" + HerrinSourceDiscovery.providerReference(offer(id).film)
 
+    @Test fun fifteenRestoredLayoutsReadOneCatalogButRequireFreshIdentitiesOnClick() = runBlocking {
+        var searches = 0
+        val offers = (1..15).map { offer(it.toString()) }
+        val node = HerrinSourceDiscovery.Node("node", "CMS", HerrinSourceType.TVBOX_CMS,
+            { searches++; offers }, { detail(it, 2) }, identity = HerrinFilmIdentity(42, "movie", listOf("Film"), 2026))
+        fun restored(movie: HerrinSourceMovie) = HerrinSourceDiscovery.Hit(
+            "cached", node, movie, restored = true)
+        val batch = HerrinSourceDiscovery.RestoredCatalog(node)
+        offers.forEach { movie ->
+            assertEquals(movie.film.cmsVodId, restored(movie).loadDetails(batch)?.film?.cmsVodId)
+        }
+        assertNull(restored(offer("absent")).loadDetails(batch))
+        assertEquals(1, searches)
+        restored(offers.first()).loadDetails()
+        assertEquals(2, searches)
+        val other = HerrinSourceDiscovery.Node("node", "CMS", HerrinSourceType.TVBOX_CMS,
+            { error("unrelated node") }, { null })
+        assertTrue(runCatching { batch.read(other) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun interruptedCatalogDoesNotMultiplyWorkerBootsOrSwallowCancellation() = runBlocking {
+        var calls = 0
+        val node = HerrinSourceDiscovery.Node("node", "CMS", HerrinSourceType.TVBOX_CMS, {
+            if (++calls == 1) throw CancellationException()
+            throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED, true)
+        }, { null })
+        val batch = HerrinSourceDiscovery.RestoredCatalog(node)
+        assertTrue(runCatching { batch.read(node) }.exceptionOrNull() is CancellationException)
+        repeat(15) {
+            val failure = runCatching { batch.read(node) }.exceptionOrNull() as SourceCandidateFailure
+            assertTrue(failure.workerLost)
+        }
+        assertEquals(2, calls)
+    }
+
     @Test fun firstLayoutIsPublishedBeforeSlowProviderCompletes() = runBlocking {
         val release = CompletableDeferred<Unit>()
         val ready = CompletableDeferred<Unit>()

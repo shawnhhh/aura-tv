@@ -178,11 +178,17 @@ def choose_edition(driver, provider, line, edition):
         return None
     seen = set()
     confirmed = False
-    for _ in range(40):
+    rewinding = True
+    for _ in range(60):
         ns = driver.dump_ui()
         focused = next((n for n in ns if n.focused), None)
         if not focused:
-            return None
+            if seen:
+                return None
+            # Compose clears focus in touch mode. Switch back to D-pad before
+            # requiring the active line and focused edition.
+            driver.key("DPAD_DOWN", .6)
+            continue
         if focused.short_id.startswith("source-line-"):
             confirmed = focused in labelled_controls(ns, "source-line-", lambda text: text == line)
             if not confirmed:
@@ -190,15 +196,24 @@ def choose_edition(driver, provider, line, edition):
             # Select via OK so the touch focus alone cannot identify the active line.
             driver.key("OK", .6)
         if focused.short_id.startswith("episode-"):
-            if not confirmed or focused.short_id in seen:
+            if not confirmed:
                 return None
-            seen.add(focused.short_id)
             versions = list(labelled_controls(ns, "episode-", lambda text: text.startswith("["+edition+"]")))
             if len(versions) > 1:
                 return None
             if focused in versions:
                 return focused
-            driver.key("DPAD_RIGHT", .32)
+            # Focus may have been restored past the target after a failed
+            # playback. Start from the left edge before sweeping the rail.
+            if rewinding and (find(ns, "episode-1") or focused.short_id in seen):
+                rewinding = False
+                seen.clear()
+            if focused.short_id in seen:
+                return None
+            seen.add(focused.short_id)
+            if versions:
+                rewinding = versions[0].center[0] < focused.center[0]
+            driver.key("DPAD_LEFT" if rewinding else "DPAD_RIGHT", .32)
         else:
             driver.key("DPAD_DOWN", .6)
     return None
@@ -267,6 +282,8 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
             if not cta:
                 result["errors"].append("LINE_OR_EDITION_NOT_FOUND" if edition else "PLAY_CTA_NOT_FOUND")
                 continue
+            if provider:
+                result["target_start_ms"] = device_start_ms(driver)
             result["attempts"] += 1
             driver.tap(*cta.center)
             ok, ns = driver.wait_for(lambda ns: find(ns, "player-root-focus") or
@@ -285,6 +302,8 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
                     driver.exit_player_fast()
             elif provider:
                 result["errors"].append("TARGET_PLAYER_NOT_REACHED")
+            if provider:
+                result["target_end_ms"] = device_start_ms(driver)
             if not wait_tag(driver, "film-detail-list", 8):
                 break
         if find(driver.dump_ui(), "film-detail-list"):
@@ -297,7 +316,7 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
     def personal(ns):
         if library_title:
             return library_card(ns, library_title)
-        if card and not card.startswith("card-tmdb-tv-"):
+        if card and not card.startswith("card-tmdb-"):
             return find(ns, card)
         return next((n for n in ns if n.short_id.startswith("card-personal-index:")), None)
     _, nodes = driver.wait_for(personal, timeout_s=20)
@@ -475,11 +494,21 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
                         if r.get("parentSession") == sid and r["wallMs"] >= min(closes)}
             linked = any(r.get("session") and r["session"] in children | {sid} and
                          r["wallMs"] > min(closes) for r in events("playback", "SUSTAINED_PLAYBACK"))
+    # A successful WebDAV session cannot satisfy the requested online edition.
+    if journey.get("target_start_ms"):
+        start = journey["target_start_ms"]
+        end = journey.get("target_end_ms", 0)
+        targets = {r.get("session") for r in events("playback", "SELECTION_STARTED")
+                   if r.get("session") and start <= r["wallMs"] < end}
+        target_ok = any({"FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"} <= {
+            r["event"] for r in sessions[sid] if start <= r["wallMs"] < end} for sid in targets)
+    else:
+        target_ok = True
     checks = {
         "delivery": verified and export_ok,
         "CAT-02": confirms >= 2 and len(pids) == 1 and bool(fields("playback", "SEARCH_RETURNED")),
         "CAT-03": journey.get("season_sync", False),
-        "CAT-04": len(outcomes) >= 2 and all(s["started"] for s in outcomes) and not malformed and not blocked,
+        "CAT-04": target_ok and len(outcomes) >= 2 and all(s["started"] for s in outcomes) and not malformed and not blocked,
         "CAT-05": bool(good) and all(s["height"] >= 480 and s["input"] and any(
             re.match(r"^(?:omx|c2)\.(?!google\.|android\.|ffmpeg\.)", n, re.I) for n in s["video"])
             for s in outcomes),

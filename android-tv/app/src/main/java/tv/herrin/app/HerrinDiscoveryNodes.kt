@@ -84,8 +84,8 @@ internal object HerrinDiscoveryNodes {
                     throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED, workerLost = true)
                 return ready
             }
-            val source = HerrinTvBoxSpiderSource(site, bridge, ::activate)
             val nodeId = id(root, site, config.spiderJar)
+            val source = HerrinTvBoxSpiderSource(site, bridge, nodeId, ::activate)
             nodes += HerrinSourceDiscovery.Node(nodeId, site.name, source.type,
                 search = { source.searchCandidates(identity) },
                 details = { offer ->
@@ -98,7 +98,7 @@ internal object HerrinDiscoveryNodes {
                         throw SourceCandidateFailure(SourceSearchStage.ACTIVATE, SourceSearchOutcome.ACTIVATE_FAILED)
                     run {
                         val fresh = if (owned || bridge.isApprovedSourceFilm(offer.film)) offer else
-                            HerrinTvBoxSpiderSource(site, bridge).searchCandidates(identity)
+                            HerrinTvBoxSpiderSource(site, bridge, diagnosticNode = nodeId).searchCandidates(identity)
                                 .firstOrNull { it.film.spiderVodId == offer.film.spiderVodId }
                         if(fresh == null) throw SourceCandidateFailure(SourceSearchStage.SEARCH,SourceSearchOutcome.NO_MATCH)
                         SpiderDiscoveryTurn.beforeRequest()

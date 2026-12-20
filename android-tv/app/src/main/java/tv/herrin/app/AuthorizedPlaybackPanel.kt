@@ -328,11 +328,16 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                             currentPosition.takeIf { !isLive && it > 0L } ?: C.TIME_UNSET)
                         return
                     }
+                    val stuck = error.cause as? androidx.media3.common.util.StuckPlayerException
+                    if (stuck != null) RuntimeDiagnostics.record("PLAYBACK", "PLAYER_STUCK",
+                        "TYPE" to stuck.stuckType.toLong(), "TIMEOUT_MS" to stuck.timeoutMs.toLong(),
+                        "BUFFERED_MS" to player.totalBufferedDuration, "POSITION_MS" to player.currentPosition,
+                        session = media.diagnosticSessionId)
                     val deadline = error.cause is com.fongmi.android.tv.player.PlayerManager.LoadingDeadline
                     journey.onFailure(if (deadline) PlaybackFailureHints.Category.UNKNOWN
                         else PlaybackFailureHints.category(error.errorCodeName, httpStatus))
                     failureNotice = when {
-                        deadline -> "播放缓冲超时，请稍后重试"
+                        deadline || stuck != null -> "播放缓冲超时，请稍后重试"
                         httpStatus != null -> PlaybackTermination.httpNotice(httpStatus)
                         error.errorCode in 3001..3004 -> "无法识别此版本的媒体格式"
                         error.errorCode in 4001..4006 -> {
@@ -354,7 +359,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                         "HTTP_STATUS" to (httpStatus?.toLong() ?: -1L), level = "ERROR",
                         session = media.diagnosticSessionId, error = error)
                     PlaybackTermination.record(media.diagnosticSessionId,
-                        if (deadline) "PLAYER_BUFFER_DEADLINE" else PlaybackErrorReport.proxyStage(error, failedUrl)
+                        if (deadline) "PLAYER_BUFFER_DEADLINE" else if (stuck != null) "PLAYER_STUCK" else PlaybackErrorReport.proxyStage(error, failedUrl)
                             ?: PlaybackFailureHints.category(error.errorCodeName, httpStatus).name,
                         PlaybackFailureHints.safeCode(error.errorCodeName))
                     HerrinPlaybackDiagnosticJournal.record("MEDIA3", "PLAYBACK_ERROR", "CODE=${error.errorCode}", media.diagnosticSessionId)

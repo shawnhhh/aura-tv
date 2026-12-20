@@ -6,6 +6,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.StuckPlayerException
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
@@ -44,6 +45,12 @@ internal class DecoderAttempts {
         return next
     }
 }
+
+/** The API 28 MStar AC3 component accepts E-AC3 but can withhold
+ * all PCM output while HEVC is already presenting its first frame. */
+internal fun unreliableEac3Decoder(api: Int, mime: String, name: String?): Boolean =
+    api == 28 && (mime == MimeTypes.AUDIO_E_AC3 || mime == MimeTypes.AUDIO_E_AC3_JOC) &&
+        name.equals("OMX.MS.AC3.Decoder", ignoreCase = true)
 
 /** Media3 resolves capabilities on its playback thread. Keep the corresponding
  * alternatives so error handling never enumerates vendor codecs on the UI thread. */
@@ -84,6 +91,9 @@ internal class SessionDecoders(
         val change = attempts.current(MimeTypes.isVideo(mimeType))
         if (change?.software == true && change.mime == mimeType) return emptyList()
         val codecs = platform.getDecoderInfos(mimeType, false, false)
+        if (codecs.isNotEmpty() &&
+            unreliableEac3Decoder(android.os.Build.VERSION.SDK_INT, mimeType, codecs.first().name) &&
+            FfmpegLibrary.supportsFormat(mimeType)) return emptyList()
         available[mimeType] = codecs.mapTo(linkedSetOf()) { it.name }
         // A DV decoder can have failed while Media3 was using an alternative
         // HEVC base. Only exclude that exact platform implementation.
@@ -129,9 +139,12 @@ internal class SessionDecoders(
     fun recover(player: ExoPlayer, error: PlaybackException, audio: AudioSpeedController): Boolean {
         if (player.isReleased || player.playerError !== error ||
             player.currentMediaItem == null || player.isPlayingAd) return false
-        // Bounded single-shot PCM recovery when compressed passthrough/offload
-        // stalls the TV audio HAL and triggers Media3 stuck-player timeout (CODE=1003).
-        if (error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT &&
+        // A generic runtime check (1004) is not by itself a decoder failure.
+        val stuck = error.cause as? StuckPlayerException
+        val stalled = error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT ||
+            (error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK &&
+                stuck?.stuckType == StuckPlayerException.STUCK_BUFFERING_NOT_LOADING)
+        if (stalled &&
             !passthroughStuckRecovered &&
             player.audioFormat?.let { !protected(it) && it.sampleMimeType in
                 setOf(MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC) } == true &&

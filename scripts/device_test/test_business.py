@@ -84,12 +84,34 @@ class BusinessTests(unittest.TestCase):
         d = Mock()
         d.dump_ui.side_effect = [[menu, line], [line], [other], [target]]
         self.assertIs(choose_edition(d, "Node A", "third", "19.95GB"), target)
-        d.dump_ui.side_effect = [[menu, line], [line], [other], [other]]
+        d.dump_ui.side_effect = [[menu, line], [line], [other], [other], [other]]
         self.assertIsNone(choose_edition(d, "Node A", "third", "19.95GB"))
         d.dump_ui.side_effect = [[menu, line], [line], [target, button("episode-8", "[19.95GB]b", 180)]]
         self.assertIsNone(choose_edition(d, "Node A", "third", "19.95GB"))
         d.dump_ui.side_effect = [[menu, line]]
         self.assertIsNone(choose_edition(d, "Node B", "third", "19.95GB"))
+
+    def test_target_cannot_be_fulfilled_by_later_library_sessions(self):
+        self.journey.update(target_start_ms=10, target_end_ms=90)
+        for session in ("one", "two"):
+            for event in ("SELECTION_STARTED", "FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"):
+                self.add(event, session, at=100)
+        self.assertFalse(self.checks()["CAT-04"])
+        for event in ("SELECTION_STARTED", "FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"):
+            self.add(event, "target", at=20)
+        self.assertTrue(self.checks()["CAT-04"])
+
+    def test_query_timings_never_merge_unattributed_ipc_into_one_provider(self):
+        from scripts.device_test.analyzers import analyze_search_coverage
+        self.add("SEARCH_RETURNED", MS=11)
+        self.add("SPIDER_PROCESS_EXITED", file="detail_nodes")
+        for i, ms in enumerate((30, 20)):
+            self.add("NODE_QUERY_RETURNED", file="node_search_coverage", MS=ms)
+            self.rows["node_search_coverage.jsonl"][-1]["object"] = str(i)
+        result = analyze_search_coverage({"jsonl": self.rows})
+        self.assertEqual(1, result["worker_exits"])
+        self.assertEqual([30, 20], [x["max_ms"] for x in result["top_10_slow_nodes"]])
+        self.assertEqual(1, result["per_node_search_ms"]["samples"])
 
     def test_qr_cannot_be_confirmed_by_another_playback_or_a_repeat(self):
         self.journey["attempts"] = 1

@@ -44,6 +44,16 @@ class SessionDecoders78Test {
         assertNull(attempts.choose(true,4003,dv,false,true,false,"hevc",setOf("dv","hevc")))
     }
 
+    @Test fun onlyTheObservedApi28Eac3ComponentIsDiverted() {
+        val name = "OMX.MS.AC3.Decoder"
+        assertTrue(unreliableEac3Decoder(28, "audio/eac3", name))
+        assertTrue(unreliableEac3Decoder(28, "audio/eac3-joc", name))
+        assertFalse(unreliableEac3Decoder(28, ac3, name))
+        assertFalse(unreliableEac3Decoder(29, "audio/eac3", name))
+        assertFalse(unreliableEac3Decoder(28, "audio/eac3", "OMX.other.AC3.Decoder"))
+        assertFalse(unreliableEac3Decoder(28, "audio/eac3", null))
+    }
+
     @Test fun deviceInspectionIncludesMainstreamMimeFamilies() {
         assertTrue(DeviceMediaCapabilities.videoMimes.containsAll(setOf("video/avc","video/hevc","video/av01",
             "video/dolby-vision","video/mpeg2","video/x-vnd.on2.vp8","video/x-vnd.on2.vp9")))

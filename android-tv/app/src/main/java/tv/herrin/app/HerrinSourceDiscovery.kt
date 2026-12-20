@@ -66,14 +66,32 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             if (savedNum != null && freshNum != null) return savedNum == freshNum
             return ArtworkTitle.normalize(savedTitle) == ArtworkTitle.normalize(normalizedFresh)
         }
-        suspend fun loadDetails(): Detail? {
+        suspend fun loadDetails(catalog: RestoredCatalog? = null): Detail? {
             if (!restored) return node.details(movie)
-            val current = node.search().firstOrNull {
+            val current = (catalog?.read(node) ?: node.search()).firstOrNull {
                 providerReference(it.film) == reference && node.identity?.let { identity ->
                     HerrinSourceRelevance.classify(identity, it) == SourceRelevance.CONFIRMED
                 } != false
             } ?: return null
             return node.details(current)
+        }
+    }
+    /** One ordered prefetch coroutine per node, scoped to this pass. A cached
+     * layout has no source proof. Reacquire the catalog once, then verify
+     * each reference and identity separately. User clicks always use a new
+     * lookup and each details call still checks the live configuration. */
+    internal class RestoredCatalog(private val owner: Node) {
+        private var offers: List<HerrinSourceMovie>? = null
+        private var failed: SourceCandidateFailure? = null
+        suspend fun read(node: Node): List<HerrinSourceMovie> {
+            require(node === owner)
+            failed?.let { throw it }
+            return offers ?: try {
+                node.search().also { offers = it }
+            } catch (error: SourceCandidateFailure) {
+                failed = error
+                throw error
+            }
         }
     }
     data class Route(val nodeId: String, val hitKey: String, val lineId: String)
@@ -334,13 +352,13 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         coroutineScope {
             val owner = this
             val queued = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-            suspend fun load(node: Node, hit: Hit) {
+            suspend fun load(node: Node, hit: Hit, catalog: RestoredCatalog? = null) {
                 val started = System.nanoTime()
                 try {
                     val detail = withTimeoutOrNull(node.timeoutMs) {
                         if (node.type == HerrinSourceType.TVBOX_SPIDER)
-                            withContext(SpiderRequestBudget(node.timeoutMs)) { hit.loadDetails() }
-                        else hit.loadDetails()
+                            withContext(SpiderRequestBudget(node.timeoutMs)) { hit.loadDetails(catalog) }
+                        else hit.loadDetails(catalog)
                     }
                     coroutineContext.ensureActive()
                     if (detail != null) {
@@ -395,6 +413,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     // For Spider sites, wait until all primary site searches (and their #1 hit)
                     // have been swept before loading extra secondary hit details so one chatty
                     // site never starves unsearched nodes.
+                    val catalog = if (candidates.any { it.restored }) RestoredCatalog(node) else null
                     var firstPending = true
                     for (hit in candidates) {
                         if (hit.key in snapshot.detailed || !queued.add(hit.key)) continue
@@ -406,9 +425,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                                 pendingSpiderPrimary.first { it <= 0 }
                             }
                             firstPending = false
-                            spiderOperation { load(node, hit) }
+                            spiderOperation { load(node, hit, catalog) }
                         } else {
-                            detailSlots.withPermit { load(node, hit) }
+                            detailSlots.withPermit { load(node, hit, catalog) }
                         }
                     }
                 }

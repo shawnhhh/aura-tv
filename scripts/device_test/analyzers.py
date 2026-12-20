@@ -78,10 +78,11 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
         elif ev == "SEARCH_RETURNED" and "MS" in fields:
             ms = float(fields["MS"])
             all_search_ms.append(ms)
-            search_ms_by_obj[str(e.get("object") or "unknown")].append(ms)
+            if e.get("object"):
+                search_ms_by_obj[str(e["object"])].append(ms)
 
     node_outcomes: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
-    node_elapsed: dict[str, list[float]] = collections.defaultdict(list)
+    timed_queries: dict[str, list[float]] = collections.defaultdict(list)
     for e in coverage:
         ev = e.get("event")
         obj = str(e.get("object") or "unknown")
@@ -90,6 +91,7 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
             "NODE_COMPLETED_FOUND",
             "NODE_COMPLETED_EMPTY",
             "NODE_COMPLETED_FAILED",
+            "NODE_COMPLETED_TIMEOUT",
             "NODE_SEARCH_DEADLINE",
             "NODE_LAYOUT_FAILED",
             "NODE_LAYOUT_TIMEOUT",
@@ -100,10 +102,12 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
             "PLAN_SITE_INACTIVE_SCRIPT",
         ):
             node_outcomes[obj][ev] += 1
-        for k in ("MS", "DURATION_MS", "ELAPSED_MS"):
-            if k in fields:
-                node_elapsed[obj].append(float(fields[k]))
-                break
+        if ev == "NODE_QUERY_RETURNED" and obj != "unknown" and "MS" in fields:
+            timed_queries[obj].append(float(fields["MS"]))
+    # The IPC journal lacks node identities on older builds. Keep its
+    # distribution separate and never collapse unrelated nodes into one.
+    if timed_queries:
+        search_ms_by_obj = timed_queries
 
     slow_nodes = []
     for obj, samples in search_ms_by_obj.items():
@@ -143,6 +147,11 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
             "search_disabled_skipped": cov_events.get("PLAN_SITE_SEARCH_DISABLED", 0),
             "spider_search_false": detail_events.get("SPIDER_SEARCH_FALSE", 0),
             "layout_failed": cov_events.get("NODE_LAYOUT_FAILED", 0),
+            "worker_exits": detail_events.get("SPIDER_PROCESS_EXITED", 0),
+            "warmup_cooldown": detail_events.get("SPIDER_WARMUP_COOLDOWN", 0),
+            "exit_stages": dict(collections.Counter(
+                r.get("evidence", {}).get("stage", "unknown") for r in detail if r["event"] == "SPIDER_EXIT_DIAGNOSIS")),
+            "coverage_passes": [e.get("fields", {}) for e in detail if e["event"] == "LOOKUP_COVERAGE"],
         }
     )
 

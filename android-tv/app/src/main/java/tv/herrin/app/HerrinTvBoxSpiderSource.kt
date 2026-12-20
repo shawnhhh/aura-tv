@@ -7,6 +7,7 @@ package tv.herrin.app
 internal class HerrinTvBoxSpiderSource(
     internal val site: TvBoxSite,
     private val bridge: TvBoxSpiderBridge,
+    private val diagnosticNode: String? = null,
     private val activate: (suspend () -> Boolean)? = null
 ) : HerrinFilmSource {
     override val id = "spider:" + site.key
@@ -28,10 +29,17 @@ internal class HerrinTvBoxSpiderSource(
         val queries = identity.names.map(ArtworkTitle::searchQuery).filter { it.trim().length >= 2 }
             .distinctBy(ArtworkTitle::normalize).take(2)
         val confirmed = hashSetOf<String>()
-        for (name in queries) {
+        for ((index, name) in queries.withIndex()) {
             SpiderDiscoveryTurn.beforeRequest()
+            val started = System.nanoTime()
             val search = kotlinx.coroutines.withContext(SpiderRequestBudget(8_000L)) {
                 bridge.search(site, name)
+            }
+            diagnosticNode?.let { node ->
+                RuntimeDiagnostics.record("DETAIL", "NODE_QUERY_RETURNED",
+                    "MS" to (System.nanoTime() - started) / 1_000_000,
+                    "ALIAS" to index.toLong(),
+                    "OK" to if (search is SpiderResult.Ready) 1L else 0L, identity = node)
             }
             if (search is SpiderResult.Failure) {
                 if (search.workerLost) {
