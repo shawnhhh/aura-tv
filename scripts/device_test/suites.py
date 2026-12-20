@@ -260,6 +260,8 @@ def run_suite_workflow(
     diag_zip: Optional[Path] = None,
     install_guard_report: Optional[dict[str, Any]] = None,
     fixture: Optional[Path] = None, card: Optional[str] = None,
+    title: Optional[str] = None, provider: Optional[str] = None, library_title: Optional[str] = None,
+    line: Optional[str] = None, edition: Optional[str] = None,
 ) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     repo_meta = git_and_gradle_metadata()
@@ -296,7 +298,7 @@ def run_suite_workflow(
                                 journey["errors"].append(initial.get("error", "SEED_FAILED"))
                             audit.incremental, audit.before, audit.after = seed.incremental, seed.before, seed.after
                         if not journey["errors"]:
-                            journey = run_journey(driver, duration_s, suite == "full", bool(server), card)
+                            journey = run_journey(driver, duration_s, suite == "full", bool(server), card, title, provider, library_title, line, edition)
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
                         journey["errors"].append(type(error).__name__)
                     if "PROVIDER_APPROVAL_PENDING" not in journey["errors"]:

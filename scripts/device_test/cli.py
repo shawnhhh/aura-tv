@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -42,8 +43,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preflight-only", action="store_true", help="Run 3.0 device/ABI/signature preflight only.")
     parser.add_argument("--vidda-build", action="store_true", help="Target the isolated ARM R8 audit app only.")
     parser.add_argument("--fixture", type=Path, help="Synthetic FLAC MKV, isolated audit package only.")
-    parser.add_argument("--card", help="Exact visible series card test ID (optional).")
+    parser.add_argument("--card", help="Exact visible movie or series card test ID (optional).")
+    parser.add_argument("--title", help="Exact visible title for --card card-tmdb-tv-ID or card-tmdb-movie-ID (API 28 TV).")
+    parser.add_argument("--provider", help="Unique provider label in the detail dropdown for --title.")
+    parser.add_argument("--line", help="Exact playback line on the selected movie node.")
+    parser.add_argument("--edition", help="Exact, bracketed movie version size, e.g. 19.47GB.")
+    parser.add_argument("--library-title", help="Exact visible personal series title under My.")
     args = parser.parse_args(argv)
+    if args.library_title and (args.fixture or args.suite not in ("full", "p0-media")):
+        parser.error("--library-title requires a live business suite without fixtures")
+    if args.provider and not args.title:
+        parser.error("--provider requires --title")
+    if (args.line is not None or args.edition is not None) and not (
+            args.provider and args.line and args.line.isprintable() and args.edition and
+            re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,3})?GB", args.edition) and
+            (args.card or "").startswith("card-tmdb-movie-")):
+        parser.error("--line and --edition require a movie card, --provider and a GB size")
+    if args.title and (not re.fullmatch(r"card-tmdb-(?:tv|movie)-[0-9]+", args.card or "") or
+            args.fixture or args.suite not in ("full", "p0-media") or
+            not args.title.isprintable() or len(args.title) > 50):
+        parser.error("--title requires a TMDB card ID and live business suite without fixtures")
     if args.install and (not args.apk or args.preflight_only):
         parser.error("--install requires --apk and cannot be combined with --preflight-only")
     if args.fixture and (not args.vidda_build or not args.fixture.is_file() or args.suite not in ("full","p0-media")):
@@ -134,7 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         no_export=args.no_export,
         diag_zip=args.diag_zip,
         install_guard_report=install_guard_report,
-        fixture=args.fixture, card=args.card,
+        fixture=args.fixture, card=args.card, title=args.title, provider=args.provider, library_title=args.library_title,
+        line=args.line, edition=args.edition,
     )
     print(f"REPORT_JSON={json_path}")
     print(f"REPORT_MD={md_path}")

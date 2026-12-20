@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shlex
 import tempfile
 import time
 
@@ -24,28 +25,45 @@ def fresh_rows(diag, since):
             for name, rows in diag["jsonl"].items()}
 
 
-def hold_right(driver):
+def run_input_helper(driver, title=None):
     # Older Android 'input keyevent --longpress' issues an immediate UP
     # after the first repeat. Real acceleration needs elapsed preview time.
     home = Path(os.environ.get("ANDROID_HOME", ""))
     api = home / "platforms/android-35/android.jar"
     d8 = home / "build-tools/35.0.0/d8"
     if not api.is_file() or not d8.is_file():
+        if title is not None:
+            raise ValueError("ANDROID_SDK_REQUIRED")
         driver.shell("input keyevent --longpress 22", check=True)
         return
+    helper = "SearchTitle" if title is not None else "HoldRight"
+    libs = [api]
+    if title is not None:
+        libs.extend((api.parent/"uiautomator.jar", api.parent/"optional/android.test.base.jar"))
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["javac", "--release", "8", "-cp", api, "-d", tmp,
-                        Path(__file__).with_name("HoldRight.java")], check=True, timeout=20)
-        jar = Path(tmp) / "hold.jar"
-        subprocess.run([d8, "--min-api", "26", "--lib", api, "--output", jar,
-                        Path(tmp) / "HoldRight.class"], check=True, timeout=30)
-        remote = f"/data/local/tmp/herrin-hold-{os.getpid()}.jar"
+        subprocess.run(["javac", "--release", "8", "-cp", os.pathsep.join(map(str, libs)), "-d", tmp,
+                        Path(__file__).with_name(helper+".java")], check=True, timeout=20)
+        jar = Path(tmp) / "input.jar"
+        subprocess.run([d8, "--min-api", "26", *(x for lib in libs for x in ("--lib", lib)),
+                        "--output", jar, *Path(tmp).rglob("*.class")], check=True, timeout=30)
+        remote = f"/data/local/tmp/herrin-{helper}-{os.getpid()}.jar"
         driver.run("push", str(jar), remote)
         try:
-            if driver.package + "/" in driver.current_focus():
+            if driver.package + "/" not in driver.current_focus():
+                raise ValueError("APP_NOT_FOCUSED")
+            if title is None:
                 driver.shell(f"CLASSPATH={remote} app_process / HoldRight", check=True)
+            else:
+                response = driver.shell(f"uiautomator runtest {remote} -c tv.herrin.audit.SearchTitle "
+                                        f"-e target {driver.package} -e title {shlex.quote(title)}", timeout=35)
+                if "OK (1 test)" not in response:
+                    raise ValueError("SEARCH_INPUT_FAILED")
         finally:
             driver.shell(f"rm -f {remote}")
+
+
+def hold_right(driver):
+    run_input_helper(driver)
 
 
 def find(nodes, tag):
@@ -77,7 +95,132 @@ def select_season(driver, nodes, number):
     return driver.wait_for(synced, timeout_s=8)[0]
 
 
-def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
+def title_search(driver, title, card):
+    search = wait_tag(driver, "search")
+    if not search:
+        return None
+    driver.tap(*search.center)
+    field = wait_tag(driver, "search-input")
+    if not field:
+        return None
+    driver.tap(*field.center)
+    def keyboard():
+        return "mInputShown=true" in driver.shell("dumpsys input_method | grep mInputShown")
+    if not keyboard():
+        driver.key("OK", 0.9)
+    try:
+        run_input_helper(driver, title)
+    finally:
+        if keyboard():
+            driver.key("BACK", 0.8)
+    all_types = wait_tag(driver, "search-filter-全部")
+    if all_types:
+        driver.tap(*all_types.center)
+    def exact(ns):
+        entry = find(ns, "search-input")
+        label = find(ns, "poster-title-" + card.removeprefix("card-"))
+        return entry and entry.text == title and label and label.text == title and find(ns, card)
+    # Film results can occupy the entire first row. A series must still
+    # match the requested card and title after each category change.
+    categories = ("全部", "电影") if card.startswith("card-tmdb-movie-") else ("全部", "剧集", "动漫")
+    for category in categories:
+        if category != "全部":
+            button = wait_tag(driver, "search-filter-" + category, 4)
+            if not button:
+                continue
+            driver.tap(*button.center)
+        ok, ns = driver.wait_for(exact, timeout_s=10 if category == "全部" else 5)
+        if ok:
+            return find(ns, card)
+    return None
+
+
+def choose_provider(driver, name):
+    menu = wait_tag(driver, "source-node-menu", 10)
+    if not menu:
+        return False
+    driver.tap(*menu.center)
+    options = [n for n in driver.dump_ui() if name in n.text and n.bounds[3] > n.bounds[1]]
+    if len(options) != 1:
+        driver.key("BACK")
+        return False
+    driver.tap(*options[0].center)
+    def selected(ns):
+        button = find(ns, "source-node-menu")
+        return button and any(name in n.text and abs(n.center[1]-button.center[1]) < 48 for n in ns)
+    return driver.wait_for(selected, timeout_s=9)[0]
+
+
+def labelled_controls(nodes, prefix, match):
+    for control in nodes:
+        if not control.short_id.startswith(prefix):
+            continue
+        left, top, right, bottom = control.bounds
+        if any(left <= child.center[0] < right and top <= child.center[1] < bottom
+               and match(child.text) for child in nodes):
+            yield control
+
+
+def choose_edition(driver, provider, line, edition):
+    # The line and edition rails may start below the fold. Follow actual
+    # focus until the selected line is visible, then check the file label.
+    for _ in range(7):
+        ns = driver.dump_ui()
+        options = list(labelled_controls(ns, "source-line-", lambda text: text == line))
+        if options:
+            if len(options) != 1 or not any(labelled_controls(
+                    ns, "source-node-menu", lambda text: provider in text)):
+                return None
+            driver.tap(*options[0].center)
+            break
+        driver.key("DPAD_DOWN", .55)
+    else:
+        return None
+    seen = set()
+    confirmed = False
+    for _ in range(40):
+        ns = driver.dump_ui()
+        focused = next((n for n in ns if n.focused), None)
+        if not focused:
+            return None
+        if focused.short_id.startswith("source-line-"):
+            confirmed = focused in labelled_controls(ns, "source-line-", lambda text: text == line)
+            if not confirmed:
+                return None
+            # Select via OK so the touch focus alone cannot identify the active line.
+            driver.key("OK", .6)
+        if focused.short_id.startswith("episode-"):
+            if not confirmed or focused.short_id in seen:
+                return None
+            seen.add(focused.short_id)
+            versions = list(labelled_controls(ns, "episode-", lambda text: text.startswith("["+edition+"]")))
+            if len(versions) > 1:
+                return None
+            if focused in versions:
+                return focused
+            driver.key("DPAD_RIGHT", .32)
+        else:
+            driver.key("DPAD_DOWN", .6)
+    return None
+
+
+def library_card(ns, title):
+    # Both the history and library rails may reference the same work. Refuse
+    # distinct same-title works rather than opening an unrelated edition.
+    matches = {}
+    for node in ns:
+        key = node.short_id.removeprefix("my-history-").removeprefix("my-favorites-").removeprefix("card-")
+        if not key.startswith("personal-index:"):
+            continue
+        x, y, right, bottom = node.bounds
+        if any((child.text == title or child.content_desc == title)
+               and x <= child.center[0] <= right and y <= child.center[1] <= bottom for child in ns):
+            matches.setdefault(key, node)
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, title=None, provider=None,
+                library_title=None, line=None, edition=None):
     result = {"samples": [], "errors": [], "season_sync": False, "back": False,
               "focus": False, "attempts": 0, "subtitle_switches": 0}
     nodes = driver.dump_ui()
@@ -98,17 +241,31 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
     # Probe a real configured TVBox node independently from the personal library.
     online = next((n for n in nodes if n.short_id.startswith("card-tmdb-tv-")
                    and (not card or not card.startswith("card-tmdb-tv-") or card == n.short_id)), None)
+    if title:
+        online = title_search(driver, title, card)
+        if not online:
+            result["errors"].append("TITLE_OR_CARD_NOT_FOUND")
     if online and not fixture:
         driver.tap(*online.center)
         _, detail = driver.wait_for(lambda ns: find(ns, "source-node-menu") and
                                     not find(ns, "source-spinner"), timeout_s=90)
-        for option in [n for n in detail if n.short_id.startswith("source-line-")][:3]:
-            option = find(driver.dump_ui(), option.short_id)
-            if not option:
-                continue
-            driver.tap(*option.center)
-            cta = wait_tag(driver, "detail-play-cta")
+        if provider:
+            confirmed = choose_provider(driver, provider)
+            if not confirmed:
+                result["errors"].append("PROVIDER_NOT_FOUND")
+            options = [None] if confirmed else []
+        else:
+            options = [n for n in detail if n.short_id.startswith("source-line-")][:3]
+        for option in options:
+            if option is not None:
+                option = find(driver.dump_ui(), option.short_id)
+                if not option:
+                    continue
+                driver.tap(*option.center)
+            cta = (choose_edition(driver, provider, line, edition) if edition
+                   else wait_tag(driver, "detail-play-cta"))
             if not cta:
+                result["errors"].append("LINE_OR_EDITION_NOT_FOUND" if edition else "PLAY_CTA_NOT_FOUND")
                 continue
             result["attempts"] += 1
             driver.tap(*cta.center)
@@ -123,16 +280,23 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
                     result["errors"].append("PROVIDER_APPROVAL_PENDING")
                     return result
             if ok and find(ns, "player-root-focus"):
-                time.sleep(9)
-                driver.exit_player_fast()
+                time.sleep(20 if provider else 9)
+                if find(driver.dump_ui(), "player-root-focus"):
+                    driver.exit_player_fast()
+            elif provider:
+                result["errors"].append("TARGET_PLAYER_NOT_REACHED")
             if not wait_tag(driver, "film-detail-list", 8):
                 break
         if find(driver.dump_ui(), "film-detail-list"):
             driver.key("BACK")
+    if title and find(driver.dump_ui(), "search-input"):
+        driver.key("BACK", 0.8)
     mine = wait_tag(driver, "nav-我的", 8)
     if mine:
         driver.tap(*mine.center)
     def personal(ns):
+        if library_title:
+            return library_card(ns, library_title)
         if card and not card.startswith("card-tmdb-tv-"):
             return find(ns, card)
         return next((n for n in ns if n.short_id.startswith("card-personal-index:")), None)
@@ -173,7 +337,7 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
             driver.keys(["DPAD_RIGHT", "DPAD_LEFT"], delay_s=1.5)
             try:
                 hold_right(driver)
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 result["errors"].append("HOLD_FAILED")
             time.sleep(3)
         if not fixture:
@@ -201,6 +365,36 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None):
             result["errors"].append("DETAIL_FOCUS_NOT_RESTORED")
             break
     return result
+
+
+def observed_increment(rows):
+    """Observe an ordinary scan without modifying a configured personal library."""
+    counts = [r for r in rows.get("personal.jsonl", ()) if r["event"] == "PROJECTION_FILES"]
+    scans = [r for r in rows.get("personal.jsonl", ()) if r["event"] == "SCAN_COMPLETE"]
+    works = collections.defaultdict(list)
+    for row in rows.get("grouping.jsonl", ()):
+        if (row["event"] == "PERSONAL_WORK_PROJECTED" and row.get("object") and
+                not row.get("evidence", {}).get("conflictingLocalIdentities", False)):
+            works[row["object"]].append(row)
+    for versions in works.values():
+        if len(versions) < 2:
+            continue
+        old, new = min(versions, key=lambda r: r["wallMs"]), max(versions, key=lambda r: r["wallMs"])
+        before, after = old["fields"], new["fields"]
+        episodes = after.get("EPISODES", 0) - before.get("EPISODES", 0)
+        added = after.get("VERSIONS", 0) - before.get("VERSIONS", 0)
+        if not (episodes > 0 and added >= episodes and after.get("PARTS", 0) >= 2 and
+                after["EPISODES"] >= 4 and after["VERSIONS"] >= 8 and
+                after["VERSIONS"] > after["EPISODES"] and before.get("EPISODES", 0) > 0):
+            continue
+        for scan in scans:
+            if not old["wallMs"] < scan["wallMs"] <= new["wallMs"]:
+                continue
+            previous = [r["fields"]["COUNT"] for r in counts if r["wallMs"] < scan["wallMs"]]
+            current = [r["fields"]["COUNT"] for r in counts if r["wallMs"] >= scan["wallMs"]]
+            if previous and current and current[-1] - previous[-1] >= added:
+                return True
+    return False
 
 
 def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture=False):
@@ -305,7 +499,12 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
     }
     if suite == "full":
         taps = {f.get("DELTA_MS") for f in fields("playback", "REMOTE_SEEK_TAP")}
-        holds = fields("playback", "SEEK_RELEASE")
+        rendered = {(r.get("session"), r["fields"].get("GESTURE"))
+                    for r in events("playback", "SEEK_FIRST_FRAME")
+                    if r["fields"].get("PLAY_WHEN_READY") == 1 and 0 <= r["fields"].get("MS", -1) < 5000}
+        holds = [r["fields"] for r in events("playback", "SEEK_RELEASE")
+                 if r["fields"].get("GESTURE") is not None and
+                 (r.get("session"), r["fields"]["GESTURE"]) in rendered]
         backs = any(0 < b["elapsedMs"]-a["elapsedMs"] <= 2000
                     for a in events("focus", "PLAYER_BACK_PROMPT") for b in events("focus", "PLAYER_BACK_EXIT"))
         checks.update({
@@ -314,8 +513,8 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
                           h.get("HELD_MS", 0) >= 1500 and h.get("TICKS", 0) > 5 and
                           h.get("PREVIEW_SEEKS") == 0 and h.get("TOTAL_SEEKS") == 1 and
                           h.get("REVERSALS") == 0 for h in holds),
-            "CAT-09": audit.incremental and any(g.get("EPISODES") == 4 and g.get("VERSIONS") == 8
-                      for g in fields("grouping", "PERSONAL_WORK_PROJECTED")),
+            "CAT-09": (audit.incremental and any(g.get("EPISODES") == 4 and g.get("VERSIONS") == 8
+                      for g in fields("grouping", "PERSONAL_WORK_PROJECTED"))) if fixture else observed_increment(rows),
             "CAT-11": audit.recovered and audit.revoked and export_ok,
         })
     return {"checks": checks, "metrics": {"sessions": outcomes, "confirmed_nodes": confirms,

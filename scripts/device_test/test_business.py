@@ -1,10 +1,11 @@
 """Gate regressions: old exports, unrelated sessions and smoke cannot grant a pass."""
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from scripts.device_test.adb_driver import AdbDeviceDriver
-from scripts.device_test.business import evaluate, fresh_rows
+from scripts.device_test.business import evaluate, fresh_rows, title_search, choose_provider, observed_increment, library_card, choose_edition
 from scripts.device_test.dav_fixture import LibraryAudit, serve_fixture
 from scripts.device_test.redact import redact_text
 from scripts.device_test.cli import main
@@ -72,6 +73,24 @@ class BusinessTests(unittest.TestCase):
         self.add("PLAYBACK_TERMINAL", evidence={"cancelled": False})
         self.assertFalse(self.checks()["CAT-04"])
 
+    def test_movie_version_requires_line_and_focused_size(self):
+        def button(tag, text, y, focus=False):
+            return SimpleNamespace(short_id=tag, text=text, center=(50, y), focused=focus,
+                                   bounds=(0, y-15, 100, y+15))
+        menu = button("source-node-menu", "Node A", 20)
+        line = button("source-line-3", "third", 60, True)
+        other = button("episode-6", "[19.47GB]other", 100, True)
+        target = button("episode-7", "[19.95GB]movie", 140, True)
+        d = Mock()
+        d.dump_ui.side_effect = [[menu, line], [line], [other], [target]]
+        self.assertIs(choose_edition(d, "Node A", "third", "19.95GB"), target)
+        d.dump_ui.side_effect = [[menu, line], [line], [other], [other]]
+        self.assertIsNone(choose_edition(d, "Node A", "third", "19.95GB"))
+        d.dump_ui.side_effect = [[menu, line], [line], [target, button("episode-8", "[19.95GB]b", 180)]]
+        self.assertIsNone(choose_edition(d, "Node A", "third", "19.95GB"))
+        d.dump_ui.side_effect = [[menu, line]]
+        self.assertIsNone(choose_edition(d, "Node B", "third", "19.95GB"))
+
     def test_qr_cannot_be_confirmed_by_another_playback_or_a_repeat(self):
         self.journey["attempts"] = 1
         self.add("LEGACY_AUTH_DIALOG_SHOWN", file="authorization", at=100)
@@ -87,12 +106,39 @@ class BusinessTests(unittest.TestCase):
     def test_hold_and_back_window_all_required(self):
         for dt in (-10000, 10000):
             self.add("REMOTE_SEEK_TAP", DELTA_MS=dt)
-        self.add("SEEK_RELEASE", HELD_MS=2300, TICKS=40, TOTAL_SEEKS=1, PREVIEW_SEEKS=0, REVERSALS=0)
+        self.add("SEEK_RELEASE", GESTURE=5, HELD_MS=2300, TICKS=40, TOTAL_SEEKS=1, PREVIEW_SEEKS=0, REVERSALS=0)
         self.add("PLAYER_BACK_PROMPT", file="focus")
         self.add("PLAYER_BACK_EXIT", file="focus", at=2200)
         self.assertFalse(self.checks()["CAT-07"])
         self.add("PLAYER_BACK_EXIT", file="focus", at=600)
+        self.assertFalse(self.checks()["CAT-07"])
+        self.add("SEEK_FIRST_FRAME", GESTURE=5, PLAY_WHEN_READY=1, MS=481, session="other")
+        self.assertFalse(self.checks()["CAT-07"])
+        self.add("SEEK_FIRST_FRAME", GESTURE=5, PLAY_WHEN_READY=1, MS=481)
         self.assertTrue(self.checks()["CAT-07"])
+
+    def test_library_title_requires_a_unique_work(self):
+        def item(key, label):
+            return [Mock(short_id=key, text="", content_desc="", bounds=(1,2,10,20)),
+                    Mock(short_id="label", text=label, content_desc="", center=(5,6))]
+        group = item("my-history-personal-index:a", "同名剧")
+        self.assertIsNone(library_card(group, "另一部"))
+        self.assertIs(group[0], library_card(group, "同名剧"))
+        self.assertIsNone(library_card(group + item("card-personal-index:b", "同名剧"), "同名剧"))
+
+    def test_passive_scan_requires_growth_of_the_same_work_and_file_count(self):
+        self.add("PROJECTION_FILES", file="personal", COUNT=28, at=100)
+        self.add("PERSONAL_WORK_PROJECTED", file="grouping", EPISODES=3, VERSIONS=6, PARTS=2, at=110)
+        self.add("SCAN_COMPLETE", file="personal", at=150)
+        self.add("PERSONAL_WORK_PROJECTED", file="grouping", EPISODES=4, VERSIONS=8, PARTS=2, at=160)
+        old, new = self.rows["grouping.jsonl"]
+        old["object"], new["object"] = "a", "b"
+        self.add("PROJECTION_FILES", file="personal", COUNT=30, at=162)
+        self.assertFalse(observed_increment(self.rows))
+        new["object"] = "a"
+        self.assertTrue(observed_increment(self.rows))
+        self.rows["personal.jsonl"][-1]["fields"]["COUNT"] = 28
+        self.assertFalse(observed_increment(self.rows))
 
     def test_index_and_network_require_positive_evidence(self):
         self.assertFalse(self.checks()["CAT-09"])
@@ -125,6 +171,29 @@ class BusinessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ISOLATED_PACKAGE"):
             with serve_fixture(AdbDeviceDriver("test", "/bin/echo"), Path("unused")):
                 self.fail()
+
+    def test_ambiguous_provider_is_never_selected(self):
+        driver = Mock()
+        menu = Mock(short_id="source-node-menu", center=(50,50))
+        driver.wait_for.return_value = (True, [menu])
+        driver.dump_ui.return_value = [Mock(text="A HD",bounds=(1,2,3,4)), Mock(text="A 4K",bounds=(2,3,4,5))]
+        self.assertFalse(choose_provider(driver, "A"))
+        driver.tap.assert_called_once_with(50,50)
+        driver.key.assert_called_once_with("BACK")
+
+    @patch("scripts.device_test.business.run_input_helper")
+    def test_title_and_card_must_both_match(self, helper):
+        card = "card-tmdb-tv-343700"
+        driver = Mock()
+        nodes = [Mock(short_id=tag, text=text, center=(10,10)) for tag, text in (
+            ("search",""), ("search-input","穹顶之上"), ("search-filter-全部","全部"),
+            (card, ""), ("poster-title-tmdb-tv-343700","穹顶之下"))]
+        driver.wait_for.side_effect = lambda fn, **options: (bool(fn(nodes)), nodes)
+        driver.shell.return_value = ""
+        self.assertIsNone(title_search(driver,"穹顶之上",card))
+        nodes[-1].text = "穹顶之上"
+        self.assertIs(nodes[3], title_search(driver,"穹顶之上",card))
+        helper.assert_called_with(driver,"穹顶之上")
 
     def test_sensitive_headers_and_json_are_removed(self):
         text = redact_text('Cookie: first=x; private=other\n{"session":"do-not-retain"}')

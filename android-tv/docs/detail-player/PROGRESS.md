@@ -1,5 +1,7 @@
 # HERRIN 详情与播放器优化：开发与交接进度
 
+> 2026-12-20 [Vidda 复测](../device-testing/VIDDA-20261220.md) · [台账](../device-testing/BATCH-10-12.md)。18867d97 全部必跑 CI 通过，验证包同签名更新。WebDAV FLAC 4K 与四次 HLS 均已出帧。《火遮眼》两版本实测在 Spider 构造阶段中断。只更新本机同签名 .vidda，禁止清数据、卸载或向已配置的验证包导入测试库。TCL 未测试。
+
 > 2026-12-19 [Batch 10～12 台账](../device-testing/BATCH-10-12.md) · 84。候选 91d6611d 有 5 秒 Spider 回收超时、真机 HLS 502 与刷新来源崩溃，已修复并增加我的库背景同步。Vidda 验证包已有用户配置，务必保留，同签名更新。补正通用代理校验与首次个人匹配，定向 JVM 46/46，待交付包复验。TCL 未连接/未测试。
 
 > 2026-12-15 [0.4.78-alpha / 82 · 统一解码兼容性](PLAYBACK-0.4.78.md)。继承 4ed50293。20aa430a 引入媒体级解码恢复，c32a39b5 让音视频共用 FFmpeg。交付 d1aa9e70，双包九组均有首帧和音频输出，受控 4K 和重播通过。[全量 Run](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938) JVM 963/963，TV 363/364。Maven 限流和多音轨 HEVC 测试提前结束导致原流水线失败，9f189041 [三系统定向验证](https://github.com/shawnhhh/aura-tv/actions/runs/49421089694) 68/68。与 0.4.72 同机对照首绘和连按均值较高，旧版签名不同。真实网盘、杜比视界、NAS、TCL 和海信待验。

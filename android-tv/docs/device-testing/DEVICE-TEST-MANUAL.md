@@ -88,3 +88,11 @@ scripts/device-test.sh --serial "$TV" --vidda-build --apk "$VIDDA_APK" --install
 ```
 
 隔离场景以两季四集八版本测试增量归并，播放三集验证音视频时钟、帧数及缓冲，自动检测短按、长按、双返回和局域网连接中断后恢复。第三方节点、扫码、真实在线字幕和原应用升级无法从隔离样片判定，整套会如实显示缺项。人工确认遥控器手感、真实账户授权及声画同步。不要在电视执行模拟器专用的 `run_delivery_audit.sh`。
+
+## 已配置的 Vidda 验证包
+
+在 API 28 上用同签名 APK 和已有配置运行。把下列参数追加到 `scripts/device-test.sh --vidda-build --apk "$APK" --suite full --duration 60`。不要对有真实资料的设备使用 `--fixture`。
+
+- 剧集用 `--title 穹顶之上 --card card-tmdb-tv-343700 --provider 乳酪 --library-title 苍穹浩瀚`。节点名称需与下拉菜单一致。
+- 电影用 `--title 火遮眼 --card card-tmdb-movie-1280738 --provider 玩偶哥哥 --line 嘟嘟无限2 --edition 19.47GB`。另跑一次 `19.95GB`。匹配片名、电影 ID、节点、焦点线路和文件大小后才选播。找不到不点默认播放。
+- 标题通过 API 28 UIAutomator 写入本应用当前可编辑的搜索框。未出现授权窗口、没有真实增量或缺少断言证据时对应项不能判通过。保留授权，禁止为了触发测试而退出账号。
