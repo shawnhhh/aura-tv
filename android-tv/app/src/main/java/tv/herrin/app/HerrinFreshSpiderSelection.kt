@@ -11,7 +11,8 @@ internal suspend fun refreshSpiderSelection(original:Film,config:TvBoxConfig.Sin
     val request=HerrinFilmIdentity(original.tmdbTvId?.takeIf { it > 0 },
         ArtworkTitle.identify(original).mediaType?:if(original.category=="剧集")"tv" else "movie",
         listOf(original.originalDisplay?.title.orEmpty(),original.title,original.subtitle).filter(String::isNotBlank),original.year.toIntOrNull())
-    if(bridge.browse(site,config,searchOnly=true) !is SpiderResult.Ready)return null
+    val warmup = SpiderRuntimeCompat.constructorSibling(site, config, config.sites.filter(allowed))
+    if (bridge.browse(site, config, searchOnly = true, constructorWarmup = warmup) !is SpiderResult.Ready) return null
     val fresh = refreshedVod(original.spiderVodId, { failure ->
         RuntimeDiagnostics.record("PLAYBACK", "SELECTION_SEARCH_FAILED",
             "WORKER_LOST" to if (failure.workerLost) 1L else 0L, level = "WARN")

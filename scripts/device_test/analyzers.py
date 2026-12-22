@@ -83,6 +83,7 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
 
     node_outcomes: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     timed_queries: dict[str, list[float]] = collections.defaultdict(list)
+    primary_queries = collections.Counter()
     for e in coverage:
         ev = e.get("event")
         obj = str(e.get("object") or "unknown")
@@ -104,6 +105,8 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
             node_outcomes[obj][ev] += 1
         if ev == "NODE_QUERY_RETURNED" and obj != "unknown" and "MS" in fields:
             timed_queries[obj].append(float(fields["MS"]))
+            if fields.get("ALIAS") == 0 and e.get("session"):
+                primary_queries[(e["session"], obj)] += 1
     # The IPC journal lacks node identities on older builds. Keep its
     # distribution separate and never collapse unrelated nodes into one.
     if timed_queries:
@@ -143,6 +146,8 @@ def analyze_search_coverage(diag: dict[str, Any]) -> dict[str, Any]:
                 "max_ms": round(max(all_search_ms), 1) if all_search_ms else None,
             },
             "top_10_slow_nodes": slow_nodes[:10],
+            "repeat_primary_queries": sum(n - 1 for n in primary_queries.values()),
+            "max_primary_queries_per_node_session": max(primary_queries.values(), default=0),
             "timeout_events": cov_events.get("NODE_SEARCH_DEADLINE", 0) + cov_events.get("NODE_LAYOUT_TIMEOUT", 0),
             "search_disabled_skipped": cov_events.get("PLAN_SITE_SEARCH_DISABLED", 0),
             "spider_search_false": detail_events.get("SPIDER_SEARCH_FALSE", 0),
@@ -188,6 +193,11 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
         terminal = None
         rebuffer_states = 0
         range_requests = 0
+        startup = {}
+        gap = {}
+        load_stop_bytes = 0
+        stuck_type = None
+        unselected_dv5 = False
         http_statuses = []
 
         for e in evs:
@@ -211,6 +221,19 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
                 click_to_first = fields.get("MS")
             elif ev == "CLICK_TO_PLAYER_UI_MS":
                 click_to_ui = fields.get("MS")
+            elif ev == "STARTUP_PROGRESS":
+                startup = {k: fields[k] for k in ("VIDEO_IN", "VIDEO_OUT", "AUDIO_IN", "AUDIO_OUT",
+                           "POSITION_MS", "LOADING", "BUFFERED_MS") if isinstance(fields.get(k), int)}
+            elif ev == "MKV_TRACK_GAP":
+                gap = {k: fields[k] for k in ("READS", "OFFSET", "VIDEO_US", "AUDIO_US", "SKIPPED",
+                       "SKIPPED_BYTES") if isinstance(fields.get(k), int)}
+            elif ev == "SHORT_BUFFER_LOAD_STOP" and isinstance(fields.get("ALLOCATED"), int):
+                load_stop_bytes = max(load_stop_bytes, fields["ALLOCATED"])
+            elif ev == "PLAYER_STUCK":
+                stuck_type = fields.get("TYPE")
+            elif ev == "VIDEO_TRACK" and fields.get("SELECTED") == 0:
+                unselected_dv5 |= (evid.get("mime") == "video/dolby-vision" and
+                    str(evid.get("codecProfileLevel", "")).lower().startswith(("dvh1.05.", "dvhe.05.", "dvh1.5.", "dvhe.5.")))
             elif ev == "PLAYBACK_ERROR":
                 errors.append(fields)
             elif ev == "PLAYBACK_TERMINAL":
@@ -234,6 +257,12 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
             {
                 "session": sid[:8],
                 "first_frame": first_frame,
+                "sustained": "SUSTAINED_PLAYBACK" in ev_names,
+                "last_startup_progress": startup,
+                "last_mkv_gap": gap,
+                "short_buffer_load_stop_bytes": load_stop_bytes,
+                "stuck_type": stuck_type,
+                "unselected_dv5": unselected_dv5,
                 "click_to_ui_ms": click_to_ui,
                 "click_to_first_frame_ms": click_to_first,
                 "video_decoder": video_dec,

@@ -57,6 +57,7 @@ internal object SpiderIpc {
     const val ACTIVITY_REQUEST = 13
     const val ACTIVITY_DENIED = 14
     const val ACTIVITY_SELF_TEST = 23
+    const val WAIT_FOR_SEARCHES = 24
     const val MAX_RESPONSE_CHARS = 450_000
     const val MAX_REQUEST_CHARS = 400_000
 
@@ -577,6 +578,15 @@ class TvBoxSpiderService : Service() {
                                         .put("film", SpiderIpc.film(result.value))
                                     is SpiderResult.Failure -> SpiderIpc.error(result.message)
                                 }
+                            }
+                            SpiderIpc.WAIT_FOR_SEARCHES -> {
+                                // Never enter a provider or receive any film, URL or credentials.
+                                // A timed-out search still holds its read lock until it exits.
+                                val access = SpiderActivationAccess(runtimeRwLock)
+                                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                    access.run(addOnly = false) { Unit }
+                                }
+                                JSONObject().put("ok", true).put("lockMs", access.waitMs)
                             }
                             SpiderIpc.RELEASE_PLAYBACK -> {
                                 proxySelfTest?.close()
@@ -1200,6 +1210,23 @@ internal class TvBoxSpiderBridge(context: Context) {
                         }
                     }
                 }
+                if (operation == SpiderIpc.PLAY && payload.optBoolean("foregroundPlayback")) {
+                    // A search watchdog can retire the worker while PLAY would be
+                    // blocked on its exclusive lock. Wait *before* dispatch so that
+                    // only a provably unstarted selection can be rebound once.
+                    val before = workerDeaths.get()
+                    val gate = withContext(SpiderRequestBudget(10_500L)) {
+                        sendRequest(SpiderIpc.WAIT_FOR_SEARCHES, JSONObject(), effectiveInvocation)
+                    }
+                    if (gate is SpiderResult.Failure || generation != startedGeneration ||
+                        !sourceSession.isCurrent(effectiveInvocation) || explicitBrowseEpoch.get() != startExplicitBrowse) {
+                        val canRenew = workerDeaths.get() != before && explicitBrowseEpoch.get() == startExplicitBrowse &&
+                            (gate as? SpiderResult.Failure)?.authorizationEnded != true
+                        RuntimeDiagnostics.record("PLAYBACK", "BEFORE_PLAY_INTERRUPTED",
+                            "CAN_RENEW" to if (canRenew) 1L else 0L)
+                        return@withLock SpiderResult.Failure("播放前来源会话已变化，请重试", expiredBeforePlay = canRenew)
+                    }
+                }
                 val result = sendRequest(operation, payload, effectiveInvocation)
                 // The worker may exit immediately after the denial. That
                 // transport change cannot reopen an explicitly ended dialog.
@@ -1226,6 +1253,7 @@ internal class TvBoxSpiderBridge(context: Context) {
         val diagnosticEvent = when(operation) {
             SpiderIpc.BROWSE -> "INITIALIZE"; SpiderIpc.SEARCH -> "SEARCH"
             SpiderIpc.DETAILS -> "DETAILS_EPISODES"; SpiderIpc.PLAY -> "RESOLVE"
+            SpiderIpc.WAIT_FOR_SEARCHES -> "BEFORE_PLAY"
             else -> "RESOURCE_RELEASE"
         }
         HerrinPlaybackDiagnosticJournal.record("SPIDER", diagnosticEvent + "_STARTED")

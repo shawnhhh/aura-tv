@@ -124,6 +124,35 @@ class BusinessTests(unittest.TestCase):
         self.assertEqual([30, 20], [x["max_ms"] for x in result["top_10_slow_nodes"]])
         self.assertEqual(1, result["per_node_search_ms"]["samples"])
 
+    def test_repeat_query_counts_exclude_aliases_and_new_sessions(self):
+        from scripts.device_test.analyzers import analyze_search_coverage
+        for sid, alias in (("a", 0), ("a", 0), ("a", 1), ("b", 0)):
+            self.add("NODE_QUERY_RETURNED", sid, file="node_search_coverage", ALIAS=alias, MS=500)
+            self.rows["node_search_coverage.jsonl"][-1]["object"] = "node"
+        result = analyze_search_coverage({"jsonl": self.rows})
+        self.assertEqual(1, result["repeat_primary_queries"])
+        self.assertEqual(2, result["max_primary_queries_per_node_session"])
+
+    def test_stuck_video_and_unselected_dv5_stay_on_their_own_sessions(self):
+        from scripts.device_test.analyzers import analyze_playback_sessions
+        self.add("FIRST_VIDEO_FRAME")
+        self.add("STARTUP_PROGRESS", VIDEO_IN=77, AUDIO_IN=0, EXTRA="untrusted")
+        self.add("MKV_TRACK_GAP", READS=512, VIDEO_US=123, AUDIO_US=5)
+        self.add("SHORT_BUFFER_LOAD_STOP", ALLOCATED=144179200)
+        self.add("PLAYER_STUCK", TYPE=0)
+        self.add("SELECTION_STARTED", "two")
+        self.add("VIDEO_TRACK", "two", SELECTED=0,
+                 evidence={"mime":"video/dolby-vision", "codecProfileLevel":"dvhe.05.06"})
+        first, second = analyze_playback_sessions({"jsonl": self.rows})["sessions"]
+        self.assertTrue(first["first_frame"])
+        self.assertFalse(first["sustained"] or first["unselected_dv5"])
+        self.assertEqual(0, first["stuck_type"])
+        self.assertEqual(144179200, first["short_buffer_load_stop_bytes"])
+        self.assertEqual({"VIDEO_IN":77, "AUDIO_IN":0}, first["last_startup_progress"])
+        self.assertEqual(512, first["last_mkv_gap"]["READS"])
+        self.assertTrue(second["unselected_dv5"])
+        self.assertEqual({}, second["last_startup_progress"])
+
     def test_qr_cannot_be_confirmed_by_another_playback_or_a_repeat(self):
         self.journey["attempts"] = 1
         self.add("LEGACY_AUTH_DIALOG_SHOWN", file="authorization", at=100)
