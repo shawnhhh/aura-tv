@@ -8,6 +8,20 @@ class SpiderRuntimeCompatTest {
     private val site = TvBoxSite("测试站点", true, key = "same", spiderApi = "csp_Demo",
         extension = "original", headers = mapOf("Authorization" to "old-secret"))
 
+    @Test fun constructorRecoveryRequiresAnApprovedNonListeningSiblingOfTheSamePinnedJar() {
+        val target = site.copy(key = "pan", spiderApi = "csp_Wogg")
+        val jar = "https://example.org/demo.jar;md5;" + "a".repeat(32)
+        val others = listOf(target, site.copy(key = "silent", searchable = 0),
+            site.copy(key = "other", jar = jar.replace("demo", "other")),
+            site.copy(key = "script", scriptApi = "script"),
+            target.copy(key = "second"), site.copy(key = "outside"))
+        val config = TvBoxConfig.Single(others.dropLast(1) + site, emptyList(), true, spiderJar = jar)
+        assertNull(SpiderRuntimeCompat.constructorSibling(target, config, others))
+        assertNull(SpiderRuntimeCompat.constructorSibling(site, config, others))
+        assertNull(SpiderRuntimeCompat.constructorSibling(target, config.copy(spiderJar = ""), listOf(site)))
+        assertEquals(site, SpiderRuntimeCompat.constructorSibling(target, config, others + site))
+    }
+
     @Test fun bootstrapLoaderIsScopedEvenWhenConstructorThrows() {
         val original = Thread.currentThread().contextClassLoader
         val plugin = object : ClassLoader(original) {}

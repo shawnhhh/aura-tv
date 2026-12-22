@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-20 · 35dc3c54 已同步 #85。保留两包资料，只升级同签名 .vidda。修正 206 长度、跨季续播、缺省节点类型、搜索 HTTP 取消和指定版本的 60 秒断言。19.47 GB 已确认代理字节范围正确、首帧后音频样本断供，另有冷启动构造崩溃。19.95 GB 确认为 Vidda 未选中 DV5。全套仍待最终包复验，TCL 未连接。见 [真机报告](android-tv/docs/device-testing/VIDDA-20261220.md)。
+
 > 2026-12-20 · 85 [Vidda 复测与两版本诊断](android-tv/docs/device-testing/VIDDA-20261220.md)。221eb1ad 同片 10 个可选节点，19.47 GB 首帧后 1004，19.95 GB 是设备未选中的 DV5。新增特定 EAC3 降级与节点恢复去重，需交付提交全量验证。
 
 > 2026-12-20 [Vidda 复测](android-tv/docs/device-testing/VIDDA-20261220.md) · [台账](android-tv/docs/device-testing/BATCH-10-12.md)。18867d97 全部必跑 CI 通过，验证包同签名更新。WebDAV FLAC 4K 与四次 HLS 均已出帧。《火遮眼》两版本实测在 Spider 构造阶段中断。只更新本机同签名 .vidda，禁止清数据、卸载或向已配置的验证包导入测试库。TCL 未测试。

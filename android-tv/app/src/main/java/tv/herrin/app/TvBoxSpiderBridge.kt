@@ -755,23 +755,6 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             bootFault = if (boot) SpiderBootFault.from(error,SpiderStartupTrace.currentStage) else null)
     }
 
-    /**
-     * Cloud-drive / pan Spiders (e.g. Wogg/Quark/Ali/UC/Baidu) frequently spin up a private
-     * loopback HTTP server during site.init(). Running their init under the exclusive write lock
-     * ensures SpiderOwnedMedia.beginCapture() sees searches == 0 and attributes the listener cleanly.
-     */
-    private fun requiresExclusiveListenerCapture(site: TvBoxSite): Boolean {
-        val api = site.spiderApi.orEmpty().lowercase()
-        val key = site.key.lowercase()
-        val name = site.name.lowercase()
-        return api.contains("wogg") || api.contains("mogg") || api.contains("pan") ||
-            api.contains("quark") || api.contains("ali") || api.contains("cloud") ||
-            api.contains("baidu") || api.contains("panso") || api.contains("yiso") ||
-            api.contains("push") || api.contains("uc") ||
-            key.contains("玩偶") || key.contains("盘") || key.contains("wogg") ||
-            name.contains("玩偶") || name.contains("网盘") || name.contains("云盘")
-    }
-
     suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single,
             originSecret: String = localOriginSecret, loadHome: Boolean = true,
             access: SpiderActivationAccess? = null, recoveringInit: Boolean = false): SpiderResult<List<Film>> {
@@ -783,7 +766,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             if (access == null) load() else {
                 // Hold the JVM lock entirely on this interruptible worker thread.
                 // The service mutex still serializes every BROWSE/DETAILS/PLAY.
-                val append = !loadHome && !requiresExclusiveListenerCapture(site) && synchronized(lifecycle) {
+                val append = !loadHome && !SpiderRuntimeCompat.requiresExclusiveListenerCapture(site) && synchronized(lifecycle) {
                     val runtime = jarRuntime ?: return@synchronized false
                     val proxy = runtime.sharedProxy ?: return@synchronized false
                     val jar = site.jar ?: config.spiderJar ?: return@synchronized false
@@ -965,7 +948,8 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                 // the first site. Do not extend the listener ownership window.
                 if (cached == null && initFailure == null && recoveringInit) {
                     val barrier = java.util.concurrent.CountDownLatch(1)
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ barrier.countDown() }, 1200)
+                    val main = android.os.Handler(android.os.Looper.getMainLooper())
+                    main.postDelayed({ barrier.countDown() }, 1_200L)
                     check(barrier.await(2, java.util.concurrent.TimeUnit.SECONDS)) { "Spider 初始化未完成" }
                     RuntimeDiagnostics.record("DETAIL", "SPIDER_INIT_SETTLED")
                 }
@@ -993,7 +977,7 @@ internal class TvBoxSpiderWorker(private val context: Context) {
                     return instance
                 }
                 val spiderInstance = SpiderRuntimeCompat.withLoader(loader) {
-                    if (requiresExclusiveListenerCapture(site))
+                    if (SpiderRuntimeCompat.requiresExclusiveListenerCapture(site))
                         privateMedia.captureAllowingAsyncBind(site.key, ::createSpider)
                     else privateMedia.capture(site.key, ::createSpider)
                 }
@@ -1083,9 +1067,9 @@ internal class TvBoxSpiderWorker(private val context: Context) {
         }
     }
 
-    suspend fun details(film: Film,
-                        access: SpiderActivationAccess? = null,
-                        activateSite: (() -> Unit)? = null): SpiderResult<Film> = attempt {
+    suspend fun details(
+        film: Film, access: SpiderActivationAccess? = null, activateSite: (() -> Unit)? = null
+    ): SpiderResult<Film> = attempt {
         fun <T> exclusive(block: () -> T): T = if (access == null) block() else access.run(addOnly = false, block = block)
         exclusive {
             activateSite?.invoke()

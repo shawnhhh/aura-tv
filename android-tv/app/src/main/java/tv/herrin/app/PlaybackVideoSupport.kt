@@ -102,8 +102,73 @@ internal class PlaybackVideoExtractors(
         val targetExtractor = extractor.underlyingImplementation
         if (targetExtractor !is MatroskaExtractor && targetExtractor !is Mp4Extractor &&
             targetExtractor !is FragmentedMp4Extractor) extractor else object : ForwardingExtractor(extractor) {
+            private var reported = 0
+            private var videoUs = C.TIME_UNSET
+            private var audioUs = C.TIME_UNSET
+            private var skipCount = 0
+            private var skippedBytes = 0L
+            private var reads = 0
+            private var watched: ForwardingExtractorInput? = null
+            private var source: ExtractorInput? = null
+            private val audioIds = mutableSetOf<Int>()
+
+            override fun seek(position: Long, timeUs: Long) {
+                super.seek(position, timeUs)
+                audioUs = C.TIME_UNSET
+                videoUs = C.TIME_UNSET
+                reads = 0
+                skipCount = 0
+                skippedBytes = 0
+            }
+
+            override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+                if (targetExtractor !is MatroskaExtractor || reported >= 8 || reads >= 2048)
+                    return super.read(input, seekPosition)
+                if (source !== input) {
+                    source = input
+                    watched = object : ForwardingExtractorInput(input) {
+                        override fun skipFully(length: Int) {
+                            super.skipFully(length)
+                            if (length > 256) {
+                                skipCount++
+                                skippedBytes += length
+                            }
+                        }
+                    }
+                }
+                val result = super.read(checkNotNull(watched), seekPosition)
+                reads++
+                if ((reads == 64 || reads == 256 || reads == 512 || reads == 1024 || reads == 2048) &&
+                    videoUs != C.TIME_UNSET && audioIds.isNotEmpty() &&
+                    (audioUs == C.TIME_UNSET || videoUs - audioUs > 2_000_000)) {
+                    reported++
+                    RuntimeDiagnostics.record("PLAYBACK", "MKV_TRACK_GAP", "READS" to reads.toLong(),
+                        "OFFSET" to input.position, "VIDEO_US" to videoUs, "AUDIO_US" to audioUs,
+                        "SKIPPED" to skipCount.toLong(), "SKIPPED_BYTES" to skippedBytes, session = session)
+                }
+                if (reads >= 2048 || reported >= 8) {
+                    source = null
+                    watched = null
+                }
+                return result
+            }
+
             override fun init(output: ExtractorOutput) {
                 super.init(object : ForwardingExtractorOutput(output) {
+                    override fun seekMap(seekMap: SeekMap) {
+                        super.seekMap(seekMap)
+                        if (seekMap is TrackAwareSeekMap && targetExtractor is MatroskaExtractor) {
+                            for (track in audioIds.take(4)) {
+                                val audio = if (seekMap.isSeekable(track))
+                                    seekMap.getSeekPoints(10_000_000L, track).first.position else -1L
+                                RuntimeDiagnostics.record("PLAYBACK", "MKV_CUES",
+                                    "TRACK" to track.toLong(), "AUDIO_OFFSET" to audio,
+                                    "VIDEO_OFFSET" to seekMap.getSeekPoints(10_000_000L).first.position,
+                                    "DURATION_US" to seekMap.durationUs, session = session)
+                            }
+                        }
+                    }
+
                     override fun track(id: Int, type: Int): TrackOutput {
                         val target = super.track(id,type)
                         if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_AUDIO) return target
@@ -114,7 +179,9 @@ internal class PlaybackVideoExtractors(
                             override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int,
                                                         cryptoData: TrackOutput.CryptoData?) {
                                 super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
-                                if (!clear || count >= 64 || cryptoData != null) return
+                                if (!clear || cryptoData != null) return
+                                if (type == C.TRACK_TYPE_VIDEO) videoUs = timeUs else audioUs = timeUs
+                                if (count >= 64) return
                                 when (++count) {
                                     1, 16, 64 -> RuntimeDiagnostics.record("PLAYBACK", "TRACK_START_SAMPLE",
                                         "TYPE" to type.toLong(), "TRACK" to id.toLong(), "COUNT" to count.toLong(),
@@ -124,6 +191,7 @@ internal class PlaybackVideoExtractors(
 
                             override fun format(format: Format) {
                                 clear = format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE
+                                if (type == C.TRACK_TYPE_AUDIO && clear) audioIds.add(id)
                                 val mapped = if (type == C.TRACK_TYPE_VIDEO) PlaybackVideoSupport.forDevice(context,format)
                                     else format
                                 if (mapped !== format) RuntimeDiagnostics.record("PLAYBACK","DV7_HEVC_BASE",session = session)

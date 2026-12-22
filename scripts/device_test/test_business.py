@@ -106,6 +106,11 @@ class BusinessTests(unittest.TestCase):
             self.add("RENDER_PROGRESS", "target", at=tick+25, POSITION_MS=tick*5000,
                      VIDEO_FRAMES=tick, AUDIO_BUFFERS=tick)
         self.assertTrue(self.checks()["CAT-04"])
+        self.journey["target_episode_index"] = 6
+        self.assertFalse(self.checks()["CAT-04"])
+        next(r for r in self.rows["playback.jsonl"] if r["session"] == "target" and
+             r["event"] == "SELECTION_STARTED")["fields"]["EPISODE_INDEX"] = 6
+        self.assertTrue(self.checks()["CAT-04"])
 
     def test_query_timings_never_merge_unattributed_ipc_into_one_provider(self):
         from scripts.device_test.analyzers import analyze_search_coverage

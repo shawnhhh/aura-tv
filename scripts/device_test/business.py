@@ -283,8 +283,12 @@ def run_journey(driver: AdbDeviceDriver, duration, full, fixture, card=None, tit
                 result["errors"].append("LINE_OR_EDITION_NOT_FOUND" if edition else "PLAY_CTA_NOT_FOUND")
                 continue
             if provider:
-                result["target_start_ms"] = device_start_ms(driver)
+                # Android 9 reports whole seconds. Include this second so OK
+                # events acknowledged immediately stay in the measured window.
+                result["target_start_ms"] = device_start_ms(driver) - 1000
                 result["require_target_window"] = bool(edition and duration >= 60)
+                if edition and cta.short_id.removeprefix("episode-").isdigit():
+                    result["target_episode_index"] = int(cta.short_id.removeprefix("episode-"))
             result["attempts"] += 1
             if edition:
                 driver.key("OK")
@@ -512,8 +516,10 @@ def evaluate(rows, journey, suite, audit, export_ok, verified, log_text, fixture
     if journey.get("target_start_ms"):
         start = journey["target_start_ms"]
         end = journey.get("target_end_ms", 0)
+        episode_index = journey.get("target_episode_index")
         targets = {r.get("session") for r in events("playback", "SELECTION_STARTED")
-                   if r.get("session") and start <= r["wallMs"] < end}
+                   if r.get("session") and start <= r["wallMs"] < end and
+                   (episode_index is None or r["fields"].get("EPISODE_INDEX") == episode_index)}
         if journey.get("require_target_window"):
             targets &= stable_sessions
         target_ok = any({"FIRST_VIDEO_FRAME", "SUSTAINED_PLAYBACK"} <= {

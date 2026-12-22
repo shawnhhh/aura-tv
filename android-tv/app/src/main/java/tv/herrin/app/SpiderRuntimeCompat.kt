@@ -24,6 +24,37 @@ internal object SpiderRuntimeCompat {
         return try { block() } finally { thread.contextClassLoader = previous }
     }
 
+    /**
+     * Cloud-drive / pan Spiders (e.g. Wogg/Quark/Ali/UC/Baidu) frequently spin up a private
+     * loopback HTTP server during site.init(). Running their init under the exclusive write lock
+     * ensures SpiderOwnedMedia.beginCapture() sees searches == 0 and attributes the listener cleanly.
+     */
+    fun requiresExclusiveListenerCapture(site: TvBoxSite): Boolean {
+        val api = site.spiderApi.orEmpty().lowercase()
+        val key = site.key.lowercase()
+        val name = site.name.lowercase()
+        return api.contains("wogg") || api.contains("mogg") || api.contains("pan") ||
+            api.contains("quark") || api.contains("ali") || api.contains("cloud") ||
+            api.contains("baidu") || api.contains("panso") || api.contains("yiso") ||
+            api.contains("push") || api.contains("uc") ||
+            key.contains("玩偶") || key.contains("盘") || key.contains("wogg") ||
+            name.contains("玩偶") || name.contains("网盘") || name.contains("云盘")
+    }
+
+    // Called only with the pre-approved discovery plan. Recheck both endpoints
+    // here so an outdated configuration cannot bootstrap a different runtime.
+    fun constructorSibling(site: TvBoxSite, config: TvBoxConfig.Single, approved: List<TvBoxSite>): TvBoxSite? {
+        if (site !in config.sites || site.scriptApi != null || site.spiderApi == null ||
+            !requiresExclusiveListenerCapture(site)) return null
+        val runtime = TvBoxSpiderPolicy.runtimeIdentity(site, config)
+        if (TvBoxSpiderPolicy.pinnedJar(runtime) == null) return null
+        return approved.firstOrNull { other ->
+            other.key != site.key && other.spiderApi != null && other.scriptApi == null &&
+                other.apiUrl == null && other.searchable != 0 && other in config.sites &&
+                !requiresExclusiveListenerCapture(other) && TvBoxSpiderPolicy.runtimeIdentity(other, config) == runtime
+        }
+    }
+
     // Include all initialization inputs. String.hashCode collisions and same-key
     // source edits must never keep the old Spider's cookies or runtime alive.
     fun sessionKey(jar: String, site: TvBoxSite): String {

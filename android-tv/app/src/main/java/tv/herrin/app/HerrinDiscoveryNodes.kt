@@ -73,12 +73,14 @@ internal object HerrinDiscoveryNodes {
         }
         if(config != null) spiders.forEach { site ->
             if (site.searchable == 0) return@forEach
+            val warmup by lazy { SpiderRuntimeCompat.constructorSibling(site, config, spiders) }
             suspend fun activate(): Boolean {
                 SpiderDiscoveryTurn.beforeRequest()
                 if(bridge.configurationTicket() != consent) throw SourceCandidateFailure(SourceSearchStage.ACTIVATE,SourceSearchOutcome.AUTH_REQUIRED)
                 val started = System.nanoTime()
                 val activation = withContext(SpiderRequestBudget(12_000)) {
-                    bridge.browse(site, config, searchOnly = true, warehouse = root)
+                    val recovery = if (kotlin.coroutines.coroutineContext[SpiderDiscoveryTurn] == null) warmup else null
+                    bridge.browse(site, config, searchOnly = true, warehouse = root, constructorWarmup = recovery)
                 }
                 val ready = activation is SpiderResult.Ready
                 DiscoveryProtocolTrace.phase(site.key,SourceSearchStage.ACTIVATE,

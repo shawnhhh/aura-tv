@@ -136,7 +136,19 @@ internal object FongMiExoPlayerFactory {
             .build()
         return ExoPlayer.Builder(appContext, renderers)
             .setTrackSelector(selector)
-            .setLoadControl(loadControl)
+            .setLoadControl(object : androidx.media3.exoplayer.LoadControl by loadControl {
+                private var reported = false
+                override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
+                    val loading = loadControl.shouldContinueLoading(parameters)
+                    if (!loading && !reported && parameters.bufferedDurationUs < 500_000L) {
+                        reported = true
+                        RuntimeDiagnostics.record("PLAYBACK", "BUFFER_LIMIT",
+                            "ALLOCATED" to loadControl.getAllocator(parameters.playerId).totalBytesAllocated.toLong(),
+                            "BUFFERED_US" to parameters.bufferedDurationUs, session = media.diagnosticSessionId)
+                    }
+                    return loading
+                }
+            })
             .setMediaSourceFactory(mediaSourceFactory(appContext, media))
             .build().apply {
                 addAnalyticsListener(decoders)

@@ -1394,7 +1394,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     }
 
     suspend fun browse(site: TvBoxSite, config: TvBoxConfig.Single, searchOnly: Boolean = false,
-        warehouse: String? = null): SpiderResult<List<Film>> {
+        warehouse: String? = null, constructorWarmup: TvBoxSite? = null): SpiderResult<List<Film>> {
         kernelPages?.let {
             val authority = kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]
             if (authority != null && authority.configuration != configurationEpoch.get())
@@ -1414,6 +1414,22 @@ internal class TvBoxSpiderBridge(context: Context) {
         var response = request(SpiderIpc.BROWSE, payload, invocation)
         if (searchOnly && response is SpiderResult.Failure && response.retryWarmup &&
             kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]?.configuration == configurationEpoch.get()) {
+            val warmup = constructorWarmup?.let {
+                SpiderRuntimeCompat.constructorSibling(site, config, listOf(it))
+            }
+            if (warmup != null && withContext(Dispatchers.IO) {
+                    SpiderStartupTrace.recent(app) == SpiderStartupTrace.Stage.CONSTRUCT.display
+                }) {
+                // Only the caller's approved sibling in the same configuration
+                // can initialize this JAR. This has no search or playback payload.
+                val bootstrap = JSONObject(payload.toString()).put("site", SpiderIpc.site(warmup))
+                val warmed = withContext(SpiderRequestBudget(2_800L)) {
+                    request(SpiderIpc.BROWSE, bootstrap, sourceSession.snapshot())
+                }
+                RuntimeDiagnostics.record("DETAIL", "SPIDER_CONSTRUCTOR_WARMUP",
+                    "OK" to if (warmed is SpiderResult.Ready) 1L else 0L)
+                if (warmed is SpiderResult.Failure && warmed.authorizationEnded) return warmed
+            }
             // Reacquire the current ticket under requests.withLock. No obsolete film or source proof survives.
             response = request(SpiderIpc.BROWSE, payload, sourceSession.snapshot())
             if (response is SpiderResult.Ready) RuntimeDiagnostics.record("DETAIL", "SPIDER_WARMUP_RECOVERED")

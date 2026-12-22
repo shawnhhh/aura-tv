@@ -1,5 +1,9 @@
 # HERRIN 详情与播放器优化：开发与交接进度
 
+## 2026-12-20 Batch 10～12
+
+截至 35dc3c54 已完成 WebDAV FLAC 缓冲修正、节点恢复、HLS 代理保留授权、缺少类型的剧集匹配、跨季按钮和测试断言。Vidda 已复现《火遮眼》嘟嘟无限2 的 19.47 GB 首帧后断供及 19.95 GB DV5 视频轨未启用。新候选的区间校验和季集单测已通过，实际版本、全量 CI、full 及 TCL 请以 [问题台账](../device-testing/BATCH-10-12.md) 和 [真机报告](../device-testing/VIDDA-20261220.md) 为准。
+
 > 2026-12-20 · 85 [Vidda 复测与两版本诊断](../device-testing/VIDDA-20261220.md)。221eb1ad 同片 10 个可选节点，19.47 GB 首帧后 1004，19.95 GB 是设备未选中的 DV5。新增特定 EAC3 降级与节点恢复去重，需交付提交全量验证。
 
 > 2026-12-20 [Vidda 复测](../device-testing/VIDDA-20261220.md) · [台账](../device-testing/BATCH-10-12.md)。18867d97 全部必跑 CI 通过，验证包同签名更新。WebDAV FLAC 4K 与四次 HLS 均已出帧。《火遮眼》两版本实测在 Spider 构造阶段中断。只更新本机同签名 .vidda，禁止清数据、卸载或向已配置的验证包导入测试库。TCL 未测试。
