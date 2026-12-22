@@ -89,6 +89,8 @@ internal object FongMiExoPlayerFactory {
                 super.buildVideoRenderers(context, mode, selector, fallback, handler, listener, joiningMs, out)
                 // Media3 maps a handled track to the first capable renderer.
                 // Leave platform codecs first, including OEM HDR and secure paths.
+                out.add(Profile5Renderer(context, selector, joiningMs, fallback, handler, listener,
+                    MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY, media.diagnosticSessionId))
                 out.add(FfmpegVideoRenderer(
                     joiningMs, handler, listener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
             }
