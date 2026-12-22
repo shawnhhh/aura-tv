@@ -92,7 +92,8 @@ internal object PlaybackVideoSupport {
  * and the samples, dimensions, color information and timestamps stay intact. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal class PlaybackVideoExtractors(
-    private val upstream: ExtractorsFactory, private val context: Context, private val session: String?
+    private val upstream: ExtractorsFactory, private val context: Context, private val session: String?,
+    private val interleaveBytes: java.util.concurrent.atomic.AtomicLong? = null
 ) : ExtractorsFactory by upstream {
     override fun createExtractors(): Array<Extractor> = wrap(upstream.createExtractors())
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
@@ -103,7 +104,7 @@ internal class PlaybackVideoExtractors(
         if (targetExtractor !is MatroskaExtractor && targetExtractor !is Mp4Extractor &&
             targetExtractor !is FragmentedMp4Extractor) extractor else object : ForwardingExtractor(extractor) {
             private val interleave = if (targetExtractor is MatroskaExtractor) {
-                MatroskaInterleave({ context.cacheDir }) { event, timeUs, bytes ->
+                MatroskaInterleave({ context.cacheDir }, progress = interleaveBytes) { event, timeUs, bytes ->
                     RuntimeDiagnostics.record("PLAYBACK", event, "TIME_US" to timeUs, "BYTES" to bytes, session = session)
                 }
             } else null

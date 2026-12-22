@@ -195,6 +195,8 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
         range_requests = 0
         startup = {}
         gap = {}
+        target_bytes = None
+        drained_bytes = []
         load_stop_bytes = 0
         stuck_type = None
         unselected_dv5 = False
@@ -224,6 +226,10 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
             elif ev == "STARTUP_PROGRESS":
                 startup = {k: fields[k] for k in ("VIDEO_IN", "VIDEO_OUT", "AUDIO_IN", "AUDIO_OUT",
                            "POSITION_MS", "LOADING", "BUFFERED_MS") if isinstance(fields.get(k), int)}
+            elif ev == "STREAM_BUFFER_TARGET" and isinstance(fields.get("BYTES"), int):
+                target_bytes = fields["BYTES"]
+            elif ev == "MKV_VIDEO_DRAINED" and isinstance(fields.get("BYTES"), int):
+                drained_bytes.append(fields["BYTES"])
             elif ev == "MKV_TRACK_GAP":
                 gap = {k: fields[k] for k in ("READS", "OFFSET", "VIDEO_US", "AUDIO_US", "SKIPPED",
                        "SKIPPED_BYTES") if isinstance(fields.get(k), int)}
@@ -260,6 +266,8 @@ def analyze_playback_sessions(diag: dict[str, Any]) -> dict[str, Any]:
                 "sustained": "SUSTAINED_PLAYBACK" in ev_names,
                 "last_startup_progress": startup,
                 "last_mkv_gap": gap,
+                "stream_buffer_target_bytes": target_bytes,
+                "mkv_max_observed_queued_bytes": max(drained_bytes, default=0),
                 "short_buffer_load_stop_bytes": load_stop_bytes,
                 "stuck_type": stuck_type,
                 "unselected_dv5": unselected_dv5,

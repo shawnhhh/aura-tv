@@ -38,9 +38,32 @@ class MatroskaInterleaveTest {
     private fun TrackOutput.mime(value: String, crypto: Int = C.CRYPTO_TYPE_NONE) =
         format(Format.Builder().setSampleMimeType(value).setCryptoType(crypto).build())
 
+    @Test fun lowHeapStreamingLeavesSpaceForDecoderAndLoadingBursts() {
+        val mib = 1024L * 1024
+        assertEquals(48 * mib, FongMiExoPlayerFactory.streamingTargetBytes(192 * mib, "http")!!.toLong())
+        assertEquals(64 * mib, FongMiExoPlayerFactory.streamingTargetBytes(256 * mib, "https")!!.toLong())
+        assertNull(FongMiExoPlayerFactory.streamingTargetBytes(192 * mib, "file"))
+        assertNull(FongMiExoPlayerFactory.streamingTargetBytes(512 * mib, "https"))
+    }
+
+    @Test fun lateAudioNeedsNewFramesInEachIntervalAndHasAHardDeadline() {
+        val mib = 1024L * 1024
+        val progress = com.fongmi.android.tv.player.VideoBufferProgress()
+        progress.begin(0, 200 * mib)
+        assertFalse(progress.takeExtension(0, 200 * mib))
+        progress.begin(0, 200 * mib)
+        progress.frame()
+        assertTrue(progress.takeExtension(0, 220 * mib))
+        assertFalse(progress.takeExtension(0, 221 * mib))
+        progress.begin(0, 221 * mib)
+        for (index in 1..3) assertTrue(progress.takeExtension(0, (221 + index * 64) * mib))
+        assertFalse(progress.takeExtension(0, 500 * mib))
+    }
+
     @Test fun realAudioClockReleasesOnlyDueVideoIncludingLacesAndRingWrap() {
         val dir = Files.createTempDirectory("mkv").toFile()
-        val queue = MatroskaInterleave({ dir }, 9L)
+        val counter = java.util.concurrent.atomic.AtomicLong()
+        val queue = MatroskaInterleave({ dir }, 9L, counter)
         try {
             val sink = Sink()
             val video = queue.track(1, C.TRACK_TYPE_VIDEO, sink)
@@ -56,6 +79,7 @@ class MatroskaInterleaveTest {
             video.stamp(547, 3)
             audio.stamp(491)
             assertEquals(2, sink.samples.size)
+            assertEquals(7L, counter.get())
             assertEquals(0, sink.payload.size())
             assertTrue(dir.list()!!.isEmpty())
             audio.stamp(544)

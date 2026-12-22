@@ -22,9 +22,11 @@ class HerrinPlaybackAdapter(context: Context, media: PlaybackMedia,
     private val audioController = AudioSpeedController()
     internal val decoders = SessionDecoders(media.diagnosticSessionId)
     internal val subtitleClock = SubtitleClock(context, media)
+    private val interleaveBytes = java.util.concurrent.atomic.AtomicLong()
     val manager = PlayerManager(FongMiExoPlayerFactory.create(context, this.media, audioController = audioController,
-        subtitles = subtitleClock, decoders = decoders), audioController)
+        subtitles = subtitleClock, decoders = decoders, interleaveBytes = interleaveBytes), audioController)
         .apply {
+            queuedMatroskaBytes = { interleaveBytes.get() }
             subtitleClock.connect(player)
             recoverDecoder = { error -> decoders.recover(player, error, this@HerrinPlaybackAdapter.audioController) }
             if (persistTrackPreferences) {

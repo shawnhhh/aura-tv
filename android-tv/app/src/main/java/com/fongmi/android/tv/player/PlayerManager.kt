@@ -60,16 +60,17 @@ class PlayerManager(
 
     class LoadingDeadline : java.util.concurrent.TimeoutException()
 
+    internal var queuedMatroskaBytes: () -> Long = { 0L }
     private val progress = VideoBufferProgress()
     private fun armLoadingDeadline() {
         handler.removeCallbacks(timeout)
-        progress.begin(player.totalBufferedDuration)
+        progress.begin(player.totalBufferedDuration, queuedMatroskaBytes())
         handler.postDelayed(timeout, timeoutMs)
     }
     private val timeout = object : Runnable {
         override fun run() {
             if (released || !player.playWhenReady || player.playbackState != Player.STATE_BUFFERING) return
-            if (timeoutMs == 15_000L && progress.takeExtension(player.totalBufferedDuration)) {
+            if (timeoutMs == 15_000L && progress.takeExtension(player.totalBufferedDuration, queuedMatroskaBytes())) {
                 // Keep the same request and decoder. A late track or a frame can
                 // arrive just before the first deadline on a slow range server.
                 onDiagnostic?.invoke("BUFFER_PROGRESS_GRACE", "MS=15000")
@@ -419,19 +420,22 @@ class PlayerManager(
     }
 }
 
-/** One grace interval per buffering period. No timer refresh from periodic callbacks. */
+/** One ordinary grace interval. Only ongoing MKV queue writes can earn more time. */
 internal class VideoBufferProgress {
     private var baseline = 0L
     private var selected = false
     private var rendered = false
-    private var extended = false
     private var transferredBytes = 0L
 
-    fun begin(bufferedMs: Long) {
+    private var lastQueued = 0L
+    private var extensions = 0
+
+    fun begin(bufferedMs: Long, queuedBytes: Long = 0L) {
+        lastQueued = queuedBytes
+        extensions = 0
         baseline = bufferedMs.coerceAtLeast(0)
         selected = false
         rendered = false
-        extended = false
         transferredBytes = 0L
     }
     fun videoSelected() { selected = true }
@@ -440,9 +444,17 @@ internal class VideoBufferProgress {
         if (bytes > 0L) transferredBytes = (transferredBytes + bytes).coerceAtMost(Long.MAX_VALUE / 2)
     }
 
-    fun takeExtension(bufferedMs: Long): Boolean {
-        if (extended || !(selected || rendered || bufferedMs - baseline >= 500L || transferredBytes >= 65_536L)) return false
-        extended = true
+    fun takeExtension(bufferedMs: Long, queuedBytes: Long = 0L): Boolean {
+        // A large, poorly interleaved MKV can require hundreds of MiB of real
+        // video before its second audio packet. Beyond the ordinary grace,
+        // require fresh complete frames in every interval. Hard cap at 60 s.
+        val advancing = queuedBytes - lastQueued >= 16L * 1024 * 1024
+        lastQueued = queuedBytes
+        if (extensions >= 3) return false
+        val normal = extensions == 0 &&
+            (selected || rendered || bufferedMs - baseline >= 500L || transferredBytes >= 65_536L)
+        if (!normal && !advancing) return false
+        extensions++
         return true
     }
 }

@@ -46,13 +46,24 @@ internal object FongMiExoPlayerFactory {
         init { require(bufferMultiplier in 1..10) }
     }
 
+    // Media3's automatic streaming target for HEVC + EAC3 exceeds 137 MiB.
+    // Leave room for the UI, decoders and the burst that can be delivered
+    // between two load-control checks as an MKV audio group catches up.
+    internal fun streamingTargetBytes(heapBytes: Long, scheme: String?): Int? {
+        if (scheme != "http" && scheme != "https") return null
+        val mib = 1024L * 1024
+        if (heapBytes !in 1L..256L * mib) return null
+        return ((heapBytes / (4 * mib)).coerceIn(8, 64) * mib).toInt()
+    }
+
     fun create(
         context: Context,
         media: PlaybackMedia,
         settings: Settings = Settings(),
         audioController: AudioSpeedController? = null,
         subtitles: SubtitleClock? = null,
-        decoders: SessionDecoders = SessionDecoders(media.diagnosticSessionId)
+        decoders: SessionDecoders = SessionDecoders(media.diagnosticSessionId),
+        interleaveBytes: java.util.concurrent.atomic.AtomicLong? = null
     ): ExoPlayer {
         // The existing Compose surface, MediaSession, remote controls and
         // recovery retain sole ownership of this player. Reuse the native
@@ -129,6 +140,14 @@ internal object FongMiExoPlayerFactory {
         val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(allocator)
+            .apply {
+                val heap = Runtime.getRuntime().maxMemory()
+                streamingTargetBytes(heap, scheme)?.let { bytes ->
+                    setTargetBufferBytes(bytes)
+                    RuntimeDiagnostics.record("PLAYBACK", "STREAM_BUFFER_TARGET",
+                        "HEAP" to heap, "BYTES" to bytes.toLong(), session = media.diagnosticSessionId)
+                }
+            }
             .setBufferDurationsMsForStreaming(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS * buffer,
                 DefaultLoadControl.DEFAULT_MAX_BUFFER_MS * buffer,
@@ -143,7 +162,7 @@ internal object FongMiExoPlayerFactory {
         return ExoPlayer.Builder(appContext, renderers)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory(appContext, media))
+            .setMediaSourceFactory(mediaSourceFactory(appContext, media, interleaveBytes))
             .build().apply {
                 addAnalyticsListener(decoders)
                 addAnalyticsListener(object : AnalyticsListener {
@@ -164,11 +183,12 @@ internal object FongMiExoPlayerFactory {
             }
     }
 
-    fun mediaSourceFactory(context: Context, media: PlaybackMedia): ExoMediaSourceFactory {
+    fun mediaSourceFactory(context: Context, media: PlaybackMedia,
+                           interleaveBytes: java.util.concurrent.atomic.AtomicLong? = null): ExoMediaSourceFactory {
         // Request credentials remain per playback session. A global shared factory or
         // an upstream shared URL-only cache would cross Herrin's authorization boundary.
         val standard = ExoMediaSourceFactory.createDefaultExtractorsFactory()
-        val extractors = PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId)
+        val extractors = PlaybackVideoExtractors(standard, context.applicationContext, media.diagnosticSessionId, interleaveBytes)
         return ExoMediaSourceFactory(DefaultDataSource.Factory(context, httpDataSourceFactory(media)), extractors).apply {
             setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(4) {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {

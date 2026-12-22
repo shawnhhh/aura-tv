@@ -24,6 +24,7 @@ import java.util.ArrayDeque
 internal class MatroskaInterleave(
     private val directory: () -> File,
     private val capacity: Long = 512L * 1024 * 1024,
+    private val progress: java.util.concurrent.atomic.AtomicLong? = null,
     private val report: (String, Long, Long) -> Unit = { _, _, _ -> }
 ) {
     private var videoId: Int? = null
@@ -85,6 +86,7 @@ internal class MatroskaInterleave(
                 if (isVideo && file != null) {
                     if (pending.size >= 12_000) throw IOException("Matroska frame limit")
                     pending.addLast(Frame(timeUs, flags, size, offset, written))
+                    if (size > 0) progress?.addAndGet(size.toLong())
                     return
                 }
                 super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
