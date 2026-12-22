@@ -430,7 +430,8 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     LaunchedEffect(player) {
         var tick = 0
         var sustained = false
-        val initialPosition = player.currentPosition
+        var initialPosition = player.currentPosition
+        var previousPosition = initialPosition
         while (true) {
             delay(500)
             playback.snapshot()
@@ -452,7 +453,13 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                     "AUDIO_OUT" to (audio?.renderedOutputBufferCount ?: 0).toLong(),
                     session = media.diagnosticSessionId)
             }
-            if (!sustained && player.isPlaying && shownPosition > initialPosition + 1_000 &&
+            // A seek back from a saved position must not suppress progress
+            // sampling until the movie reaches the old resume point again.
+            // A forward jump or scrub preview is not sustained playback.
+            if (!sustained && (!player.isPlaying || remoteHoldSeek.isHeld ||
+                    shownPosition - previousPosition !in 0L..2_000L)) initialPosition = shownPosition
+            previousPosition = shownPosition
+            if (!sustained && player.isPlaying && !remoteHoldSeek.isHeld && shownPosition > initialPosition + 1_000 &&
                 (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 3) {
                 sustained = true
                 HerrinPlaybackDiagnosticJournal.record("MEDIA3", "SUSTAINED_PLAYBACK", "POSITION_MS=${shownPosition.coerceAtMost(99999)}", media.diagnosticSessionId)
@@ -460,6 +467,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
             if (tick % 10 == 0 && sustained && player.isPlaying && !remoteHoldSeek.isHeld) {
                 RuntimeDiagnostics.record("PLAYBACK", "RENDER_PROGRESS",
                     "POSITION_MS" to shownPosition,
+                    "BUFFERED_MS" to player.totalBufferedDuration,
                     "VIDEO_FRAMES" to (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0).toLong(),
                     "AUDIO_BUFFERS" to ((player as? androidx.media3.exoplayer.ExoPlayer)?.audioDecoderCounters?.renderedOutputBufferCount ?: 0).toLong(),
                     session = media.diagnosticSessionId)

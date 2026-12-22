@@ -60,6 +60,36 @@ class MatroskaInterleaveTest {
         assertFalse(progress.takeExtension(0, 500 * mib))
     }
 
+    @Test fun twoLargeGroupsKeepEnoughAudioForTheNextMinuteWithoutInventingFrames() {
+        val clock = MatroskaReadAhead()
+        val sec = 1_000_000L
+        clock.start(0, 7200 * sec, C.TIME_UNSET, 0)
+        clock.video(1_000_000)
+        assertEquals(C.TIME_UNSET, clock.limitUs)
+        clock.audio(3 * sec, 0)
+        assertEquals(4 * sec, clock.limitUs)
+        clock.audio(159 * sec, 0)
+        assertEquals(85 * sec, clock.limitUs)
+        // Reproduce the second 66 s group transfer on Vidda.
+        repeat(660) { clock.video((it + 1L) * 100_000_000L) }
+        assertEquals(151 * sec, clock.limitUs)
+        clock.audio(160 * sec, 66_000_000_000L)
+        assertEquals(151 * sec, clock.limitUs)
+        clock.video(166_000_000_000L)
+        assertEquals(151_250_000L, clock.limitUs)
+        repeat(120) { clock.video(166_000_000_000L + (it + 1L) * 100_000_000L) }
+        assertEquals(161 * sec, clock.limitUs)
+        clock.audio(7199 * sec, 200_000_000_000L)
+        assertTrue(clock.limitUs >= 7199 * sec)
+        clock.reset()
+        assertFalse(clock.active)
+        assertEquals(C.TIME_UNSET, clock.limitUs)
+        clock.start(539 * sec, 7200 * sec, 491 * sec, 0)
+        assertEquals(492 * sec, clock.limitUs)
+        clock.audio(588 * sec, 0)
+        assertEquals(551 * sec, clock.limitUs)
+    }
+
     @Test fun realAudioClockReleasesOnlyDueVideoIncludingLacesAndRingWrap() {
         val dir = Files.createTempDirectory("mkv").toFile()
         val counter = java.util.concurrent.atomic.AtomicLong()

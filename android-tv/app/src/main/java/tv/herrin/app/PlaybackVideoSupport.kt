@@ -126,6 +126,11 @@ internal class PlaybackVideoExtractors(
 
             override fun init(output: ExtractorOutput) {
                 super.init(object : ForwardingExtractorOutput(output) {
+                    override fun seekMap(seekMap: SeekMap) {
+                        interleave?.durationUs = seekMap.durationUs
+                        super.seekMap(seekMap)
+                    }
+
                     override fun track(id: Int, type: Int): TrackOutput {
                         val target = super.track(id,type)
                         if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_AUDIO) return target

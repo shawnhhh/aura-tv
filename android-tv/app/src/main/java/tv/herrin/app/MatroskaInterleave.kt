@@ -23,7 +23,7 @@ import java.util.ArrayDeque
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal class MatroskaInterleave(
     private val directory: () -> File,
-    private val capacity: Long = 512L * 1024 * 1024,
+    private val capacity: Long = 896L * 1024 * 1024,
     private val progress: java.util.concurrent.atomic.AtomicLong? = null,
     private val report: (String, Long, Long) -> Unit = { _, _, _ -> }
 ) {
@@ -33,6 +33,8 @@ internal class MatroskaInterleave(
     private var video: TrackOutput? = null
     private var startUs = C.TIME_UNSET
     private var audioUs = C.TIME_UNSET
+    private val ahead = MatroskaReadAhead()
+    var durationUs: Long = C.TIME_UNSET
     private var written = 0L
     private var consumed = 0L
     private var file: RandomAccessFile? = null
@@ -87,12 +89,24 @@ internal class MatroskaInterleave(
                     if (pending.size >= 12_000) throw IOException("Matroska frame limit")
                     pending.addLast(Frame(timeUs, flags, size, offset, written))
                     if (size > 0) progress?.addAndGet(size.toLong())
+                    if (ahead.active) {
+                        ahead.video(System.nanoTime())
+                        drain(false)
+                    } else if (written - consumed >= 96L * 1024 * 1024 && durationUs > 0L &&
+                        timeUs - maxOf(startUs, audioUs) >= 30_000_000L) {
+                        // This file has genuinely long groups. Keep enough audio
+                        // in the player to read the next one before the last
+                        // playable frame, even on a low-memory TV.
+                        ahead.start(startUs, durationUs, audioUs, System.nanoTime())
+                        if (reports <= 4) report("MKV_VIDEO_READ_AHEAD", timeUs, written - consumed)
+                    }
                     return
                 }
                 super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
                 if (!permitted || videoId == null || audioId == null || timeUs == C.TIME_UNSET) return
                 if (!isVideo) {
                     audioUs = maxOf(audioUs, timeUs)
+                    if (ahead.active) ahead.audio(audioUs, System.nanoTime())
                     drain(false)
                     return
                 }
@@ -160,9 +174,10 @@ internal class MatroskaInterleave(
         val input = file ?: return
         val target = checkNotNull(video)
         val before = consumed
+        val limitUs = if (ahead.active) ahead.limitUs else audioUs + 1_000_000L
         while (pending.isNotEmpty()) {
             val frame = pending.first
-            if (!eof && frame.timeUs > audioUs + 1_000_000L) break
+            if (!eof && frame.timeUs > limitUs) break
             // A corrupt timeline or truncated audio must not flush hundreds of
             // megabytes into SampleQueue in a single extractor call.
             if (frame.end - before > 32L * 1024 * 1024) throw IOException("Matroska timestamp discontinuity")
@@ -186,6 +201,7 @@ internal class MatroskaInterleave(
     }
 
     private fun closeFile() {
+        ahead.reset()
         val previous = file
         file = null
         written = 0
@@ -199,5 +215,53 @@ internal class MatroskaInterleave(
         startUs = C.TIME_UNSET
         audioUs = C.TIME_UNSET
         closeFile()
+    }
+}
+
+/**
+ * For long groups the last part of an already demuxed video stays on disk while
+ * Media3 receives the matching (much smaller) audio. This lets the same reader
+ * reach the next group early. During video-only input, release that tail at
+ * playback pace, never beyond received audio. The limit only controls delivery,
+ * never the original PTS, the player clock, or the order of samples.
+ */
+internal class MatroskaReadAhead {
+    private var durationUs = 0L
+    private var firstUs = 0L
+    private var audioUs = C.TIME_UNSET
+    private var tickNs = 0L
+    var limitUs = C.TIME_UNSET
+        private set
+    val active get() = durationUs > 0L
+
+    fun start(firstUs: Long, durationUs: Long, audioUs: Long, nowNs: Long) {
+        this.firstUs = firstUs
+        this.durationUs = durationUs
+        audio(audioUs, nowNs)
+    }
+
+    fun audio(timeUs: Long, nowNs: Long) {
+        tickNs = nowNs
+        audioUs = timeUs
+        if (timeUs == C.TIME_UNSET) return
+        // Always pass the first GOPs around a seek. Taper the reserve near
+        // the end so the final audio group empties the FIFO before EOF.
+        val reserve = minOf(75_000_000L, (durationUs - timeUs).coerceAtLeast(0) / 3)
+        val target = maxOf(firstUs + 12_000_000L, timeUs + 1_000_000L - reserve)
+        limitUs = maxOf(limitUs, minOf(timeUs + 1_000_000L, target))
+    }
+
+    fun video(nowNs: Long) {
+        if (audioUs == C.TIME_UNSET) return
+        // A long pause must not push a whole group into SampleQueue at once.
+        val step = ((nowNs - tickNs) / 1_000L).coerceIn(0L, 250_000L)
+        tickNs = nowNs
+        limitUs = minOf(audioUs + 1_000_000L, limitUs + step)
+    }
+
+    fun reset() {
+        durationUs = 0L
+        audioUs = C.TIME_UNSET
+        limitUs = C.TIME_UNSET
     }
 }
