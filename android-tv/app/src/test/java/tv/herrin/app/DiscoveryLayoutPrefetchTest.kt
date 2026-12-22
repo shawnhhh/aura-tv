@@ -35,6 +35,31 @@ class DiscoveryLayoutPrefetchTest {
         assertTrue(runCatching { batch.read(other) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun liveSpiderOffersReacquireOncePerWorkerEvenWhenEveryDetailFails() = runBlocking {
+        var searches = 0
+        var attempts = 0
+        var generation = 0
+        val node = HerrinSourceDiscovery.Node("node", "Spider", HerrinSourceType.TVBOX_SPIDER, {
+            searches++
+            (1..15).map { n ->
+                val base = offer(n.toString())
+                base.copy(sourceType = HerrinSourceType.TVBOX_SPIDER,
+                    film = base.film.copy(subtitle = generation.toString()))
+            }
+        }, { candidate ->
+            assertEquals(generation.toString(), candidate.film.subtitle)
+            attempts++
+            if (attempts == 1 || attempts == 7) generation++
+            throw SourceCandidateFailure(SourceSearchStage.DETAILS, SourceSearchOutcome.ERROR)
+        }, ownsOffer = { it.film.subtitle == generation.toString() })
+        var last = HerrinSourceDiscovery.Snapshot("",0)
+        HerrinSourceDiscovery().search("r",listOf(node),null,Mutex(),spiderConcurrency = 3) { last = it }
+        assertEquals(15, attempts)
+        assertEquals(15, last.failedDetails.size)
+        assertEquals(3, searches)
+        assertTrue(last.readyHits.isEmpty())
+    }
+
     @Test fun interruptedCatalogDoesNotMultiplyWorkerBootsOrSwallowCancellation() = runBlocking {
         var calls = 0
         val node = HerrinSourceDiscovery.Node("node", "CMS", HerrinSourceType.TVBOX_CMS, {

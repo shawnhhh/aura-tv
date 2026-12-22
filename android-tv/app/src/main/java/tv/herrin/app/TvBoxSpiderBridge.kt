@@ -75,11 +75,20 @@ internal object SpiderVodCodec {
     }
 
     fun detail(json: String, film: Film): Film {
-        val list = JSONObject(json).optJSONArray("list") ?: error("Spider 详情缺少 list")
+        val list = JSONObject(json).optJSONArray("list") ?: run {
+            RuntimeDiagnostics.record("DETAIL", "SPIDER_DETAIL_LIST_MISSING")
+            error("Spider 详情缺少 list")
+        }
         val items = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-        val item = items.firstOrNull { it.optString("vod_id") == film.spiderVodId }
+        // Listing trims boundary whitespace before signing. Apply the same
+        // normalization on the response, without changing opaque IDs or case.
+        val item = items.firstOrNull { it.optString("vod_id").trim() == film.spiderVodId }
             ?: items.singleOrNull()?.takeIf { it.optString("vod_id").isBlank() }
-            ?: error("Spider 详情未返回所选原始 vod_id")
+            ?: run {
+                RuntimeDiagnostics.record("DETAIL", if (items.isEmpty()) "SPIDER_DETAIL_EMPTY"
+                    else "SPIDER_DETAIL_ID_MISMATCH", "ROWS" to items.size.toLong())
+                error("Spider 详情未返回所选原始 vod_id")
+            }
         val flags = item.optString("vod_play_from").split("$$$").take(12)
         val episodes = linkedMapOf<Int, MutableList<PlaybackLine>>()
         val episodeTitles = linkedMapOf<Int, String>()
@@ -1082,7 +1091,24 @@ internal class TvBoxSpiderWorker(private val context: Context) {
             // the signed detail, before the first playerContent call.
             val local = activeNativeProxy?.ownedMedia as? SpiderOwnedMedia
             val site = requireNotNull(activeSiteKey)
-            fun detail() = owner.sign(SpiderVodCodec.detail(spider.detailContent(listOf(vodId)), film))
+            fun detail(): Film {
+                val raw = try {
+                    spider.detailContent(listOf(vodId))
+                } catch (e: Exception) {
+                    RuntimeDiagnostics.record("DETAIL", "SPIDER_DETAIL_CALL_FAILED", identity = site)
+                    throw e
+                }
+                if (raw.isNullOrBlank()) {
+                    RuntimeDiagnostics.record("DETAIL", "SPIDER_DETAIL_NO_BODY", identity = site)
+                    error("Spider 详情未返回内容")
+                }
+                return try {
+                    owner.sign(SpiderVodCodec.detail(raw, film))
+                } catch (e: org.json.JSONException) {
+                    RuntimeDiagnostics.record("DETAIL", "SPIDER_DETAIL_INVALID_JSON", identity = site)
+                    throw e
+                }
+            }
             (if (local == null) detail() else local.capture(site, ::detail)).also {
                 SpiderStartupTrace.mark(context, SpiderStartupTrace.Stage.READY)
             }

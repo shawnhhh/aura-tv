@@ -1686,9 +1686,14 @@ private fun Herrin(startup: StartupPresentation) {
             val detailStarted = System.nanoTime()
             var detailStage = SourceSearchStage.DETAILS
             var detailOutcome = SourceSearchOutcome.TIMEOUT
+            // An explicit Spider click can queue behind a worker restart. Keep
+            // one second for publishing the result before the existing UI limit.
+            val preparingSpider = hit.node.type == HerrinSourceType.TVBOX_SPIDER &&
+                tmdbState.hasDiscoveryPlay(targetFilmId, hit.key, detailTicket)
+            val detailBudget = if (preparingSpider) PLAY_INTENT_DEADLINE_MS - 1_000L else 15_000L
             val loaded = withContext(Dispatchers.IO + SpiderSearchAuthority(consent)) {
                 try {
-                    withTimeoutOrNull(15_000) {
+                    withTimeoutOrNull(detailBudget) {
                         if (hit.node.type == HerrinSourceType.TVBOX_SPIDER) {
                             tmdbState.discoverySpiderLock.lock()
                             try {

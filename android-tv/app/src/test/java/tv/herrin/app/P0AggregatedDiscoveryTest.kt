@@ -179,6 +179,9 @@ class P0AggregatedDiscoveryTest {
         assertTrue(runCatching{SpiderVodCodec.detail(response,original)}.isFailure)
         val right="""{"list":[{"vod_id":"other"},{"vod_id":"opaque-7","vod_play_from":"right","vod_play_url":"集${'$'}right-id"}]}"""
         assertEquals("right-id",SpiderVodCodec.detail(right,original).playbackEpisodes.single().lines.single().uri)
+        val padded = right.replace("opaque-7", "  opaque-7 ")
+        assertEquals("right-id",SpiderVodCodec.detail(padded,original).playbackEpisodes.single().lines.single().uri)
+        assertTrue(runCatching { SpiderVodCodec.detail(right.replace("opaque-7", "Opaque-7"), original) }.isFailure)
     }
     @Test fun authorizationAndRateLimitKeepTheirActualStageAndErrorCode() = runBlocking {
         val events=mutableListOf<SourceSearchEvent>()

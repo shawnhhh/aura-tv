@@ -23,6 +23,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -122,7 +124,11 @@ internal object FongMiExoPlayerFactory {
             if (settings.preferAac) setPreferredAudioMimeType("audio/mp4a-latm")
         }.build())
         val buffer = settings.bufferMultiplier
+        // Use the same allocator as Media3's builder. Observe it out of band:
+        // Kotlin interface delegation skips Java default LoadControl methods.
+        val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
         val loadControl = DefaultLoadControl.Builder()
+            .setAllocator(allocator)
             .setBufferDurationsMsForStreaming(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS * buffer,
                 DefaultLoadControl.DEFAULT_MAX_BUFFER_MS * buffer,
@@ -136,22 +142,22 @@ internal object FongMiExoPlayerFactory {
             .build()
         return ExoPlayer.Builder(appContext, renderers)
             .setTrackSelector(selector)
-            .setLoadControl(object : androidx.media3.exoplayer.LoadControl by loadControl {
-                private var reported = false
-                override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
-                    val loading = loadControl.shouldContinueLoading(parameters)
-                    if (!loading && !reported && parameters.bufferedDurationUs < 500_000L) {
-                        reported = true
-                        RuntimeDiagnostics.record("PLAYBACK", "BUFFER_LIMIT",
-                            "ALLOCATED" to loadControl.getAllocator(parameters.playerId).totalBytesAllocated.toLong(),
-                            "BUFFERED_US" to parameters.bufferedDurationUs, session = media.diagnosticSessionId)
-                    }
-                    return loading
-                }
-            })
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory(appContext, media))
             .build().apply {
                 addAnalyticsListener(decoders)
+                addAnalyticsListener(object : AnalyticsListener {
+                    private var reports = 0
+                    override fun onIsLoadingChanged(eventTime: AnalyticsListener.EventTime, isLoading: Boolean) {
+                        if (isLoading || reports >= 3 || eventTime.totalBufferedDurationMs >= 500L) return
+                        val allocated = allocator.totalBytesAllocated
+                        if (allocated == 0) return
+                        reports++
+                        RuntimeDiagnostics.record("PLAYBACK", "SHORT_BUFFER_LOAD_STOP",
+                            "ALLOCATED" to allocated.toLong(), "BUFFERED_MS" to eventTime.totalBufferedDurationMs,
+                            session = media.diagnosticSessionId)
+                    }
+                })
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
                 setHandleAudioBecomingNoisy(true)
                 playWhenReady = true

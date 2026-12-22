@@ -115,7 +115,9 @@ internal object HerrinDiscoveryNodes {
                                 SourceSearchOutcome.ERROR,workerLost = result.workerLost)
                         }
                     }
-                }, site = site, config = config, identity = identity, cacheFingerprint = fingerprint(nodeId, site, allowHttp, identity))
+                }, site = site, config = config, identity = identity,
+                cacheFingerprint = fingerprint(nodeId, site, allowHttp, identity),
+                ownsOffer = { bridge.configurationTicket() == consent && bridge.isApprovedSourceFilm(it.film) })
         }
         return nodes.distinctBy { it.id }
     }

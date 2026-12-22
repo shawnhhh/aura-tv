@@ -1001,6 +1001,7 @@ internal class TvBoxSpiderBridge(context: Context) {
             }
             if (canRunConcurrently) {
                 return concurrentSearchSlots.withPermit {
+                    SpiderDiscoveryTurn.beforeRequest()
                     if (!sourceSession.isCurrent(invocation))
                         return@withPermit SpiderResult.Failure("Spider 会话已结束或变化，已取消操作")
                     sendRequest(operation, payload, invocation, cooperativeCancel = true)
@@ -1011,6 +1012,9 @@ internal class TvBoxSpiderBridge(context: Context) {
         // An explicit close/source change must retire queued work as well.
         val startExplicitBrowse = explicitBrowseEpoch.get()
         return requests.withLock {
+            // Another operation may have held this queue since before the click.
+            // Yield before changing epochs or submitting any background IPC.
+            SpiderDiscoveryTurn.beforeRequest()
             val authority=kotlinx.coroutines.currentCoroutineContext()[SpiderSearchAuthority]
             if(authority!=null &&authority.configuration!=configurationEpoch.get())
                 return@withLock SpiderResult.Failure("来源配置已改变，已取消旧检索")

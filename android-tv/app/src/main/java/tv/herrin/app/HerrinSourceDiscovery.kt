@@ -29,7 +29,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val identity: HerrinFilmIdentity? = null,
         /** Personal adapter already returns the entire matched file playlist. */
         val bundledPersonalLayout: Boolean = false,
-        val cacheFingerprint: String = SourceHealthIndex.digest(id)
+        val cacheFingerprint: String = SourceHealthIndex.digest(id),
+        /** A live Spider proof can expire between the primary and secondary layouts. */
+        val ownsOffer: ((HerrinSourceMovie) -> Boolean)? = null
     )
     data class EpisodeLayout(val number: Int, val title: String, val lines: List<Pair<String,String>>,
         val lineEpisodeTitles: Map<String, String> = emptyMap())
@@ -67,7 +69,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             return ArtworkTitle.normalize(savedTitle) == ArtworkTitle.normalize(normalizedFresh)
         }
         suspend fun loadDetails(catalog: RestoredCatalog? = null): Detail? {
-            if (!restored) return node.details(movie)
+            if (!restored && (catalog == null || node.ownsOffer?.invoke(movie) != false))
+                return node.details(movie)
             val current = (catalog?.read(node) ?: node.search()).firstOrNull {
                 providerReference(it.film) == reference && node.identity?.let { identity ->
                     HerrinSourceRelevance.classify(identity, it) == SourceRelevance.CONFIRMED
@@ -86,7 +89,14 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         suspend fun read(node: Node): List<HerrinSourceMovie> {
             require(node === owner)
             failed?.let { throw it }
-            return offers ?: try {
+            offers?.let { cached ->
+                // Each Spider catalog came from a single signed search. If the
+                // worker has since changed, rebind once for this generation.
+                // The detail callback still checks each selected film itself.
+                if (cached.isEmpty() || node.ownsOffer?.invoke(cached.first()) != false) return cached
+                offers = null
+            }
+            return try {
                 node.search().also { offers = it }
             } catch (error: SourceCandidateFailure) {
                 failed = error
@@ -413,7 +423,8 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                     // For Spider sites, wait until all primary site searches (and their #1 hit)
                     // have been swept before loading extra secondary hit details so one chatty
                     // site never starves unsearched nodes.
-                    val catalog = if (candidates.any { it.restored }) RestoredCatalog(node) else null
+                    val catalog = if (node.ownsOffer != null || candidates.any { it.restored })
+                        RestoredCatalog(node) else null
                     var firstPending = true
                     for (hit in candidates) {
                         if (hit.key in snapshot.detailed || !queued.add(hit.key)) continue
