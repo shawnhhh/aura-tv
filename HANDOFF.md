@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-23 · 用户已暂停功能开发，由 Google Antigravity / Gemini 接手。请从[本次完整交接](android-tv/docs/device-testing/HANDOFF-ANTIGRAVITY-20261223.md)恢复。应用源码最后提交为 `fdea469c`。唯一未提交的应用改动在 `Profile5Renderer.kt`，已保留。19.47 GB 已长测通过，19.95 GB 已自动出画但仍会缓冲，尚未验收。最新真机与 CI 状态以本次交接为准。
+
 > 2026-12-22 · B10-08。f7071bf4 的 19.47 GB 在 Vidda 实测连续 744.372 秒无再缓冲。下一步同签名验证包复测嘟嘟无限2 第 7 张 19.95 GB，检查 DV5_SDR_PRESENTED、实际音视频增量及颜色。TCL 未连接。
 
 > 2026-12-22 · B10-07。9b2f5757 片头不再 OOM，下一组音频到达前停顿 51.181 秒。增加长分组提前读取及回退采样修正。继续同签名 .vidda 复验 19.47 GB，另测 19.95 GB 的 DV5 与 2.90 GB 对照。
