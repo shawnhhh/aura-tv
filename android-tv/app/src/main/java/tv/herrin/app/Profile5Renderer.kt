@@ -32,7 +32,27 @@ internal class Profile5Renderer(
     private val events: Handler, private val listener: VideoRendererEventListener, dropped: Int,
     private val session: String?
 ) : MediaCodecVideoRenderer(app, selector, joiningMs, fallback, events,
-    object : VideoRendererEventListener by listener {
+    object : VideoRendererEventListener {
+        // Java default methods are not forwarded by Kotlin interface delegation.
+        override fun onVideoEnabled(counters: androidx.media3.exoplayer.DecoderCounters) =
+            listener.onVideoEnabled(counters)
+        override fun onVideoDisabled(counters: androidx.media3.exoplayer.DecoderCounters) =
+            listener.onVideoDisabled(counters)
+        override fun onVideoDecoderInitialized(name: String, startedMs: Long, elapsedMs: Long) =
+            listener.onVideoDecoderInitialized(name, startedMs, elapsedMs)
+        override fun onVideoDecoderReleased(name: String) = listener.onVideoDecoderReleased(name)
+        override fun onVideoInputFormatChanged(format: Format, reuse: androidx.media3.exoplayer.DecoderReuseEvaluation?) =
+            listener.onVideoInputFormatChanged(format, reuse)
+        override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) =
+            listener.onVideoSizeChanged(size)
+        override fun onDroppedFrames(count: Int, elapsedMs: Long) =
+            listener.onDroppedFrames(count, elapsedMs)
+        override fun onVideoFrameProcessingOffset(totalUs: Long, count: Int) =
+            listener.onVideoFrameProcessingOffset(totalUs, count)
+        override fun onVideoCodecError(error: Exception) = listener.onVideoCodecError(error)
+        override fun onVideoCodecParametersChanged(parameters: androidx.media3.exoplayer.CodecParameters) =
+            listener.onVideoCodecParametersChanged(parameters)
+
         // The codec writes to a private SurfaceTexture. Notify PlayerView only
         // when EGL has swapped the actual output Surface.
         override fun onRenderedFirstFrame(output: Any, renderTimeMs: Long) = Unit

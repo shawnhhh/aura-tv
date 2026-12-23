@@ -40,7 +40,9 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
         val relevance: SourceRelevance = SourceRelevance.CONFIRMED,
         val reference: String = providerReference(movie.film),
         val restored: Boolean = false,
-        val previousLayout: Boolean = false) {
+        val previousLayout: Boolean = false,
+        val titleSeason: Int? = SeasonEpisodes.extractTitleSeason(movie.film.title),
+        val yearHint: Int? = movie.film.year.toIntOrNull()) {
         fun previewEpisodes(): List<PlaybackEpisode> = episodes.map { episode ->
             PlaybackEpisode(episode.number, episode.title, episode.lines.map { (id, title) ->
                 PlaybackLine(id, title, "", episodeTitle = episode.lineEpisodeTitles[id])
@@ -257,10 +259,11 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
             val saved = entry.hits.map { hit ->
                 val film = Film("restored-" + hit.ref, identity.names.firstOrNull().orEmpty(), "",
                     if (identity.mediaType == "movie") "电影" else "剧集",
-                    identity.year?.toString().orEmpty(), "", R.drawable.photofilm_orbit)
+                    (hit.yearHint ?: identity.year)?.toString().orEmpty(), "", R.drawable.photofilm_orbit)
                 Hit(node.id + ":" + hit.ref, node, HerrinSourceMovie(node.id, node.type, film,
                     identity.mediaType, season = identity.season, episode = identity.episode), hit.layout,
-                    reference = hit.ref, restored = true, previousLayout = hit.layout.isNotEmpty())
+                    reference = hit.ref, restored = true, previousLayout = hit.layout.isNotEmpty(),
+                    titleSeason = hit.seasonHint, yearHint = hit.yearHint)
             }
             val complete = saved.zip(entry.hits).filter { (_, hit) -> hit.done && (!hit.failed || fresh) }.map { it.first.key }
             val failed = saved.zip(entry.hits).filter { (_, hit) -> hit.failed && hit.layout.isEmpty() && fresh }.map { it.first.key }

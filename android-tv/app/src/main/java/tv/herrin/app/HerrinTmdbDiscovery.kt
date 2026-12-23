@@ -278,8 +278,11 @@ internal class HerrinTmdbDiscovery(
             ?: obj.optString("imdb_id").takeIf {
                 it.matches(Regex("""tt\d{7,10}"""))
             }
+        val numericId = obj.optInt("id", 0).takeIf { it > 0 }
         return film.copy(
             imdbId = imdbId ?: film.imdbId,
+            metadataSource = "TMDB",
+            tmdbTvId = if (type == "tv") (numericId ?: film.tmdbTvId) else film.tmdbTvId,
             artworkUrl = obj.optString("poster_path").takeIf(safePoster::matches)
                 ?.let { "https://image.tmdb.org/t/p/w780$it" } ?: film.artworkUrl,
             backdropUrl = obj.optString("backdrop_path").takeIf(safePoster::matches)

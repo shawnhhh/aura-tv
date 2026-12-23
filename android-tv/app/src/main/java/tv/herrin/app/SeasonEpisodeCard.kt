@@ -43,14 +43,15 @@ internal fun SeasonEpisodeCard(
     modifier: Modifier = Modifier,
     onFocus: () -> Unit = {},
     backdrop: String? = null,
+    retryKey: Int = 0,
     onClick: () -> Unit
-) = PlaybackOptionCard(entry.displayTitle, metadata, backdrop, position, selected, reduced, modifier, onFocus, onClick)
+) = PlaybackOptionCard(entry.displayTitle, metadata, backdrop, position, selected, reduced, modifier, onFocus, retryKey, onClick)
 
 @Composable
 internal fun PlaybackOptionCard(
     title: String, metadata: TmdbEpisodeDisplay?, backdrop: String?, position: WatchPosition?,
     selected: Boolean, reduced: Boolean, modifier: Modifier = Modifier,
-    onFocus: () -> Unit = {}, onClick: () -> Unit
+    onFocus: () -> Unit = {}, retryKey: Int = 0, onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val still = metadata?.stillUrl ?: backdrop
@@ -66,17 +67,27 @@ internal fun PlaybackOptionCard(
             AuthorizedPosterCache(context).peekMemory(it, viewport = viewport)
         })
     }
-    LaunchedEffect(still, backdrop, viewport) {
+    LaunchedEffect(still, backdrop, viewport, retryKey) {
         if (still == null) { image = null; return@LaunchedEffect }
         val cache = AuthorizedPosterCache(context)
         cache.peekMemory(still, viewport = viewport)?.let {
             image = it
             return@LaunchedEffect
         }
-        val loaded = withContext(Dispatchers.IO) {
-            val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val task = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val cancelled = { task?.isActive == false }
+        // Fast disk-cache hit first so warmed episode stills paint without waiting behind network slots.
+        val diskHit = withContext(Dispatchers.IO) {
             kotlinx.coroutines.runInterruptible {
-                val cancelled = { task?.isActive == false }
+                cache.load(still, cancelled = cancelled, allowNetwork = false, viewport = viewport)
+            }
+        }
+        if (diskHit != null) {
+            image = diskHit
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.runInterruptible {
                 cache.load(still, cancelled = cancelled, viewport = viewport)
                     ?: backdrop?.takeIf { it != still && !cancelled() }
                         ?.let { cache.load(it, cancelled = cancelled, viewport = viewport) }

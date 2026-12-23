@@ -137,16 +137,34 @@ internal class PlaybackVideoExtractors(
                         val observed = object : ForwardingTrackOutput(target) {
                             private var count = 0
                             private var clear = false
+                            private var totalBytes = 0L
+                            private var progressReports = 0
+                            private var lastProgressNs = 0L
+                            private val isMkv = if (targetExtractor is MatroskaExtractor) 1L else 0L
 
                             override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int,
                                                         cryptoData: TrackOutput.CryptoData?) {
                                 super.sampleMetadata(timeUs, flags, size, offset, cryptoData)
                                 if (!clear || cryptoData != null) return
-                                if (count >= 64) return
-                                when (++count) {
-                                    1, 16, 64 -> RuntimeDiagnostics.record("PLAYBACK", "TRACK_START_SAMPLE",
-                                        "TYPE" to type.toLong(), "TRACK" to id.toLong(), "COUNT" to count.toLong(),
-                                        "TIME_US" to timeUs, "BYTES" to size.toLong(), session = session)
+                                if (size > 0) totalBytes += size.toLong()
+                                val currentCount = ++count
+                                if (currentCount <= 64) {
+                                    when (currentCount) {
+                                        1, 16, 64 -> RuntimeDiagnostics.record("PLAYBACK", "TRACK_START_SAMPLE",
+                                            "TYPE" to type.toLong(), "TRACK" to id.toLong(), "COUNT" to currentCount.toLong(),
+                                            "TIME_US" to timeUs, "BYTES" to size.toLong(), session = session)
+                                    }
+                                    if (currentCount == 64) lastProgressNs = System.nanoTime()
+                                } else if (progressReports < 48) {
+                                    val nowNs = System.nanoTime()
+                                    if (nowNs - lastProgressNs >= 2_500_000_000L) {
+                                        lastProgressNs = nowNs
+                                        progressReports++
+                                        RuntimeDiagnostics.record("PLAYBACK", "TRACK_PROGRESS",
+                                            "TYPE" to type.toLong(), "TRACK" to id.toLong(),
+                                            "COUNT" to currentCount.toLong(), "TIME_US" to timeUs,
+                                            "TOTAL_BYTES" to totalBytes, "MKV" to isMkv, session = session)
+                                    }
                                 }
                             }
 

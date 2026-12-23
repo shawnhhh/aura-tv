@@ -1078,7 +1078,13 @@ private fun Herrin(startup: StartupPresentation) {
                     if (runSpiderAfterApply) persistAppliedRuntime(tvBoxConfigOrigin, jarSpec)
                     vodImportFeedback = "加载中…"
                     tvBoxStatus = "正在尝试 Spider ${site.name}（${candidateIndex + 1}/${candidates.size}）…"
-                    val result = withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                    var result = withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                    if (result is SpiderResult.Failure &&
+                        ("Spider 会话已关闭" in result.message || "Spider 服务已断开" in result.message || result.workerLost) &&
+                        !TvBoxAutoScanPolicy.isSpiderProcessCrash(result.message)) {
+                        delay(250L)
+                        result = withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                    }
                     when (result) {
                         is SpiderResult.Failure -> {
                             spiderFailure = result.message
@@ -2131,7 +2137,15 @@ private fun Herrin(startup: StartupPresentation) {
                                     (snapshot.outcomes[it.id] in setOf(null, HerrinSourceDiscovery.Outcome.SEARCHING) ||
                                         snapshot.outcomes[it.id] == HerrinSourceDiscovery.Outcome.FOUND &&
                                         snapshot.hits.any { hit -> hit.node.id == it.id && hit.key !in snapshot.detailed }) }
-                                val first = if (indexedFallback != null) null else local ?: selectable.firstOrNull()?.takeUnless {
+                                val firstExternalNode = selectable.firstOrNull { !it.node.bundledPersonalLayout }?.node?.id
+                                val firstExternal = firstExternalNode?.let { nodeId ->
+                                    NodeSeasonProjection.preferredInitialHit(
+                                        selectable.filter { it.node.id == nodeId },
+                                        DetailPlaybackSelection.isMovie(tmdbFilm),
+                                        tmdbFilm.year.take(4).toIntOrNull()
+                                    )
+                                } ?: selectable.firstOrNull()
+                                val first = if (indexedFallback != null) null else local ?: firstExternal?.takeUnless {
                                     awaitingLocal || alreadyOwnedCms != null || selection != null && snapshot.expanding
                                 }
                                 (restored ?: first)?.let { ready ->
@@ -2162,6 +2176,14 @@ private fun Herrin(startup: StartupPresentation) {
                                         identity = ready.key)
                                     DetailPlaybackSelection.route(previewEpisodes, episode, line)?.coordinate?.let {
                                         detailSelectedSeason = it.season
+                                    } ?: run {
+                                        val nodeHits = snapshot.readyHits.filter { it.node.id == ready.node.id }
+                                        val plan = NodeSeasonProjection.build(
+                                            nodeHits, ready.key,
+                                            DetailPlaybackSelection.isMovie(tmdbFilm),
+                                            tmdbFilm.year.take(4).toIntOrNull()
+                                        )
+                                        detailSelectedSeason = plan.activeHitSeason
                                     }
                                     if (screen == "play-intent" || tmdbState.resumeSourceFilm == targetId) {
                                         tmdbState.discoverySelection = targetId to ready.key
@@ -3129,9 +3151,37 @@ private fun Herrin(startup: StartupPresentation) {
     val detailEpisodes = remember(projectedEpisodes, detailLine, personalDetail) {
         if (personalDetail) projectedEpisodes else detailLine?.let { projectedEpisodes.episodesOnLine(it) } ?: projectedEpisodes
     }
-    val seasonLayout = remember(film.id, film.indexedTmdbKey, film.category, detailEpisodes, personalDetail) {
-        if (DetailPlaybackSelection.isMovie(film)) null else SeasonEpisodes.fromFilm(film.copy(playbackEpisodes = detailEpisodes),
-            allowSingleSeason = personalDetail, includeUnmapped = true)
+    val activeNodeHits = remember(sourceLayout?.hits, sourceLayout?.selectableNodeIds, readyHit?.node?.id) {
+        val nodeId = readyHit?.node?.id ?: return@remember emptyList()
+        sourceLayout?.readyHits?.filter { it.node.id == nodeId }.orEmpty()
+    }
+    val nodeSeasonPlan = remember(activeNodeHits, readyHit?.key, film.id, film.year, personalDetail) {
+        if (personalDetail) NodeSeasonPlan(emptyList(), null, emptyMap())
+        else NodeSeasonProjection.build(
+            activeNodeHits, readyHit?.key,
+            DetailPlaybackSelection.isMovie(film),
+            film.year.take(4).toIntOrNull()
+        )
+    }
+    val seasonLayout = remember(film.id, film.indexedTmdbKey, film.category, detailEpisodes, personalDetail, nodeSeasonPlan) {
+        if (DetailPlaybackSelection.isMovie(film)) null else {
+            val activeSingle = SeasonEpisodes.fromFilm(
+                film.copy(playbackEpisodes = detailEpisodes),
+                allowSingleSeason = personalDetail || nodeSeasonPlan.activeHitSeason != null,
+                includeUnmapped = true,
+                defaultSeason = nodeSeasonPlan.activeHitSeason
+            )
+            if (nodeSeasonPlan.hasMultiHitSeasons) {
+                val activeSeasonNum = nodeSeasonPlan.activeHitSeason ?: -1
+                val activeEntries = activeSingle?.sections?.firstOrNull { it.number == activeSeasonNum }?.episodes
+                    ?: activeSingle?.sections?.firstOrNull()?.episodes
+                    ?: detailEpisodes.map { SeasonEpisode(activeSeasonNum, it.number, it, it.lines) }
+                SeasonLayout(nodeSeasonPlan.tabs.map { tab ->
+                    if (tab.season == activeSeasonNum) SeasonSection(tab.season, activeEntries)
+                    else SeasonSection(tab.season, emptyList())
+                })
+            } else activeSingle
+        }
     }
     val groupLayout = remember(showGroup) { showGroup?.let(GroupSeasonIndex::from) }
     val unmappedGroupMembers = showGroup?.members?.filter { member ->
@@ -3171,7 +3221,9 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val seasonResume = seasonResumeState.value
     val detailSeason = seasonLayout?.sections?.firstOrNull {
-        it.number == detailSelectedSeason
+        it.number == detailSelectedSeason && (it.episodes.isNotEmpty() || !nodeSeasonPlan.hasMultiHitSeasons)
+    } ?: nodeSeasonPlan.activeHitSeason?.let { activeNum ->
+        seasonLayout?.sections?.firstOrNull { it.number == activeNum }
     } ?: seasonLayout?.sections?.firstOrNull {
         it.number == seasonResume?.entry?.season
     } ?: seasonLayout?.sections?.firstOrNull()
@@ -3191,24 +3243,38 @@ private fun Herrin(startup: StartupPresentation) {
     }
     val detailSeasonRowState = remember(film.id) { LazyListState() }
     val tmdbArtworkDir = remember(context) { java.io.File(context.cacheDir, "tmdb-artwork") }
-    var seasonOfficialEpisodes by remember(film.id, film.tmdbTvId, detailSeason?.number, metadataToken) {
-        val pre = if (film.metadataSource == "TMDB")
-            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, film.tmdbTvId, detailSeason?.number, metadataToken, indexedSpecials = personalDetail)
+    val effectiveSeasonTvId = remember(film.id, film.tmdbTvId, film.indexedTmdbKey, indexedOrigin?.tmdbTvId) {
+        film.tmdbTvId ?: indexedOrigin?.tmdbTvId
+            ?: Regex("^tmdb-tv-(\\d+)$").matchEntire(film.indexedTmdbKey ?: film.id)?.groupValues?.get(1)?.toIntOrNull()
+    }
+    val hasOfficialSeasonMetadata = film.metadataSource == "TMDB" || effectiveSeasonTvId != null
+    var seasonOfficialEpisodes by remember(film.id, effectiveSeasonTvId, hasOfficialSeasonMetadata, detailSeason?.number, personalDetail, metadataToken) {
+        val pre = if (hasOfficialSeasonMetadata)
+            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, effectiveSeasonTvId, detailSeason?.number, metadataToken, indexedSpecials = personalDetail)
         else null
         mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(pre.orEmpty())
     }
-    LaunchedEffect(film.id, film.tmdbTvId, detailSeason?.number, metadataToken) {
+    LaunchedEffect(screen, film.id, effectiveSeasonTvId, hasOfficialSeasonMetadata, detailSeason?.number, personalDetail, metadataToken, tmdbNetworkEpoch) {
         val seasonNumber = detailSeason?.number
-        seasonOfficialEpisodes = if (film.metadataSource == "TMDB" &&
-            film.tmdbTvId != null && seasonNumber != null && metadataToken.isNotBlank()) {
-            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, film.tmdbTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
+        seasonOfficialEpisodes = if (screen == "detail" && hasOfficialSeasonMetadata &&
+            effectiveSeasonTvId != null && seasonNumber != null && metadataToken.isNotBlank()) {
+            TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, effectiveSeasonTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
                 ?: kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
                     TmdbSeasonEpisodes(tmdbArtworkDir, NetworkArtworkFetcher)
-                        .lookup(film.tmdbTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
+                        .lookup(effectiveSeasonTvId, seasonNumber, metadataToken, indexedSpecials = personalDetail)
                 }
         } else emptyMap()
     }
-    EpisodeStillPreloader(active = screen == "detail", episodes = seasonOfficialEpisodes, backdrop = film.backdropUrl)
+    EpisodeStillPreloader(
+        active = screen == "detail",
+        episodes = seasonOfficialEpisodes,
+        backdrop = film.backdropUrl,
+        tvId = effectiveSeasonTvId,
+        activeSeason = detailSeason?.number,
+        availableSeasons = remember(seasonLayout) { seasonLayout?.sections?.map { it.number }.orEmpty() },
+        metadataToken = metadataToken,
+        indexedSpecials = personalDetail
+    )
     var groupOfficialEpisodes by remember(showGroup?.key, showGroup?.tmdbTvId, groupSection?.number, metadataToken) {
         val pre = TmdbSeasonEpisodes.peekMemory(tmdbArtworkDir, showGroup?.tmdbTvId, groupSection?.number, metadataToken)
         mutableStateOf<Map<Int, TmdbEpisodeDisplay>>(pre.orEmpty())
@@ -3276,9 +3342,15 @@ private fun Herrin(startup: StartupPresentation) {
         else if (detailEpisodes.isNotEmpty() || providerFilms == null && !film.id.startsWith("tmdb-"))
             moveDetailFocus("detail-current-episode", true)
     }
-    val selectedSourceLineFocus = sourceLayout?.routes?.filter { it.nodeId == readyHit?.node?.id }
-        ?.indexOfFirst { it.hitKey == readyHit?.key && it.lineId == detailLine }
-        ?.takeIf { it >= 0 }?.let { if (it == 0) "detail-first-line" else "detail-line-$it" }
+    val selectedSourceLineFocus = readyHit?.let { currentHit ->
+        sourceLayout?.routes?.filter { route ->
+            route.nodeId == currentHit.node.id && (
+                !nodeSeasonPlan.hasMultiHitSeasons ||
+                    nodeSeasonPlan.hitSeasons[route.hitKey] == nodeSeasonPlan.activeHitSeason
+                )
+        }?.indexOfFirst { it.hitKey == currentHit.key && it.lineId == detailLine }
+            ?.takeIf { it >= 0 }?.let { if (it == 0) "detail-first-line" else "detail-line-$it" }
+    }
     LaunchedEffect(screen, film.id) { detailFocusJob[0]?.cancel(); if (screen == "detail") lastDetailLineFocus = "detail-first-line" }
     fun returnDetailLine(): Boolean = moveDetailFocus(
         if (personalDetail && personalVersions.size < 2) "detail-source-node" else selectedSourceLineFocus ?: lastDetailLineFocus, false)
@@ -3536,8 +3608,10 @@ private fun Herrin(startup: StartupPresentation) {
             val canonical = item.indexedTmdbKey
             if (canonical != null) {
                 val metadata = item.copy(id = canonical, playbackEpisodes = emptyList(), subtitle = "")
-                tmdbState.tmdbResolved.putIfAbsent(canonical, metadata)
-                openMovie(metadata)
+                val existing = tmdbState.tmdbResolved[canonical]
+                tmdbState.tmdbResolved[canonical] = if (existing == null) metadata
+                    else FilmMetadataEnrichment.mergeOfficialDetails(existing, metadata)
+                openMovie(tmdbState.tmdbResolved[canonical] ?: metadata)
             } else {
                 val selection = PersonalMediaPlaybackEntry.from(item)
                 if (selection == null) personalOpenNotice = true
@@ -3584,6 +3658,38 @@ private fun Herrin(startup: StartupPresentation) {
         HerrinPlaybackDiagnosticJournal.record("LOOKUP", "PLAY_INTENT", session = playbackSelectionParent)
     }
     fun selectDetailSeason(seasonNumber: Int) {
+        val multiHitTab = nodeSeasonPlan.tabs.firstOrNull { it.season == seasonNumber }
+        if (multiHitTab != null && multiHitTab.hit.key != readyHit?.key) {
+            val targetHit = multiHitTab.hit
+            val preview = targetHit.previewEpisodes()
+            val chosenEp = preview.firstOrNull()
+            val chosenLine = chosenEp?.lines?.firstOrNull()
+            if (chosenEp != null && chosenLine != null) {
+                tmdbState.discoverySelection = null
+                tmdbState.discoverySelectionEpoch++
+                tmdbState.clearDiscoveryPlay()
+                tmdbState.discoveryRecovery = null
+                tmdbState.rejectedDiscoveryHits.clear()
+                pendingHistoryFilm = null
+                tmdbState.requestedDiscoveryHits[film.id] = targetHit.key
+                tmdbState.selectedDiscoveryNode[film.id] = targetHit.node.id
+                if (tmdbState.loadedDiscoveryHits[film.id] != targetHit.key && knownSourceLayout?.readyHit(targetHit.key) == null) {
+                    tmdbState.loadedDiscoveryHits.remove(film.id)
+                    val previous = tmdbState.tmdbResolved[film.id] ?: film
+                    tmdbState.tmdbResolved[film.id] = previous.copy(
+                        playbackEpisodes = preview, episodes = preview.size,
+                        cmsVodId = targetHit.movie.film.cmsVodId,
+                        spiderVodId = targetHit.movie.film.spiderVodId, spiderOrigin = null
+                    )
+                }
+                detailSelectedSeason = seasonNumber
+                episode = chosenEp.number
+                line = chosenLine.id
+                RuntimeDiagnostics.record("DETAIL", "USER_SEASON_SELECTED", "SEASON" to seasonNumber.toLong(),
+                    "EPISODE" to chosenEp.number.toLong(), identity = targetHit.key)
+                return
+            }
+        }
         val section = seasonLayout?.sections?.firstOrNull { it.number == seasonNumber } ?: return
         if (detailSelectedSeason == seasonNumber) return
         val entry = section.episodes.firstOrNull {
@@ -5905,6 +6011,12 @@ private fun Herrin(startup: StartupPresentation) {
                                         episode = chosen.number
                                         line = chosenLine
                                         detailSelectedSeason = route.coordinate?.season
+                                            ?: NodeSeasonProjection.build(
+                                                discovery.readyHits.filter { it.node.id == hit.node.id },
+                                                hit.key,
+                                                DetailPlaybackSelection.isMovie(film),
+                                                film.year.take(4).toIntOrNull()
+                                            ).activeHitSeason
                                 }
                                 val originalCmsPending = ownedCms != null && originalCmsLayout == null &&
                                     (cmsDetailStatus.isBlank() || cmsDetailStatus.startsWith("正在"))
@@ -5945,7 +6057,9 @@ private fun Herrin(startup: StartupPresentation) {
                                     nodeFocus = requester("detail-source-node"),
                                     onNodeFocus = { if (screen == "detail") focusId = "detail-source-node" },
                                     onNodeUp = { moveDetailFocus(if (canPlayDetail) "detail-play-cta" else "detail-favorite", false) },
-                                    onLineUp = { moveDetailFocus("detail-source-node", false) })
+                                    onLineUp = { moveDetailFocus("detail-source-node", false) },
+                                    isMovie = DetailPlaybackSelection.isMovie(film),
+                                    targetPremiereYear = film.year.take(4).toIntOrNull())
                             }
                         }
                         if (showGroup != null && screen == "detail") item {
@@ -6078,7 +6192,8 @@ private fun Herrin(startup: StartupPresentation) {
                                         onMoveToCast = ::moveToDetailCast, entryFocus = requester("detail-current-episode"),
                                         onMoveToLines = ::returnDetailLine, backdrop = film.backdropUrl,
                                         entryTabFocus = requester("detail-current-season"),
-                                        onTabFocus = { focusId = "detail-current-season" })
+                                        onTabFocus = { focusId = "detail-current-season" },
+                                        retryKey = tmdbNetworkEpoch)
                                 }
                             } else if (!film.id.startsWith("tmdb-") || detailEpisodes.isNotEmpty()) {
                                 item { Text(if (providerFilms != null && detailEpisodes.isEmpty())
@@ -6350,7 +6465,8 @@ internal fun SeasonBrowser(
     onMoveToLines: (() -> Boolean)? = null,
     backdrop: String? = null,
     entryTabFocus: FocusRequester? = null,
-    onTabFocus: () -> Unit = {}
+    onTabFocus: () -> Unit = {},
+    retryKey: Int = 0
 ) {
     val tabState = androidx.compose.foundation.lazy.rememberLazyListState()
     val tabIndex = layout.sections.indexOfFirst { it.number == active.number }.coerceAtLeast(0)
@@ -6412,7 +6528,7 @@ internal fun SeasonBrowser(
                 key = { _, entry -> "${entry.season}-${entry.number}-${entry.source.number}" }) { index, entry ->
                 SeasonEpisodeCard(entry, officialEpisodes[entry.number], history(entry),
                     selected = entry.contains(currentlyPlayingEpisode, currentlyPlayingLine),
-                    reduced = reduced, backdrop = backdrop,
+                    reduced = reduced, backdrop = backdrop, retryKey = retryKey,
                     modifier = Modifier.testTag("season-card-${entry.season}-$index")
                         .then(if (index == episodeIndex && entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier)
                         .then(card(entry.season, index).modifier())

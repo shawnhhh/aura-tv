@@ -6,7 +6,15 @@ internal object TvBoxCategories {
     fun missing(raw: String): Boolean = raw.trim().lowercase() in generic
 
     fun offerType(film: Film, requested: String): String {
-        if (!film.providerCategoryMissing) return ArtworkTitle.identify(film).mediaType ?: requested
+        if (!film.providerCategoryMissing) {
+            if (film.category == "纪录片" && requested == "tv" &&
+                (film.episodes > 1 || film.playbackEpisodes.size > 1 ||
+                    film.playbackEpisodes.isEmpty() ||
+                    HerrinFilmIdentityMatch.hasTrailingSeason(film.title))) {
+                return "tv"
+            }
+            return ArtworkTitle.identify(film).mediaType ?: requested
+        }
         if (HerrinFilmIdentityMatch.hasTrailingSeason(film.title)) return "tv"
         return requested
     }

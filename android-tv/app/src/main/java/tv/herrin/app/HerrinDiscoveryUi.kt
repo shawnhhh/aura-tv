@@ -54,7 +54,9 @@ internal fun LazyListScope.herrinDiscoveryItems(
     nodeFocus: FocusRequester? = null,
     onNodeFocus: () -> Unit = {},
     onNodeUp: () -> Boolean = { false },
-    onLineUp: () -> Boolean = { false }
+    onLineUp: () -> Boolean = { false },
+    isMovie: Boolean = false,
+    targetPremiereYear: Int? = null
 ) {
     item(key = "source-region") {
         val groups = remember(snapshot.hits, snapshot.selectableNodeIds) {
@@ -63,10 +65,26 @@ internal fun LazyListScope.herrinDiscoveryItems(
         var expanded by remember(snapshot.revision) { mutableStateOf(false) }
         val current = snapshot.readyHit(selectedHit)?.node?.id
             ?: if (selectedHit == null) groups.keys.firstOrNull() else selectedNode?.takeIf(groups::containsKey)
-        val personal = groups[current]?.firstOrNull()?.node?.bundledPersonalLayout == true
-        val routes = remember(snapshot.routes, snapshot.readyRoutes, current, personal) {
+        val currentHits = groups[current].orEmpty()
+        val personal = currentHits.firstOrNull()?.node?.bundledPersonalLayout == true
+        val nodeSeasonPlan = remember(currentHits, selectedHit, isMovie, targetPremiereYear) {
+            NodeSeasonProjection.build(currentHits, selectedHit, isMovie, targetPremiereYear)
+        }
+        val routes = remember(snapshot.routes, snapshot.readyRoutes, current, personal, nodeSeasonPlan, selectedHit) {
             val available = if (personal) emptySet() else snapshot.readyRoutes.toHashSet()
-            snapshot.routes.filter { it.nodeId == current }.withIndex().filter { it.value in available }
+            val scoped = snapshot.routes.filter { route ->
+                route.nodeId == current && route in available && (
+                    !nodeSeasonPlan.hasMultiHitSeasons || selectedHit == null ||
+                        nodeSeasonPlan.hitSeasons[route.hitKey] == nodeSeasonPlan.activeHitSeason
+                    )
+            }
+            scoped.withIndex().toList()
+        }
+        val baseLabelCounts = remember(routes, snapshot.hits) {
+            routes.groupingBy { indexed ->
+                val hit = snapshot.hits.firstOrNull { it.key == indexed.value.hitKey }
+                if (hit == null) "" else discoveryRouteLabel(hit, indexed.value.lineId, indexed.index)
+            }.eachCount()
         }
         val lines = rememberLazyListState()
         val scope = rememberCoroutineScope()
@@ -114,7 +132,8 @@ internal fun LazyListScope.herrinDiscoveryItems(
                                 text = { Text(hits.first().node.name) },
                                 onClick = {
                                     expanded = false
-                                    val hit = hits.firstOrNull() ?: return@DropdownMenuItem
+                                    val hit = NodeSeasonProjection.preferredInitialHit(hits, isMovie, targetPremiereYear)
+                                        ?: hits.firstOrNull() ?: return@DropdownMenuItem
                                     select(hit, null)
                                     onNode(id)
                                 }
@@ -144,26 +163,35 @@ internal fun LazyListScope.herrinDiscoveryItems(
                 }) { indexed ->
                     val route = indexed.value
                     val hit = snapshot.hits.firstOrNull { it.key == route.hitKey }
-                    if (hit != null) TvButton(
-                        discoveryRouteLabel(hit, route.lineId, indexed.index),
-                        modifier = Modifier
-                            .testTag("source-line-${route.hitKey}-${route.lineId}")
-                            .focusRequester(lineFocus(indexed.index))
-                            .onPreviewKeyEvent { event ->
-                                if (event.type != KeyEventType.KeyDown) false
-                                else when (event.key) {
-                                    Key.DirectionUp -> onLineUp()
-                                    Key.DirectionDown -> {
-                                        onDown()
-                                        true
+                    if (hit != null) {
+                        val base = discoveryRouteLabel(hit, route.lineId, indexed.index)
+                        val label = NodeSeasonProjection.routeLabel(
+                            hit, route.lineId, indexed.index,
+                            baseLabelCounts[base] ?: 1,
+                            nodeSeasonPlan.hitSeasons[hit.key],
+                            isMovie = isMovie
+                        )
+                        TvButton(
+                            label,
+                            modifier = Modifier
+                                .testTag("source-line-${route.hitKey}-${route.lineId}")
+                                .focusRequester(lineFocus(indexed.index))
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) false
+                                    else when (event.key) {
+                                        Key.DirectionUp -> onLineUp()
+                                        Key.DirectionDown -> {
+                                            onDown()
+                                            true
+                                        }
+                                        else -> false
                                     }
-                                    else -> false
-                                }
-                            },
-                        reduced = reduced,
-                        selected = route.lineId == selectedLine && route.hitKey == selectedHit,
-                        onFocus = { onLineFocus(indexed.index) }
-                    ) { select(hit, route.lineId) }
+                                },
+                            reduced = reduced,
+                            selected = route.lineId == selectedLine && route.hitKey == selectedHit,
+                            onFocus = { onLineFocus(indexed.index) }
+                        ) { select(hit, route.lineId) }
+                    }
                 }
             }
         }

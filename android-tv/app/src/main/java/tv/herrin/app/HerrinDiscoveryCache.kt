@@ -10,12 +10,12 @@ import org.json.JSONObject
 /** Persist only catalog coordinates. Media URLs, raw Spider IDs, proofs and headers never enter this database. */
 internal class HerrinDiscoveryCache(context: Context, name: String = "source-discovery.db",
     private val clock: () -> Long = System::currentTimeMillis) :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
     data class Entry(val outcome: HerrinSourceDiscovery.Outcome, val hits: List<SavedHit>, val dueAt: Long) {
         fun current(now: Long) = dueAt > now
     }
     data class SavedHit(val ref: String, val layout: List<HerrinSourceDiscovery.EpisodeLayout>,
-        val done: Boolean, val failed: Boolean)
+        val done: Boolean, val failed: Boolean, val seasonHint: Int? = null, val yearHint: Int? = null)
     data class Selection(val hit: String, val line: String, val episode: Int)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -28,6 +28,16 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1 -> v2 adds optional season/year hints to transient discovery_node cache rows
+        // while keeping user-selected discovery_selection intact.
+        if (oldVersion == 1 && newVersion == 2) {
+            db.execSQL("DROP TABLE IF EXISTS discovery_node")
+            db.execSQL("""CREATE TABLE discovery_node(work TEXT NOT NULL, node TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                outcome TEXT NOT NULL, saved INTEGER NOT NULL, due INTEGER NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(work,node))""")
+            db.execSQL("CREATE INDEX discovery_recency ON discovery_node(saved)")
+            return
+        }
         // No persisted layout can confer authorization. Discard unsupported cache formats.
         db.execSQL("DROP TABLE IF EXISTS discovery_node")
         db.execSQL("DROP TABLE IF EXISTS discovery_selection")
@@ -85,8 +95,11 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
                 }
                 layout.put(JSONArray().put(episode.number).put(episodeLabel(episode.title, episode.number)).put(lines))
             }
-            payload.put(JSONObject().put("ref", hit.reference)
-                .put("layout", layout).put("done", hit.key in detailed).put("failed", hit.key in failed))
+            val record = JSONObject().put("ref", hit.reference)
+                .put("layout", layout).put("done", hit.key in detailed).put("failed", hit.key in failed)
+            hit.titleSeason?.takeIf { it in 1..99 }?.let { record.put("season", it) }
+            hit.yearHint?.takeIf { it in 1900..2100 }?.let { record.put("year", it) }
+            payload.put(record)
         }
         val json = payload.toString()
         if (json.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) return@guarded
@@ -141,7 +154,9 @@ internal class HerrinDiscoveryCache(context: Context, name: String = "source-dis
                     HerrinSourceDiscovery.EpisodeLayout(ep.getInt(0), ep.getString(1),
                         tracks.map { it.getString(0) to it.getString(1) },
                         tracks.filter { it.optString(2).isNotBlank() }.associate { it.getString(0) to it.getString(2) })
-                }, record.getBoolean("done"), record.getBoolean("failed"))
+                }, record.getBoolean("done"), record.getBoolean("failed"),
+                seasonHint = record.optInt("season", -1).takeIf { it in 1..99 },
+                yearHint = record.optInt("year", -1).takeIf { it in 1900..2100 })
         }
     }
 

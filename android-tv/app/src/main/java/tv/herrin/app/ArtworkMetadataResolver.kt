@@ -57,7 +57,9 @@ internal object ArtworkTitle {
         }?.groupValues?.get(1)
         val year = Regex("(?:19|20)\\d{2}").find(film.year)?.value ?: titleYear
         val type = when {
-            film.category in listOf("电影", "纪录片") -> "movie"
+            film.category == "电影" -> "movie"
+            film.category == "纪录片" -> if (film.episodes > 1 || film.tmdbTvId != null ||
+                HerrinFilmIdentityMatch.hasTrailingSeason(raw)) "tv" else null
             film.category in listOf("剧集", "电视剧", "动漫", "动画", "综艺") -> "tv"
             film.category.contains("剧") || film.category.equals("tv", true) || film.episodes > 1 -> "tv"
             genericCloudBucket.containsMatchIn(film.category) -> null

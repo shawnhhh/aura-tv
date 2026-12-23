@@ -86,7 +86,7 @@ internal object PersonalMediaProjection {
                     .takeIf { it in setOf("movie", "tv") }?.let { "tmdb-$it-$id" }
             },
             tmdbTvId = row.optInt("tmdb").takeIf {
-                it > 0 && meta.optString("identityType", row.optString("type")) == "tv"
+                it > 0 && meta.optString("identityType", if (type in setOf("tv", "anime")) "tv" else type) == "tv"
             },
             indexedWorkKey = row.optString("work_key").takeIf(String::isNotBlank),
             indexedSearchNames = listOf(parsed.title) + parsed.aliases)

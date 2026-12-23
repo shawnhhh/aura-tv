@@ -1,5 +1,7 @@
 # HANDOFF.md — HERRIN 跨 AI 唯一最新交接入口
 
+> 2026-12-23（Antigravity / Gemini 4 Neon XHigh 交付批次）· 继承 `e3010e58`（Codex 交接 [HANDOFF-ANTIGRAVITY-20261223.md](android-tv/docs/device-testing/HANDOFF-ANTIGRAVITY-20261223.md)），详见 [Vidda C1 2026-12-23 实机报告](android-tv/docs/device-testing/VIDDA-20261223.md)。已完成并实机验收 4 项：(1) **个人库剧集集数海报卡片更新不及时**：修复 `TvBoxCatalogSnapshot`/`HerrinTmdbDiscovery`/`PersonalMediaProjection`/`MainActivity` `tmdbTvId` 丢失、相邻季预加载与磁盘缓存快显，Vidda C1 实机《十二猴子》S1–S3 分集剧照、中文集名与时长即时渲染；(2) **剧集/综艺/纪录剧集外部节点季数错乱与漏站**：修复 `纪录片` 多集分类误拒、新增 `NodeSeasonProjection.kt` 聚合独立季命中与升序季 Tab、扩展 `SeasonEpisodes.kt` 中文数字季/综艺`期`/内嵌文件名识别与 `HerrinDiscoveryCache` v1→v2 无损迁移，Vidda C1 实机《克拉克森的农场》可用节点从 3 增至 8+，`橘猫`/`厂长`/`光影`/`奶酪`/`比特`/`瓜子` 均显示准确季数 Tab、对应线路与 TMDB 剧照；(3) **《火遮眼》19.95 GB DV5 实机复验与根因定论**：落盘 `Profile5Renderer.kt` 监听器转发修复并新增 `TRACK_PROGRESS` 分轨采样，Vidda C1 实机连续播放 **82.14 秒、0 次二次缓冲、1,932 帧（24.00 fps）、52 组 RPU SDR 映射、色彩自然**，`TRACK_PROGRESS` 证实 19.95 GB 音视频交错偏差 < 200ms（无需放宽 `MatroskaInterleave`）；(4) 修复 `EmptySpiderHomeSelectionTest` 在 `Activity.recreate()` 期间 Spider 服务瞬时断开导致的 CI 失败。**TCL T7L Ultra（TCL 98T7L）未连接/未测试**。本轮将推送含 `[device-audit] [dec05-audit]` 的交付提交触发完整 GitHub Actions 回归与正式 APK 产物。
+
 > 2026-12-23 · 用户已暂停功能开发，由 Google Antigravity / Gemini 接手。请从[本次完整交接](android-tv/docs/device-testing/HANDOFF-ANTIGRAVITY-20261223.md)恢复。应用源码最后提交为 `fdea469c`。唯一未提交的应用改动在 `Profile5Renderer.kt`，已保留。19.47 GB 已长测通过，19.95 GB 已自动出画但仍会缓冲，尚未验收。最新真机与 CI 状态以本次交接为准。
 
 > 2026-12-22 · B10-08。f7071bf4 的 19.47 GB 在 Vidda 实测连续 744.372 秒无再缓冲。下一步同签名验证包复测嘟嘟无限2 第 7 张 19.95 GB，检查 DV5_SDR_PRESENTED、实际音视频增量及颜色。TCL 未连接。
@@ -45,7 +47,7 @@
 - **PR 状态**：`#85`（Draft，保持不合并主分支、不强推、不另建 PR）
 - 交付源码 [cbed3dcbb9efe0b817580fceb36e9a754a19db1d](https://github.com/shawnhhh/aura-tv/commit/cbed3dcbb9efe0b817580fceb36e9a754a19db1d)，[Run 49672328843](https://github.com/shawnhhh/aura-tv/actions/runs/49672328843)；纯测试辅助修正 [e8d4c70a42c63557bd2c98c92f67861e9afceb1c](https://github.com/shawnhhh/aura-tv/commit/e8d4c70a42c63557bd2c98c92f67861e9afceb1c) 通过完整 TV API 30 364/364 [Run 49685258908](https://github.com/shawnhhh/aura-tv/actions/runs/49685258908)（不改变 APK）。
 - 上轮交付源码 [d1aa9e7054703e9b45782c911ea53bd7fc09d3b5](https://github.com/shawnhhh/aura-tv/commit/d1aa9e7054703e9b45782c911ea53bd7fc09d3b5)，[Run 49418641938](https://github.com/shawnhhh/aura-tv/actions/runs/49418641938)。
-- 当前构建为 `versionCode = 84`，`versionName = "0.4.80-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
+- 当前构建为 `versionCode = 85`，`versionName = "0.4.81-alpha"`，见 [android-tv/app/build.gradle.kts](android-tv/app/build.gradle.kts)。
 
 ---
 

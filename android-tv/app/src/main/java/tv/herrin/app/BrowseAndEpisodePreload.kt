@@ -112,7 +112,12 @@ internal fun BrowseTabPreloader(
 internal fun EpisodeStillPreloader(
     active: Boolean,
     episodes: Map<Int, TmdbEpisodeDisplay>,
-    backdrop: String? = null
+    backdrop: String? = null,
+    tvId: Int? = null,
+    activeSeason: Int? = null,
+    availableSeasons: List<Int> = emptyList(),
+    metadataToken: String = "",
+    indexedSpecials: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -133,6 +138,43 @@ internal fun EpisodeStillPreloader(
             }
         }
     }
+    // Pre-warm adjacent seasons (e.g. S+1, S-1) metadata + initial stills while browsing a show
+    // so switching season tabs in Personal Library or external nodes renders episode stills immediately.
+    LaunchedEffect(active, tvId, activeSeason, availableSeasons, metadataToken, indexedSpecials, viewport) {
+        if (!active || tvId == null || tvId <= 0 || activeSeason == null || metadataToken.isBlank()) return@LaunchedEffect
+        val validRange = if (indexedSpecials) 0..99 else 1..99
+        val orderedSeasons = availableSeasons.filter { it in validRange }.distinct()
+        val idx = orderedSeasons.indexOf(activeSeason)
+        val adjacent = buildList {
+            if (idx >= 0) {
+                orderedSeasons.getOrNull(idx + 1)?.let(::add)
+                orderedSeasons.getOrNull(idx - 1)?.let(::add)
+                orderedSeasons.getOrNull(idx + 2)?.let(::add)
+            }
+        }
+        if (adjacent.isEmpty()) return@LaunchedEffect
+        delay(250L)
+        val task = currentCoroutineContext()[Job]
+        val appContext = context.applicationContext
+        val seasonStore = TmdbSeasonEpisodes(File(appContext.cacheDir, "tmdb-artwork"), NetworkArtworkFetcher)
+        val posterCache = AuthorizedPosterCache(appContext)
+        withContext(Dispatchers.IO) {
+            for (season in adjacent) {
+                if (task?.isActive == false) break
+                val seasonMap = TmdbSeasonEpisodes.peekMemory(
+                    File(appContext.cacheDir, "tmdb-artwork"), tvId, season, metadataToken, indexedSpecials
+                ) ?: runCatching {
+                    seasonStore.lookup(tvId, season, metadataToken, indexedSpecials)
+                }.getOrDefault(emptyMap())
+                val stills = seasonMap.entries.sortedBy { it.key }.mapNotNull { it.value.stillUrl }.distinct().take(6)
+                for (url in stills) {
+                    if (task?.isActive == false) break
+                    if (posterCache.peekMemory(url, viewport = viewport) != null) continue
+                    posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -148,15 +190,18 @@ internal fun PersonalLibraryEpisodePreloader(
     }
     val warmedTargets = remember(metadataToken) { ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
     val targets = remember(personalFilms) {
-        personalFilms.filter { it.metadataSource == "TMDB" && it.tmdbTvId != null }
-            .mapNotNull { film ->
-                val tvId = film.tmdbTvId ?: return@mapNotNull null
-                val season = SeasonEpisodes.fromFilm(film, allowSingleSeason = true, includeUnmapped = true)
-                    ?.sections?.firstOrNull()?.number?.takeIf { it in 0..99 } ?: 1
-                tvId to season
-            }
-            .distinct()
-            .take(8)
+        val tvKeyPattern = Regex("^tmdb-tv-(\\d+)$")
+        personalFilms.flatMap { film ->
+            val tvId = film.tmdbTvId
+                ?: tvKeyPattern.matchEntire(film.indexedTmdbKey ?: film.id)?.groupValues?.get(1)?.toIntOrNull()
+                ?: return@flatMap emptyList()
+            val sections = SeasonEpisodes.fromFilm(film, allowSingleSeason = true, includeUnmapped = true)
+                ?.sections?.mapNotNull { it.number.takeIf { s -> s in 0..99 } }
+                ?.take(2)
+                ?.ifEmpty { listOf(1) }
+                ?: listOf(1)
+            sections.map { tvId to it }
+        }.distinct().take(16)
     }
     LaunchedEffect(active, targets, metadataToken, viewport) {
         if (!active || targets.isEmpty() || metadataToken.isBlank()) return@LaunchedEffect
