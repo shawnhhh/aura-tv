@@ -757,6 +757,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     @Volatile private var remote: Messenger? = null
     private var bound = false
     private var closed = false
+    private val closeRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val requests = Mutex()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var cleanupJob: Job? = null
@@ -923,11 +924,12 @@ internal class TvBoxSpiderBridge(context: Context) {
     }
 
     /** Main-thread only: release dead registrations and reject every outstanding caller. */
-    private fun invalidate(reason: String, fault: TransportFault? = null) {
+    private fun invalidate(reason: String, fault: TransportFault? = null, revokeSession: Boolean = true) {
         lastTransportFault = fault
         if (fault == TransportFault.PROCESS_EXITED || fault == TransportFault.DISCONNECTED)
             workerDeaths.incrementAndGet()
-        if(pending.keys.any{it in searchRequests} || cooperativeCancels.isNotEmpty())sourceSession.revoke()
+        if (revokeSession && (pending.keys.any { it in searchRequests } || cooperativeCancels.isNotEmpty()))
+            sourceSession.revoke()
         synchronized(warmDescriptors) { warmDescriptors.clear() }
         SpiderAuthorizationUi.clear(this)
         generation++
@@ -951,6 +953,7 @@ internal class TvBoxSpiderBridge(context: Context) {
 
     private suspend fun service(): Messenger {
         check(kernelPages == null) { "Legacy Spider execution is disabled in whole-kernel mode" }
+        flushPendingCloseOnMain()
         check(!closed) { "Spider 执行服务已关闭" }
         val remaining = retiredUntil - android.os.SystemClock.uptimeMillis()
         if (remaining > 0) delay(remaining)
@@ -1003,6 +1006,7 @@ internal class TvBoxSpiderBridge(context: Context) {
                 return SpiderResult.Failure("来源配置已改变，已取消旧检索")
             val siteKey = runCatching { payload.getJSONObject("site").optString("key") }.getOrNull().orEmpty()
             val canRunConcurrently = siteKey.isNotBlank() && withContext(Dispatchers.Main.immediate) {
+                flushPendingCloseOnMain()
                 val activeRemote = remote
                 activeRemote != null && activeRemote.binder.isBinderAlive &&
                     hydratedGeneration == generation &&
@@ -1031,6 +1035,7 @@ internal class TvBoxSpiderBridge(context: Context) {
             // Process death is observable before onServiceDisconnected arrives.
             // Retire its registration before taking the new operation's generation.
             withContext(Dispatchers.Main.immediate) {
+                flushPendingCloseOnMain()
                 if (remote?.binder?.isBinderAlive == false)
                     invalidate("Spider 子进程异常退出；正在恢复站点", TransportFault.PROCESS_EXITED)
             }
@@ -1661,6 +1666,20 @@ internal class TvBoxSpiderBridge(context: Context) {
             }
         }
 
+    private fun flushPendingCloseOnMain() {
+        if (!closeRequested.compareAndSet(true, false)) return
+        if (closed) return
+        closed = true
+        cleanupJob?.cancel()
+        cleanupJob = null
+        retirementDeathRecipient?.let { recipient ->
+            runCatching { retiringBinder?.unlinkToDeath(recipient, 0) }
+        }
+        retirementDeathRecipient = null
+        invalidate("Spider 会话已结束", revokeSession = false)
+        closed = false // A later "应用影视源" starts a new bound session.
+    }
+
     fun close() {
         kernelPages?.let { configurationEpoch.incrementAndGet(); explicitBrowseEpoch.incrementAndGet(); it.close(); return }
         configurationEpoch.incrementAndGet()
@@ -1668,15 +1687,8 @@ internal class TvBoxSpiderBridge(context: Context) {
         // Revoke immediately, even when main-thread cleanup is still queued.
         synchronized(warmDescriptors) { warmDescriptors.clear() }
         sourceSession.revoke()
-        val release = Runnable {
-            if (closed) return@Runnable
-            closed = true
-            cleanupJob?.cancel()
-            cleanupJob = null
-            invalidate("Spider 会话已结束")
-            closed = false // A later "应用影视源" starts a new bound session.
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) release.run()
-        else Handler(Looper.getMainLooper()).post(release)
+        closeRequested.set(true)
+        if (Looper.myLooper() == Looper.getMainLooper()) flushPendingCloseOnMain()
+        else Handler(Looper.getMainLooper()).post { flushPendingCloseOnMain() }
     }
 }

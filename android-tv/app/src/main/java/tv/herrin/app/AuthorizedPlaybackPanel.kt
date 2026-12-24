@@ -219,6 +219,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
     var currentMediaSession by remember(playback) { mutableStateOf<MediaSession?>(null) }
     val activePlayerView = remember(playback) { arrayOfNulls<PlayerView>(1) }
     val decoderEvidence = remember(playback) { PlaybackDecoderEvidence(media.diagnosticSessionId) }
+    var everReady by remember(playback, displayPlayer.value) { mutableStateOf(false) }
     val player = remember(playback, displayPlayer.value) {
         journey.begin(0, candidateCount, android.os.SystemClock.elapsedRealtime())
         displayPlayer.value.apply {
@@ -281,6 +282,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                 }
                 override fun onRenderedFirstFrame() {
                     if (!playback.whole || kernelSelectedEpisode == media.kernelPlayback?.episode) {
+                        everReady = true
                         val first = !frameSinceSelection
                         frameSinceSelection = true
                         if (first) DetailPlaybackMetrics.timeline.firstFrame(metricToken)
@@ -296,6 +298,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
                 }
                 override fun onPlaybackStateChanged(state: Int) {
                     playbackState = state
+                    if (state == Player.STATE_READY) everReady = true
                     journey.onState(state, android.os.SystemClock.elapsedRealtime())
                     uiEpoch++
                 }
@@ -377,12 +380,17 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         exo?.addAnalyticsListener(decoderEvidence)
         onDispose { exo?.removeAnalyticsListener(decoderEvidence) }
     }
-    fun reportProgress() {
-        if (errorMessage != null ||
-            player.playbackState !in setOf(Player.STATE_READY, Player.STATE_ENDED)) return
+    fun reportProgress(allowBufferingAfterReady: Boolean = false) {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-        latestProgressCallback(player.currentPosition.coerceAtLeast(0L), duration,
-            player.playbackState == Player.STATE_ENDED)
+        val position = PlaybackProgressReportPolicy.positionToReport(
+            hasError = errorMessage != null || player.playerError != null,
+            playbackState = player.playbackState,
+            everReady = everReady,
+            rawPositionMs = player.currentPosition,
+            durationMs = duration,
+            allowBufferingAfterReady = allowBufferingAfterReady
+        ) ?: return
+        latestProgressCallback(position, duration, player.playbackState == Player.STATE_ENDED)
     }
     val latestNextEpisode by rememberUpdatedState(params.onNextEpisode)
     var endHandled by remember(player) { mutableStateOf(false) }
@@ -563,7 +571,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         }
         wasExternalPanelOpen = externalPanelOpen
     }
-    val latestReportProgress by rememberUpdatedState({ reportProgress() })
+    val latestReportProgress by rememberUpdatedState({ reportProgress(allowBufferingAfterReady = true) })
     DisposableEffect(if (playback.whole) playback else player, lifecycle) {
         // Compose/Activity transitions can briefly overlap outgoing and incoming
         // players. Media3's default empty ID is process-global and rejects that
@@ -574,7 +582,7 @@ private fun AuthorizedPlaybackSession(params: AuthorizedPlaybackParams) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 discardHoldSeek()
-                reportProgress()
+                reportProgress(allowBufferingAfterReady = true)
                 playback.pause()
             }
         }

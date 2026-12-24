@@ -950,7 +950,7 @@ private fun Herrin(startup: StartupPresentation) {
         HerrinPlaybackDiagnosticJournal.record("CONFIG", "WAREHOUSE_LOAD_PARSED")
         spiderActive = false
         activeCmsSite = null
-        spiderBridge.close()
+        withContext(Dispatchers.Main.immediate) { spiderBridge.close() }
         // Candidate metadata must never reuse the previous single warehouse's
         // sites when the new root is a multi-warehouse list.
         tvBoxSingle = null
@@ -1056,7 +1056,9 @@ private fun Herrin(startup: StartupPresentation) {
                     val cmsStart = SystemClock.elapsedRealtime()
                     autoCmsRequest = site
                     val loaded = try {
-                        withTimeoutOrNull(timeout) { tvBoxVodRepo.load(site, allowHttp = true) }
+                        withContext(Dispatchers.IO) {
+                            withTimeoutOrNull(timeout) { tvBoxVodRepo.load(site, allowHttp = true) }
+                        }
                     } finally {
                         if (autoCmsRequest == site) autoCmsRequest = null
                     }
@@ -1078,12 +1080,19 @@ private fun Herrin(startup: StartupPresentation) {
                     if (runSpiderAfterApply) persistAppliedRuntime(tvBoxConfigOrigin, jarSpec)
                     vodImportFeedback = "加载中…"
                     tvBoxStatus = "正在尝试 Spider ${site.name}（${candidateIndex + 1}/${candidates.size}）…"
-                    var result = withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                    // Run wall-clock timeouts on Dispatchers.IO so Compose's test frame clock
+                    // cannot advance 20s of virtual time during a ~700ms cross-process Spider bind.
+                    var result = withContext(Dispatchers.IO) {
+                        withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                    }
                     if (result is SpiderResult.Failure &&
-                        ("Spider 会话已关闭" in result.message || "Spider 服务已断开" in result.message || result.workerLost) &&
+                        ("Spider 会话已关闭" in result.message || "Spider 会话已结束" in result.message ||
+                            "Spider 服务已断开" in result.message || result.workerLost) &&
                         !TvBoxAutoScanPolicy.isSpiderProcessCrash(result.message)) {
-                        delay(250L)
-                        result = withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                        withContext(Dispatchers.IO) { delay(250L) }
+                        result = withContext(Dispatchers.IO) {
+                            withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
+                        }
                     }
                     when (result) {
                         is SpiderResult.Failure -> {

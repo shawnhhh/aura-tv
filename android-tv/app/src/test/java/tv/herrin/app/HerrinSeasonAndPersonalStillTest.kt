@@ -242,4 +242,70 @@ class HerrinSeasonAndPersonalStillTest {
         assertEquals("TMDB", enriched!!.metadataSource)
         assertEquals(60948, enriched.tmdbTvId)
     }
+
+    @Test
+    fun playbackProgressReportPolicyPreservesPausedSeekOnDisposeWithoutSavingErrorsOrUnreadyStreams() {
+        assertEquals(
+            12_000L,
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = false,
+                playbackState = androidx.media3.common.Player.STATE_BUFFERING,
+                everReady = true,
+                rawPositionMs = 12_000L,
+                durationMs = 18_000L,
+                allowBufferingAfterReady = true
+            )
+        )
+        assertNull(
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = false,
+                playbackState = androidx.media3.common.Player.STATE_BUFFERING,
+                everReady = true,
+                rawPositionMs = 12_000L,
+                durationMs = 18_000L,
+                allowBufferingAfterReady = false
+            )
+        )
+        assertNull(
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = false,
+                playbackState = androidx.media3.common.Player.STATE_BUFFERING,
+                everReady = false,
+                rawPositionMs = 12_000L,
+                durationMs = 18_000L,
+                allowBufferingAfterReady = true
+            )
+        )
+        assertNull(
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = true,
+                playbackState = androidx.media3.common.Player.STATE_BUFFERING,
+                everReady = true,
+                rawPositionMs = 12_000L,
+                durationMs = 18_000L,
+                allowBufferingAfterReady = true
+            )
+        )
+        assertNull(
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = false,
+                playbackState = androidx.media3.common.Player.STATE_BUFFERING,
+                everReady = true,
+                rawPositionMs = 12_000L,
+                durationMs = 0L,
+                allowBufferingAfterReady = true
+            )
+        )
+        assertEquals(
+            18_000L,
+            PlaybackProgressReportPolicy.positionToReport(
+                hasError = false,
+                playbackState = androidx.media3.common.Player.STATE_READY,
+                everReady = true,
+                rawPositionMs = 20_000L,
+                durationMs = 18_000L,
+                allowBufferingAfterReady = false
+            )
+        )
+    }
 }
