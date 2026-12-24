@@ -17,6 +17,15 @@ internal class DetailEpisodeFocus {
         return card.modifier().onFocusChanged { focused = it.isFocused }
     }
 
+    fun tryImmediate(activeIndex: Int): Boolean {
+        if (activeIndex < 0) return false
+        if (row.layoutInfo.visibleItemsInfo.none { it.index == activeIndex }) return false
+        return if (runCatching { card.request() }.getOrDefault(false) && focused) {
+            RuntimeDiagnostics.record("FOCUS", "DETAIL_CARD_RESTORED", "INDEX" to activeIndex.toLong())
+            true
+        } else false
+    }
+
     suspend fun restore(column: LazyListState, index: () -> Int) {
         var requested = -1
         repeat(24) {

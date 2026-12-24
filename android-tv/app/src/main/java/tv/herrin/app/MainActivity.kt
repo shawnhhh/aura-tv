@@ -1085,11 +1085,15 @@ private fun Herrin(startup: StartupPresentation) {
                     var result = withContext(Dispatchers.IO) {
                         withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
                     }
+                    if (nodeSelectionTicket != siteChoiceEpoch.get() ||
+                        phoneSourceImport.current()?.id != phoneIdAtStart) break
                     if (result is SpiderResult.Failure &&
                         ("Spider 会话已关闭" in result.message || "Spider 会话已结束" in result.message ||
                             "Spider 服务已断开" in result.message || result.workerLost) &&
                         !TvBoxAutoScanPolicy.isSpiderProcessCrash(result.message)) {
                         withContext(Dispatchers.IO) { delay(250L) }
+                        if (nodeSelectionTicket != siteChoiceEpoch.get() ||
+                            phoneSourceImport.current()?.id != phoneIdAtStart) break
                         result = withContext(Dispatchers.IO) {
                             withTimeoutOrNull(timeout) { spiderBridge.browse(site, config) }
                         }
@@ -3339,6 +3343,10 @@ private fun Herrin(startup: StartupPresentation) {
         RuntimeDiagnostics.record("FOCUS", "DETAIL_REGION_MOVE", "DOWN" to if (down) 1L else 0L,
             evidence = org.json.JSONObject().put("destination", target))
         restorePlaybackDetailFocus = false
+        val immediate = if (target == "detail-current-episode" && detailSeasonEntries.isEmpty())
+            episodeFocus.tryImmediate(entryIndex)
+        else runCatching { requester(target).requestFocus(); true }.getOrDefault(false)
+        if (immediate) return true
         detailFocusJob[0] = uiScope.launch {
             if (target == "detail-current-episode" && detailSeasonEntries.isEmpty())
                 episodeFocus.restore(settingsListState) { entryIndex }
