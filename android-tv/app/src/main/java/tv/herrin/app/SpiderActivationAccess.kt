@@ -32,9 +32,7 @@ internal class SpiderActivationAccess(private val runtime: ReentrantReadWriteLoc
 internal class SpiderSearchRun {
     private val state = AtomicInteger(QUEUED)
     private val deadline = java.util.concurrent.atomic.AtomicBoolean()
-    private val lingering = java.util.concurrent.atomic.AtomicBoolean()
     fun armDeadline() = !done() && deadline.compareAndSet(false, true)
-    fun markLingering() { lingering.set(true) }
     fun begin() = state.compareAndSet(QUEUED, RUNNING)
     fun cancelQueued() { state.compareAndSet(QUEUED, FINISHED) }
     // Only calls started by this invocation belong to it. The OkHttp client
@@ -67,11 +65,6 @@ internal class SpiderSearchRun {
             state.set(FINISHED)
             calls.clear()
         }
-    }
-
-    fun finishAndWasLingering(): Boolean {
-        finish()
-        return lingering.getAndSet(false)
     }
     fun done() = state.get() == FINISHED
 

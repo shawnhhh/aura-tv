@@ -133,7 +133,7 @@ class HerrinPerfAndP1FixesTest {
         }
     }
 
-    @Test fun spiderSearchRunInheritsAcrossChildThreadsAndTracksLingeringState() {
+    @Test fun spiderSearchRunInheritsAcrossChildThreadsAndCompletesCleanly() {
         val run = SpiderSearchRun()
         assertTrue(run.begin())
         val observed = AtomicReference<SpiderSearchRun?>()
@@ -148,9 +148,7 @@ class HerrinPerfAndP1FixesTest {
         assertSame("Child thread spawned inside search must inherit SpiderSearchRun", run, observed.get())
         assertNull("Outside inSearch currentSearch must be cleared", SpiderNetworkTrace.currentSearch())
 
-        run.markLingering()
-        assertTrue(run.finishAndWasLingering())
-        assertFalse(run.finishAndWasLingering())
+        run.finish()
         assertTrue(run.done())
     }
 }

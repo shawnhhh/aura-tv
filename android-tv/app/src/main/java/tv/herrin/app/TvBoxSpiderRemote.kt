@@ -284,31 +284,19 @@ class TvBoxSpiderService : Service() {
         { runnable -> Thread(runnable, "herrin-spider-search").apply { isDaemon = true } }
     ).apply { allowCoreThreadTimeOut(true) }
     private val searchingSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val exclusiveWaiters = java.util.concurrent.atomic.AtomicInteger(0)
-    private val lingeringHungSearches = java.util.concurrent.atomic.AtomicInteger(0)
-
-    private fun retireOnBlockedWatchdog() {
-        retiring = true
-        SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
-        android.os.Process.killProcess(android.os.Process.myPid())
-    }
 
     // A cancelled Future may still be inside plugin code. Keep its read lock
-    // and site reservation until it actually returns. Avoid killing the entire
-    // warm Spider process for a single slow background site unless it actually
-    // blocks an exclusive foreground waiter or saturates the overflow pool.
+    // and site reservation until it actually returns. An uninterruptible
+    // operation still gets a hard deadline before an exclusive writer times out;
+    // normal HTTP searches abort promptly via OkHttp's search-scoped interceptor.
     private fun cancelSearch(future: java.util.concurrent.Future<*>, run: SpiderSearchRun) {
         run.cancelQueued()
         future.cancel(true)
         if (run.armDeadline()) watchdog.schedule({
             if (!run.done()) {
-                val lingering = lingeringHungSearches.incrementAndGet()
-                run.markLingering()
-                if (exclusiveWaiters.get() > 0 || lingering >= 3) {
-                    retireOnBlockedWatchdog()
-                } else {
-                    RuntimeDiagnostics.record("DETAIL", "SEARCH_DETACHED_LINGER", "LINGERING" to lingering.toLong())
-                }
+                retiring = true
+                SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
+                android.os.Process.killProcess(android.os.Process.myPid())
             }
         }, SpiderSearchRun.CANCEL_GRACE_MS, TimeUnit.MILLISECONDS)
         val cancelled = run.cancelCalls()
@@ -435,7 +423,7 @@ class TvBoxSpiderService : Service() {
                                         }
                                     } finally {
                                         if (readLocked) runtimeRwLock.readLock().unlock()
-                                        if (lifetime.finishAndWasLingering()) lingeringHungSearches.decrementAndGet()
+                                        lifetime.finish()
                                     }
                                 }
                                 futureRef = future
@@ -606,20 +594,8 @@ class TvBoxSpiderService : Service() {
                                 // Never enter a provider or receive any film, URL or credentials.
                                 // A timed-out search still holds its read lock until it exits.
                                 val access = SpiderActivationAccess(runtimeRwLock)
-                                val acquired = java.util.concurrent.atomic.AtomicBoolean(false)
-                                exclusiveWaiters.incrementAndGet()
-                                val waiterWatchdog = if (lingeringHungSearches.get() > 0) {
-                                    watchdog.schedule({
-                                        if (!acquired.get()) retireOnBlockedWatchdog()
-                                    }, 1_500L, TimeUnit.MILLISECONDS)
-                                } else null
-                                try {
-                                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                        access.run(addOnly = false) { acquired.set(true) }
-                                    }
-                                } finally {
-                                    waiterWatchdog?.cancel(false)
-                                    exclusiveWaiters.decrementAndGet()
+                                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                    access.run(addOnly = false) { Unit }
                                 }
                                 JSONObject().put("ok", true).put("lockMs", access.waitMs)
                             }
