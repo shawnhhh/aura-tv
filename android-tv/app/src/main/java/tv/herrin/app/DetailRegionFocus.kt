@@ -2,8 +2,34 @@ package tv.herrin.app
 
 import android.view.KeyEvent
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
+import kotlinx.coroutines.Job
+
+/** Consolidates detail-screen focus/scroll state into one remembered object so
+ * Herrin() lambda captures stay well below JVM/DEX 255-argument method limits. */
+internal class DetailFocusState {
+    var lastLineFocus by mutableStateOf("detail-first-line")
+    var focusedTarget: String? = null
+    var manualFocusEpoch: Int = 0
+    var restorePlaybackFocus by mutableStateOf(false)
+    var favoriteAttached by mutableStateOf(false)
+    var favoriteFocused: Boolean = false
+    var job: Job? = null
+
+    fun cancelJob() {
+        job?.cancel()
+        job = null
+    }
+
+    fun replaceJob(next: Job) {
+        job?.cancel()
+        job = next
+    }
+}
 
 internal object DetailRegionFocus {
     const val LINE_ROW = "detail-line-row"
