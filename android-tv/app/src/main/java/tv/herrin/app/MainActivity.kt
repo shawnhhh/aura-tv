@@ -3319,6 +3319,8 @@ private fun Herrin(startup: StartupPresentation) {
         }
     }
     var lastDetailLineFocus by remember { mutableStateOf("detail-first-line") }
+    var detailFocusedTarget by remember { mutableStateOf<String?>(null) }
+    var detailManualFocusEpoch by remember { mutableStateOf(0) }
     var restorePlaybackDetailFocus by remember { mutableStateOf(false) }
     var detailFavoriteAttached by remember { mutableStateOf(false) }
     var detailFavoriteFocused by remember { mutableStateOf(false) }
@@ -3339,19 +3341,31 @@ private fun Herrin(startup: StartupPresentation) {
         if (providerFilms == null && !film.id.startsWith("tmdb-")) (episode - 1).coerceAtLeast(0) else -1
     } else DetailEpisodeFocus.index(detailEpisodes, episode, line))
     val detailFocusJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
-    fun moveDetailFocus(target: String, down: Boolean): Boolean {
+    fun moveDetailFocus(target: String, down: Boolean, manual: Boolean = true): Boolean {
         detailFocusJob[0]?.cancel()
+        if (manual) {
+            detailManualFocusEpoch++
+            if (screen == "detail") focusId = target
+        }
         RuntimeDiagnostics.record("FOCUS", "DETAIL_REGION_MOVE", "DOWN" to if (down) 1L else 0L,
             evidence = org.json.JSONObject().put("destination", target))
         restorePlaybackDetailFocus = false
+        val lineTarget = DetailRegionFocus.isLineTarget(target)
         val immediate = if (target == "detail-current-episode" && detailSeasonEntries.isEmpty())
             episodeFocus.tryImmediate(entryIndex)
-        else runCatching { requester(target).requestFocus(); true }.getOrDefault(false)
+        else runCatching { requester(target).requestFocus(); true }.getOrDefault(false) &&
+            (!lineTarget || detailFocusedTarget == target)
         if (immediate) return true
-        detailFocusJob[0] = uiScope.launch {
+        detailFocusJob[0] = uiScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             if (target == "detail-current-episode" && detailSeasonEntries.isEmpty())
                 episodeFocus.restore(settingsListState) { entryIndex }
-            else DetailRegionFocus.move(settingsListState, requester(target), down)
+            else DetailRegionFocus.move(
+                settingsListState,
+                requester(target),
+                down,
+                targetKey = if (lineTarget) DetailRegionFocus.LINE_ROW else null,
+                isFocused = if (lineTarget) ({ detailFocusedTarget == target }) else ({ true })
+            )
         }
         return true
     }
@@ -4074,18 +4088,21 @@ private fun Herrin(startup: StartupPresentation) {
         CrashJournal.location(screen, category)
         RemoteTrace.event { "ROUTE screen=$screen category=$category focusId=$focusId" }
         if (!splash) {
+            if (screen != "detail") detailFocusedTarget = null
+            val entryManualEpoch = detailManualFocusEpoch
             // TV navigation starts with an actual D-pad focus, even when the
             // platform last used touch mode before launching this window.
             inputModes.requestInputMode(InputMode.Keyboard)
             // Request only attached controls; returning to a rail first composes its remembered scroll position.
             withFrameNanos { }
             if (screen == "detail") {
+                if (detailManualFocusEpoch != entryManualEpoch) return@LaunchedEffect
                 // Detail owns its lazy/season focus. The generic screen-first
                 // request must not steal focus after playback has restored it.
                 if (!restoreGroupFocus && !restoreSeasonFocus) {
                     when (focusId) {
-                        "detail-current-episode" -> moveDetailFocus(focusId, true)
-                        "detail-play-cta", "detail-source-node" -> moveDetailFocus(focusId, false)
+                        "detail-current-episode" -> moveDetailFocus(focusId, true, manual = false)
+                        "detail-play-cta", "detail-source-node" -> moveDetailFocus(focusId, false, manual = false)
                         else -> restorePlaybackDetailFocus = !detailFavoriteFocused
                     }
                 }
@@ -6065,8 +6082,10 @@ private fun Herrin(startup: StartupPresentation) {
                                     lineFocus = { index -> requester(if (index == 0)
                                         "detail-first-line" else "detail-line-$index") },
                                     onLineFocus = { index ->
-                                        lastDetailLineFocus = if (index == 0)
-                                            "detail-first-line" else "detail-line-$index"
+                                        val tag = if (index == 0) "detail-first-line" else "detail-line-$index"
+                                        lastDetailLineFocus = tag
+                                        detailFocusedTarget = tag
+                                        if (screen == "detail") focusId = tag
                                     },
                                     onDown = {
                                         if (personalVersions.size > 1) moveDetailFocus("detail-first-line", true)
@@ -6133,13 +6152,18 @@ private fun Herrin(startup: StartupPresentation) {
                                 item { Text("线路",
                                 modifier = Modifier.testTag("detail-line-heading"),
                                 fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
-                            if (showLegacyLines && (providerFilms == null || displayedLines.isNotEmpty())) item {
+                            if (showLegacyLines && (providerFilms == null || displayedLines.isNotEmpty())) item(key = DetailRegionFocus.LINE_ROW) {
                                 DetailLineRow(
                                     if (displayedLines.isEmpty()) listOf("演示线路 A" to "演示线路 A", "演示线路 B" to "演示线路 B")
                                     else displayedLines.map { it.id to it.title },
                                     detailLine ?: line, reduceMotion,
                                     requester = { index -> requester(if (index == 0) "detail-first-line" else "detail-line-$index") },
-                                    onFocus = { index -> lastDetailLineFocus = if (index == 0) "detail-first-line" else "detail-line-$index" },
+                                    onFocus = { index ->
+                                        val tag = if (index == 0) "detail-first-line" else "detail-line-$index"
+                                        lastDetailLineFocus = tag
+                                        detailFocusedTarget = tag
+                                        if (screen == "detail") focusId = tag
+                                    },
                                     onDown = ::enterDetailEpisodes,
                                     onSelect = { id ->
                                         pendingHistoryFilm = null
@@ -6156,11 +6180,16 @@ private fun Herrin(startup: StartupPresentation) {
                                     })
                             }
 
-                            if (personalVersions.size > 1) item {
+                            if (personalVersions.size > 1) item(key = DetailRegionFocus.LINE_ROW) {
                                 DetailLineRow(personalVersions.map { version -> version.id to version.title },
                                     line, reduceMotion,
                                     requester = { index -> requester(if (index == 0) "detail-first-line" else "detail-line-$index") },
-                                    onFocus = { index -> lastDetailLineFocus = if (index == 0) "detail-first-line" else "detail-line-$index" },
+                                    onFocus = { index ->
+                                        val tag = if (index == 0) "detail-first-line" else "detail-line-$index"
+                                        lastDetailLineFocus = tag
+                                        detailFocusedTarget = tag
+                                        if (screen == "detail") focusId = tag
+                                    },
                                     onDown = ::enterDetailEpisodes, onSelect = { selected ->
                                         line = selected
                                         detailSeason?.let { detailSeasonLines[it.number] = selected }
@@ -6271,7 +6300,7 @@ private fun Herrin(startup: StartupPresentation) {
                                                             else -> false
                                                         }
                                                     },
-                                                onFocus = { if (screen == "detail") focusId = "detail-current-episode" },
+                                                onFocus = { if (screen == "detail") { focusId = "detail-current-episode"; detailFocusedTarget = "detail-current-episode" } },
                                                 reduced = reduceMotion, selected = i == entryIndex) {
                                                 DetailPlaybackMetrics.timeline.click()
                                                 val selected = entry.lines.firstOrNull { it.id == line } ?: entry.lines.firstOrNull()
@@ -6346,7 +6375,21 @@ private fun Herrin(startup: StartupPresentation) {
                         configInputFocused = false
                         uiScope.launch { settingsListState.scrollToItem(0) }
                     }
-                    LazyColumn(Modifier.testTag(if (screen == "detail") "film-detail-list" else "settings-list").fillMaxSize(), state = settingsListState,
+                    LazyColumn(Modifier.testTag(if (screen == "detail") "film-detail-list" else "settings-list").fillMaxSize()
+                        .onPreviewKeyEvent { event ->
+                            if (DetailRegionFocus.shouldInterceptPendingLineDown(
+                                    screen = screen,
+                                    keyCode = event.nativeKeyEvent.keyCode,
+                                    isKeyDown = event.type == KeyEventType.KeyDown,
+                                    pendingJobActive = detailFocusJob[0]?.isActive == true,
+                                    focusId = focusId,
+                                    focusedTarget = detailFocusedTarget
+                                )
+                            ) {
+                                enterDetailEpisodes()
+                                true
+                            } else false
+                        }, state = settingsListState,
                     contentPadding = PaddingValues(if (screen == "settings" && settingsTvBoxOnly) 24.dp else 48.dp),
                     verticalArrangement = Arrangement.spacedBy(if (screen == "settings" && settingsTvBoxOnly) 12.dp else 18.dp)) {
                     if (screen == "settings") item { Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {

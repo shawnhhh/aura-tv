@@ -28,24 +28,33 @@ internal class DetailEpisodeFocus {
 
     suspend fun restore(column: LazyListState, index: () -> Int) {
         var requested = -1
+        var scrolledVisibleRow = false
         repeat(24) {
-            withFrameNanos { }
             val activeIndex = index()
-            if (activeIndex < 0) return@repeat
-            if (requested != activeIndex && row.layoutInfo.visibleItemsInfo.none { it.index == activeIndex }) {
-                requested = activeIndex
-                row.requestScrollToItem(activeIndex)
-                return@repeat
+            if (activeIndex >= 0) {
+                if (requested != activeIndex && row.layoutInfo.visibleItemsInfo.none { it.index == activeIndex }) {
+                    requested = activeIndex
+                    row.requestScrollToItem(activeIndex)
+                } else if (runCatching { card.request() }.getOrDefault(false) && focused) {
+                    RuntimeDiagnostics.record("FOCUS", "DETAIL_CARD_RESTORED", "INDEX" to activeIndex.toLong())
+                    return
+                }
+                val visible = column.layoutInfo.visibleItemsInfo
+                val rowItem = visible.firstOrNull { it.key == ROW }
+                if (rowItem == null && visible.isNotEmpty()) {
+                    val next = if (visible.any { it.key == CAST }) column.firstVisibleItemIndex - 1
+                        else visible.last().index + 1
+                    if (next in 0 until column.layoutInfo.totalItemsCount) column.scrollToItem(next)
+                } else if (rowItem != null && !scrolledVisibleRow) {
+                    scrolledVisibleRow = true
+                    column.scrollToItem(rowItem.index)
+                }
             }
-            if (runCatching { card.request() }.getOrDefault(false) && focused) {
-                RuntimeDiagnostics.record("FOCUS", "DETAIL_CARD_RESTORED", "INDEX" to activeIndex.toLong())
+            withFrameNanos { }
+            val refreshedIndex = index()
+            if (refreshedIndex >= 0 && runCatching { card.request() }.getOrDefault(false) && focused) {
+                RuntimeDiagnostics.record("FOCUS", "DETAIL_CARD_RESTORED", "INDEX" to refreshedIndex.toLong())
                 return
-            }
-            val visible = column.layoutInfo.visibleItemsInfo
-            if (visible.none { it.key == ROW } && visible.isNotEmpty()) {
-                val next = if (visible.any { it.key == CAST }) column.firstVisibleItemIndex - 1
-                    else visible.last().index + 1
-                if (next in 0 until column.layoutInfo.totalItemsCount) column.scrollToItem(next)
             }
         }
         RuntimeDiagnostics.record("FOCUS", "DETAIL_CARD_UNAVAILABLE")

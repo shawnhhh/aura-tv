@@ -151,4 +151,45 @@ class HerrinPerfAndP1FixesTest {
         run.finish()
         assertTrue(run.done())
     }
+
+    @Test
+    fun pendingLineUpScrollInterceptsEarlyDpadDownWithoutStealingFocusedLine() {
+        assertTrue(DetailRegionFocus.isLineTarget("detail-first-line"))
+        assertTrue(DetailRegionFocus.isLineTarget("detail-line-2"))
+        assertFalse(DetailRegionFocus.isLineTarget("detail-current-episode"))
+
+        assertTrue(
+            "Fast DPAD_DOWN while scrolling up to detached line row should route directly back to episodes",
+            DetailRegionFocus.shouldInterceptPendingLineDown(
+                screen = "detail",
+                keyCode = android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                isKeyDown = true,
+                pendingJobActive = true,
+                focusId = "detail-first-line",
+                focusedTarget = "detail-current-episode"
+            )
+        )
+        assertFalse(
+            "Once line button itself has focus, DetailLineRow handles DPAD_DOWN directly",
+            DetailRegionFocus.shouldInterceptPendingLineDown(
+                screen = "detail",
+                keyCode = android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                isKeyDown = true,
+                pendingJobActive = true,
+                focusId = "detail-first-line",
+                focusedTarget = "detail-first-line"
+            )
+        )
+        assertFalse(
+            "Inactive scroll job must never intercept DPAD_DOWN",
+            DetailRegionFocus.shouldInterceptPendingLineDown(
+                screen = "detail",
+                keyCode = android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                isKeyDown = true,
+                pendingJobActive = false,
+                focusId = "detail-first-line",
+                focusedTarget = null
+            )
+        )
+    }
 }
