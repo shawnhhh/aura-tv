@@ -1,30 +1,56 @@
 package tv.herrin.app
 
-import android.content.Context
 import android.os.SystemClock
 import android.util.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Background preloader for Home / Movies / Series / Anime tabs and personal library episode stills.
- * Lives outside MainActivity.Herrin to keep Compose method bytecode well below JVM/ART limits.
+ * Background preloader for ALL browse modules (Home / Movies / Series / Anime / Variety /
+ * Documentary / Top 250) and personal library artwork + episode stills.
+ * Starts during the startup reveal (once cache hydration + network readiness are live)
+ * so switching into any module immediately after launch shows populated rails and posters.
  * All image warming uses prefetch = true so PosterRequestBudget yields immediately to visible tiles.
  */
+internal object BrowsePreloadPolicy {
+    val allPages: List<TmdbBrowsePage> = listOf(
+        TmdbBrowsePage.HOME,
+        TmdbBrowsePage.MOVIE,
+        TmdbBrowsePage.SERIES,
+        TmdbBrowsePage.ANIME,
+        TmdbBrowsePage.VARIETY,
+        TmdbBrowsePage.DOCUMENTARY
+    )
+
+    fun orderedPages(currentPage: TmdbBrowsePage?): List<TmdbBrowsePage> = buildList {
+        for (page in allPages) {
+            if (page != currentPage) add(page)
+        }
+        if (currentPage != null) add(currentPage)
+    }
+}
+
+private suspend fun yieldForRemoteInput() {
+    if (RemoteInteractionDiagnostics.recentInput()) delay(120L)
+}
+
 @Composable
 internal fun BrowseTabPreloader(
     active: Boolean,
@@ -41,69 +67,90 @@ internal fun BrowseTabPreloader(
     val preloadedPages = remember(tmdbBrowseState, metadataToken, tmdbNetworkEpoch) { mutableSetOf<TmdbBrowsePage>() }
     LaunchedEffect(active, metadataToken, tmdbAuthBlocked, tmdbNetworkEpoch) {
         if (!active || tmdbAuthBlocked || metadataToken.isBlank()) return@LaunchedEffect
-        delay(350L)
+        delay(150L)
         val retryFailures = tmdbNetworkEpoch > 0
         val currentPage = TmdbBrowsePage.from(category)
-        if (currentPage != null) {
-            withTimeoutOrNull(3_000L) {
-                androidx.compose.runtime.snapshotFlow {
-                    TmdbRailSpec.forPage(currentPage).none { tmdbBrowseState.row(it).loading }
-                }.first { it }
-            }
-        }
-        val ordered = buildList {
-            // Prioritize HOME, MOVIE, SERIES, ANIME so switching into any tab shows instant rails.
-            for (page in listOf(TmdbBrowsePage.HOME, TmdbBrowsePage.MOVIE, TmdbBrowsePage.SERIES, TmdbBrowsePage.ANIME)) {
-                if (page != currentPage) add(page)
-            }
-            if (currentPage != null) add(currentPage)
-        }
-        // Phase 1: prime the primary rail of every other browse tab right away (do not block on Top 250).
-        for (target in ordered) {
-            if (target == currentPage || target in primedPages) continue
-            StartupBackgroundWork.backgroundBatch()
-            tmdbBrowseState.primeCategory(target, retryFailures = retryFailures)
-            primedPages.add(target)
-        }
-        // Phase 2: preload remaining rails and warm hero + first 6 card posters of each browse tab.
-        val warmed = hashSetOf<String>()
+        val ordered = BrowsePreloadPolicy.orderedPages(currentPage)
         val cache = AuthorizedPosterCache(context.applicationContext)
+        val warmed = ConcurrentHashMap.newKeySet<String>()
+
+        suspend fun warmArtworkBatch(films: List<Film>, heroCount: Int = 1, tileCount: Int = 8) {
+            val task = currentCoroutineContext()[Job]
+            val slots = Semaphore(3)
+            withContext(Dispatchers.IO) {
+                coroutineScope {
+                    films.take(heroCount).forEach { heroFilm ->
+                        val heroUrl = ArtworkRequestPolicy.url(heroFilm, hero = true) ?: return@forEach
+                        val preview = if (heroUrl.startsWith("https://image.tmdb.org/t/p/original/"))
+                            heroUrl.replace("/original/", "/w1280/") else heroUrl
+                        if (warmed.add("hero:$preview") && cache.peekMemory(preview, hero = true) == null) {
+                            launch {
+                                slots.withPermit {
+                                    cache.load(preview, hero = true, cancelled = { task?.isActive == false }, prefetch = true)
+                                }
+                            }
+                        }
+                    }
+                    films.take(tileCount).forEach { entry ->
+                        val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: return@forEach
+                        if (warmed.add(poster) && cache.peekMemory(poster) == null) {
+                            launch {
+                                slots.withPermit {
+                                    cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 1: hydrate cached categories and prime the primary rail of ALL other browse tabs
+        // plus Top 250 page 1 concurrently during splash so every tab renders immediately on entry.
+        val primeTargets = ordered.filter { it != currentPage && it !in primedPages }
+        coroutineScope {
+            val primeSlots = Semaphore(3)
+            val jobs = primeTargets.map { target ->
+                launch {
+                    primeSlots.withPermit {
+                        yieldForRemoteInput()
+                        tmdbBrowseState.primeCategory(target, retryFailures = retryFailures)
+                        primedPages.add(target)
+                    }
+                }
+            } + launch {
+                if (tmdbState.tmdbTop250Films.isEmpty()) {
+                    primeSlots.withPermit {
+                        yieldForRemoteInput()
+                        withTimeoutOrNull(12_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
+                            ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
+                    }
+                }
+            }
+            jobs.joinAll()
+        }
+
+        // Warm visible hero + first posters of Top 250 and current/primed tabs right away.
+        if (tmdbState.tmdbTop250Films.isNotEmpty()) {
+            yieldForRemoteInput()
+            warmArtworkBatch(tmdbState.tmdbTop250Films, heroCount = 1, tileCount = 6)
+        }
+
+        // Phase 2: preload remaining rails and warm hero + first 8 posters of ALL 6 browse tabs.
         for (page in ordered) {
             if (page in preloadedPages) continue
-            StartupBackgroundWork.backgroundBatch()
+            yieldForRemoteInput()
             val started = SystemClock.elapsedRealtime()
             val cached = tmdbBrowseState.films(page).isNotEmpty()
             tmdbBrowseState.preload(page, retryFailures = retryFailures)
-            val filmsToWarm = tmdbBrowseState.films(page).take(6)
-            val task = currentCoroutineContext()[Job]
-            withContext(Dispatchers.IO) {
-                filmsToWarm.firstOrNull()?.let { heroFilm ->
-                    val heroUrl = ArtworkRequestPolicy.url(heroFilm, hero = true)
-                    if (heroUrl != null && warmed.add("hero:$heroUrl")) {
-                        val preview = if (heroUrl.startsWith("https://image.tmdb.org/t/p/original/"))
-                            heroUrl.replace("/original/", "/w1280/") else heroUrl
-                        cache.load(preview, hero = true, cancelled = { task?.isActive == false }, prefetch = true)
-                    }
-                }
-                for (entry in filmsToWarm) {
-                    val poster = ArtworkRequestPolicy.url(entry, hero = false) ?: continue
-                    if (warmed.add(poster)) {
-                        cache.load(poster, cancelled = { task?.isActive == false }, prefetch = true)
-                    }
-                }
-            }
+            val filmsToWarm = tmdbBrowseState.films(page).take(8)
+            warmArtworkBatch(filmsToWarm, heroCount = 1, tileCount = 8)
             preloadedPages.add(page)
             HerrinPlaybackDiagnosticJournal.record(
                 "CONFIG",
                 "BROWSE_PREFETCH_PAGE",
                 "MS=${SystemClock.elapsedRealtime() - started} COUNT=${filmsToWarm.size} CACHE=${if (cached) 1 else 0}"
             )
-        }
-        // Phase 3: warm Top 250 page 1 after core tabs are already ready.
-        if (tmdbState.tmdbTop250Films.isEmpty()) {
-            StartupBackgroundWork.backgroundBatch()
-            withTimeoutOrNull(15_000L) { tmdbDiscovery.loadTop250(metadataToken, maxPages = 1) }
-                ?.films?.takeIf { it.isNotEmpty() }?.let { tmdbState.tmdbTop250Films = it }
         }
     }
 }
@@ -129,12 +176,21 @@ internal fun EpisodeStillPreloader(
         val stills = episodes.entries.sortedBy { it.key }.mapNotNull { it.value.stillUrl }.distinct().take(24)
         if (stills.isEmpty()) return@LaunchedEffect
         val task = currentCoroutineContext()[Job]
+        val cache = AuthorizedPosterCache(context.applicationContext)
+        val slots = Semaphore(3)
         withContext(Dispatchers.IO) {
-            val cache = AuthorizedPosterCache(context.applicationContext)
-            for (url in stills) {
-                if (task?.isActive == false) break
-                if (cache.peekMemory(url, viewport = viewport) != null) continue
-                cache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+            coroutineScope {
+                for (url in stills) {
+                    if (task?.isActive == false) break
+                    if (cache.peekMemory(url, viewport = viewport) != null) continue
+                    launch {
+                        slots.withPermit {
+                            if (task?.isActive != false && cache.peekMemory(url, viewport = viewport) == null) {
+                                cache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -153,11 +209,12 @@ internal fun EpisodeStillPreloader(
             }
         }
         if (adjacent.isEmpty()) return@LaunchedEffect
-        delay(250L)
+        delay(200L)
         val task = currentCoroutineContext()[Job]
         val appContext = context.applicationContext
         val seasonStore = TmdbSeasonEpisodes(File(appContext.cacheDir, "tmdb-artwork"), NetworkArtworkFetcher)
         val posterCache = AuthorizedPosterCache(appContext)
+        val slots = Semaphore(3)
         withContext(Dispatchers.IO) {
             for (season in adjacent) {
                 if (task?.isActive == false) break
@@ -167,10 +224,18 @@ internal fun EpisodeStillPreloader(
                     seasonStore.lookup(tvId, season, metadataToken, indexedSpecials)
                 }.getOrDefault(emptyMap())
                 val stills = seasonMap.entries.sortedBy { it.key }.mapNotNull { it.value.stillUrl }.distinct().take(6)
-                for (url in stills) {
-                    if (task?.isActive == false) break
-                    if (posterCache.peekMemory(url, viewport = viewport) != null) continue
-                    posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                coroutineScope {
+                    for (url in stills) {
+                        if (task?.isActive == false) break
+                        if (posterCache.peekMemory(url, viewport = viewport) != null) continue
+                        launch {
+                            slots.withPermit {
+                                if (task?.isActive != false && posterCache.peekMemory(url, viewport = viewport) == null) {
+                                    posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -188,6 +253,7 @@ internal fun PersonalLibraryEpisodePreloader(
     val viewport = remember(density) {
         with(density) { Size(276.dp.roundToPx(), 156.dp.roundToPx()) }
     }
+    val warmedArtwork = remember(metadataToken) { ConcurrentHashMap.newKeySet<String>() }
     val warmedTargets = remember(metadataToken) { ConcurrentHashMap.newKeySet<Pair<Int, Int>>() }
     val targets = remember(personalFilms) {
         val tvKeyPattern = Regex("^tmdb-tv-(\\d+)$")
@@ -203,26 +269,71 @@ internal fun PersonalLibraryEpisodePreloader(
             sections.map { tvId to it }
         }.distinct().take(16)
     }
-    LaunchedEffect(active, targets, metadataToken, viewport) {
-        if (!active || targets.isEmpty() || metadataToken.isBlank()) return@LaunchedEffect
-        delay(900L)
+    LaunchedEffect(active, personalFilms, targets, metadataToken, viewport) {
+        if (!active || personalFilms.isEmpty()) return@LaunchedEffect
+        delay(150L)
         val task = currentCoroutineContext()[Job]
         val appContext = context.applicationContext
-        val seasonStore = TmdbSeasonEpisodes(File(appContext.cacheDir, "tmdb-artwork"), NetworkArtworkFetcher)
         val posterCache = AuthorizedPosterCache(appContext)
+        val artSlots = Semaphore(3)
+        // Step 1: warm personal library posters & w1280 hero backdrops so entering "我的"
+        // and any personal show detail displays artwork instantaneously.
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                for (film in personalFilms.take(18)) {
+                    if (task?.isActive == false) break
+                    val posterUrl = ArtworkRequestPolicy.url(film, hero = false)
+                    if (posterUrl != null && warmedArtwork.add("tile:$posterUrl") &&
+                        posterCache.peekMemory(posterUrl) == null) {
+                        launch {
+                            artSlots.withPermit {
+                                yieldForRemoteInput()
+                                posterCache.load(posterUrl, cancelled = { task?.isActive == false }, prefetch = true)
+                            }
+                        }
+                    }
+                    val heroUrl = ArtworkRequestPolicy.url(film, hero = true)
+                    if (heroUrl != null) {
+                        val preview = if (heroUrl.startsWith("https://image.tmdb.org/t/p/original/"))
+                            heroUrl.replace("/original/", "/w1280/") else heroUrl
+                        if (warmedArtwork.add("hero:$preview") &&
+                            posterCache.peekMemory(preview, hero = true) == null) {
+                            launch {
+                                artSlots.withPermit {
+                                    yieldForRemoteInput()
+                                    posterCache.load(preview, hero = true, cancelled = { task?.isActive == false }, prefetch = true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (targets.isEmpty() || metadataToken.isBlank()) return@LaunchedEffect
+        // Step 2: warm personal TV show season metadata + first 10 episode stills concurrently.
+        val seasonStore = TmdbSeasonEpisodes(File(appContext.cacheDir, "tmdb-artwork"), NetworkArtworkFetcher)
         withContext(Dispatchers.IO) {
             for (target in targets) {
                 if (task?.isActive == false) break
                 if (target in warmedTargets) continue
+                yieldForRemoteInput()
                 val (tvId, season) = target
                 val episodes = runCatching {
                     seasonStore.lookup(tvId, season, metadataToken, indexedSpecials = true)
                 }.getOrDefault(emptyMap())
                 val stills = episodes.entries.sortedBy { it.key }.mapNotNull { it.value.stillUrl }.distinct().take(10)
-                for (url in stills) {
-                    if (task?.isActive == false) break
-                    if (posterCache.peekMemory(url, viewport = viewport) != null) continue
-                    posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                coroutineScope {
+                    for (url in stills) {
+                        if (task?.isActive == false) break
+                        if (posterCache.peekMemory(url, viewport = viewport) != null) continue
+                        launch {
+                            artSlots.withPermit {
+                                if (task?.isActive != false && posterCache.peekMemory(url, viewport = viewport) == null) {
+                                    posterCache.load(url, cancelled = { task?.isActive == false }, prefetch = true, viewport = viewport)
+                                }
+                            }
+                        }
+                    }
                 }
                 warmedTargets.add(target)
             }

@@ -53,7 +53,7 @@ internal class HerrinRemoteMediaProbe(
 
     private suspend fun prepare(media: PlaybackMedia, personal: Boolean): Pair<Result, PlaybackMedia?> {
         var prepared: PlaybackMedia? = null
-        val result = inspect(media, personal = personal) { address, headers, mime, http11 ->
+        val result = inspect(media, personal = personal, captureManifest = !personal) { address, headers, mime, http11, manifest ->
             val inferredMime = mime ?: PlaybackFormatRetry.initialMime(address)
             val urlExtensionMime = PlaybackFormatRetry.initialMime(address)
             val effectiveDeclaredMime = media.declaredMime ?: when {
@@ -62,13 +62,15 @@ internal class HerrinRemoteMediaProbe(
                 else -> null
             }
             prepared = media.copy(uri = address, headers = headers,
-                declaredMime = effectiveDeclaredMime, spiderHttp11 = http11)
+                declaredMime = effectiveDeclaredMime, spiderHttp11 = http11,
+                verifiedInitialManifest = manifest)
         }
         return result to prepared
     }
 
     private suspend fun inspect(media: PlaybackMedia, personal: Boolean = false,
-        verified: (String, Map<String, String>, String?, Boolean) -> Unit = { _, _, _, _ -> }): Result {
+        captureManifest: Boolean = false,
+        verified: (String, Map<String, String>, String?, Boolean, VerifiedHlsManifest?) -> Unit = { _, _, _, _, _ -> }): Result {
         require(media.kernelPlayback == null) { "Whole-kernel selections must not enter the legacy media probe" }
         val began = System.nanoTime()
         val ioPhase = java.util.concurrent.atomic.AtomicReference("NO_CONNECT_EVENT")
@@ -152,6 +154,7 @@ internal class HerrinRemoteMediaProbe(
             evidence("MEDIA_REQUEST", "HOP=$hop")
             evidence(if (isLoopback(target)) "MEDIA_TARGET_PROXY" else "MEDIA_TARGET_REMOTE", "")
             var declaredMime: String? = null
+            var capturedManifest: VerifiedHlsManifest? = null
             val result = try { readSelected(request) readSourceResponse@ { reply ->
                 evidence("MEDIA_HEADERS", "MS=${((System.nanoTime()-began)/1_000_000).coerceAtMost(99999)}")
                 evidence("MEDIA_HTTP", "STATUS=${reply.code}")
@@ -201,12 +204,13 @@ internal class HerrinRemoteMediaProbe(
                     else -> "OTHER"
                 }, "")
                 val buffer = ByteArray((PROBE_RANGE_END + 1).toInt())
+                val stream = reply.body?.byteStream() ?: return@readSourceResponse Result.EMPTY_BODY
+                var streamEof = false
                 val size = try {
-                    val stream=reply.body?.byteStream() ?: return@readSourceResponse Result.EMPTY_BODY
                     var received=0
                     while(received<buffer.size) {
                         val count=stream.read(buffer,received,buffer.size-received)
-                        if(count<0)break
+                        if(count<0){ streamEof = true; break }
                         if(count==0)continue
                         if (received == 0) evidence("MEDIA_FIRST_BYTE", "MS=${((System.nanoTime()-began)/1_000_000).coerceAtMost(99999)}")
                         received+=count
@@ -246,6 +250,14 @@ internal class HerrinRemoteMediaProbe(
                     beginning.startsWith("#EXTM3U")
                 if (looksHls) return@readSourceResponse if (beginning.startsWith("#EXTM3U")) {
                     declaredMime = PlaybackFormatRetry.HLS
+                    // Reuse the already-verified HLS manifest for ExoPlayer's initial GET so
+                    // single-use / anti-replay signed M3U8 tokens are never consumed twice.
+                    if (captureManifest && !tv.herrin.app.nativeplayback.NativeFongMiRoute.isNativeProxy(url)) {
+                        capturedManifest = readBoundedManifest(
+                            url, contentType.ifBlank { PlaybackFormatRetry.HLS },
+                            buffer, size, stream, streamEof
+                        )
+                    }
                     Result.MEDIA
                 } else Result.INVALID_MANIFEST
                 val looksDash = contentType.contains("dash+xml") ||
@@ -270,7 +282,7 @@ internal class HerrinRemoteMediaProbe(
                 return Result.NETWORK_ERROR
             }
             if (result != null) {
-                if (result == Result.MEDIA) verified(url, headers, declaredMime, http11)
+                if (result == Result.MEDIA) verified(url, headers, declaredMime, http11, capturedManifest)
                 return result
             }
         }
@@ -300,6 +312,30 @@ internal class HerrinRemoteMediaProbe(
         else -> "OTHER"
     }
 
+    private fun readBoundedManifest(
+        url: String,
+        contentType: String,
+        prefix: ByteArray,
+        prefixSize: Int,
+        stream: java.io.InputStream,
+        alreadyEof: Boolean
+    ): VerifiedHlsManifest? = runCatching {
+        val out = java.io.ByteArrayOutputStream(maxOf(prefixSize, 4096))
+        out.write(prefix, 0, prefixSize)
+        if (!alreadyEof) {
+            val chunk = ByteArray(8192)
+            while (true) {
+                val read = stream.read(chunk)
+                if (read < 0) break
+                if (read == 0) continue
+                if (out.size() + read > MAX_VERIFIED_MANIFEST_BYTES) return@runCatching null
+                out.write(chunk, 0, read)
+            }
+        }
+        val clean = normalizeHlsManifestBytes(out.toByteArray()) ?: return@runCatching null
+        VerifiedHlsManifest(url, contentType, clean)
+    }.getOrNull()
+
     private fun isLoopback(uri: URI) = SpiderMediaTransport.isLocalHost(uri.host)
 
     private fun sameOrigin(a: URI, b: URI): Boolean =
@@ -311,8 +347,17 @@ internal class HerrinRemoteMediaProbe(
 
     companion object {
         const val PROBE_RANGE_END = 1023L
+        const val MAX_VERIFIED_MANIFEST_BYTES = 1_048_576
+
+        internal fun normalizeHlsManifestBytes(raw: ByteArray): ByteArray? {
+            if (raw.isEmpty()) return null
+            val text = raw.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+            if (!text.startsWith("#EXTM3U")) return null
+            return text.toByteArray(Charsets.UTF_8)
+        }
         private val selectedPlaybackClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .dns(PosterHttpTransport.PreferIpv4Dns)
                 .followRedirects(false).followSslRedirects(false)
                 .connectTimeout(5_000, TimeUnit.MILLISECONDS)
                 .readTimeout(5_000, TimeUnit.MILLISECONDS)

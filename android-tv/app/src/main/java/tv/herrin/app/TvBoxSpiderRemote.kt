@@ -284,18 +284,31 @@ class TvBoxSpiderService : Service() {
         { runnable -> Thread(runnable, "herrin-spider-search").apply { isDaemon = true } }
     ).apply { allowCoreThreadTimeOut(true) }
     private val searchingSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val exclusiveWaiters = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lingeringHungSearches = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun retireOnBlockedWatchdog() {
+        retiring = true
+        SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     // A cancelled Future may still be inside plugin code. Keep its read lock
-    // and site reservation until it actually returns. An uninterruptible
-    // operation still gets a hard deadline before an exclusive writer times out.
+    // and site reservation until it actually returns. Avoid killing the entire
+    // warm Spider process for a single slow background site unless it actually
+    // blocks an exclusive foreground waiter or saturates the overflow pool.
     private fun cancelSearch(future: java.util.concurrent.Future<*>, run: SpiderSearchRun) {
         run.cancelQueued()
         future.cancel(true)
         if (run.armDeadline()) watchdog.schedule({
             if (!run.done()) {
-                retiring = true
-                SpiderStartupTrace.mark(applicationContext, SpiderStartupTrace.Stage.WATCHDOG)
-                android.os.Process.killProcess(android.os.Process.myPid())
+                val lingering = lingeringHungSearches.incrementAndGet()
+                run.markLingering()
+                if (exclusiveWaiters.get() > 0 || lingering >= 3) {
+                    retireOnBlockedWatchdog()
+                } else {
+                    RuntimeDiagnostics.record("DETAIL", "SEARCH_DETACHED_LINGER", "LINGERING" to lingering.toLong())
+                }
             }
         }, SpiderSearchRun.CANCEL_GRACE_MS, TimeUnit.MILLISECONDS)
         val cancelled = run.cancelCalls()
@@ -338,6 +351,11 @@ class TvBoxSpiderService : Service() {
                     arg1 = cancelId
                     arg2 = 0
                 }) }
+                return@Handler true
+            }
+            if (message.arg2 == 1) {
+                // Soft background-search cancellation must never retire the worker process
+                // if the target search already finished or belonged to a non-concurrent op.
                 return@Handler true
             }
             val mustRetire = activeOperation == message.arg1 && authCaller?.first == message.replyTo
@@ -417,7 +435,7 @@ class TvBoxSpiderService : Service() {
                                         }
                                     } finally {
                                         if (readLocked) runtimeRwLock.readLock().unlock()
-                                        lifetime.finish()
+                                        if (lifetime.finishAndWasLingering()) lingeringHungSearches.decrementAndGet()
                                     }
                                 }
                                 futureRef = future
@@ -580,11 +598,28 @@ class TvBoxSpiderService : Service() {
                                 }
                             }
                             SpiderIpc.WAIT_FOR_SEARCHES -> {
+                                // Proactively cancel active background searches so foreground
+                                // playback acquires the exclusive runtime lock promptly.
+                                for (job in concurrentJobs.values.toList()) {
+                                    cancelSearch(job.future, job.lifetime)
+                                }
                                 // Never enter a provider or receive any film, URL or credentials.
                                 // A timed-out search still holds its read lock until it exits.
                                 val access = SpiderActivationAccess(runtimeRwLock)
-                                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                    access.run(addOnly = false) { Unit }
+                                val acquired = java.util.concurrent.atomic.AtomicBoolean(false)
+                                exclusiveWaiters.incrementAndGet()
+                                val waiterWatchdog = if (lingeringHungSearches.get() > 0) {
+                                    watchdog.schedule({
+                                        if (!acquired.get()) retireOnBlockedWatchdog()
+                                    }, 1_500L, TimeUnit.MILLISECONDS)
+                                } else null
+                                try {
+                                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                        access.run(addOnly = false) { acquired.set(true) }
+                                    }
+                                } finally {
+                                    waiterWatchdog?.cancel(false)
+                                    exclusiveWaiters.decrementAndGet()
                                 }
                                 JSONObject().put("ok", true).put("lockMs", access.waitMs)
                             }
@@ -752,6 +787,7 @@ internal class TvBoxSpiderBridge(context: Context) {
     private val pending = mutableMapOf<Int, CompletableDeferred<String>>()
     private val cooperativeCancels = mutableMapOf<Int, CompletableDeferred<Boolean>>()
     private val searchRequests=mutableSetOf<Int>()
+    private val concurrentSearchRequestIds = mutableSetOf<Int>()
     private val waitingForBind = mutableListOf<CompletableDeferred<Messenger>>()
     private val nextId = SpiderIpc.requestIds
     @Volatile private var remote: Messenger? = null
@@ -769,6 +805,23 @@ internal class TvBoxSpiderBridge(context: Context) {
     private var retirementId=-1
     private var retirementReaper:Job?=null
     internal fun pendingSearchRequests(): Int = pending.size
+
+    /** Cooperatively cancel in-flight concurrent background Spider searches so foreground playback starts promptly without killing :spider. */
+    fun cancelBackgroundSearches() {
+        cleanupScope.launch {
+            val server = remote ?: return@launch
+            val ids = concurrentSearchRequestIds.toList()
+            for (id in ids) {
+                runCatching {
+                    server.send(Message.obtain(null, SpiderIpc.CANCEL_REQUEST).apply {
+                        arg1 = id
+                        arg2 = 1 // soft cancel concurrent SEARCH only; never trigger mustRetire kill
+                        replyTo = responses
+                    })
+                }
+            }
+        }
+    }
     @Volatile private var generation = 0
     @Volatile private var hydratedGeneration = -1
     private val sourceSession = SpiderSourceSession()
@@ -1274,7 +1327,10 @@ internal class TvBoxSpiderBridge(context: Context) {
                 ?.coerceIn(200,150_000) ?: 150_000L
             val foregroundAuthorization = operation == SpiderIpc.PLAY && payload.optBoolean("foregroundPlayback")
             pending[id] = deferred
-            if(kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget]!=null)searchRequests.add(id)
+            if (kotlinx.coroutines.currentCoroutineContext()[SpiderRequestBudget] != null) {
+                searchRequests.add(id)
+                if (operation == SpiderIpc.SEARCH) concurrentSearchRequestIds.add(id)
+            }
             try {
                 server.send(Message.obtain(null, operation).apply {
                     arg1 = id
@@ -1338,6 +1394,7 @@ internal class TvBoxSpiderBridge(context: Context) {
             } finally {
                 pending.remove(id)
                 searchRequests.remove(id)
+                concurrentSearchRequestIds.remove(id)
                 SpiderAuthorizationUi.clear(this@TvBoxSpiderBridge)
             }
         }

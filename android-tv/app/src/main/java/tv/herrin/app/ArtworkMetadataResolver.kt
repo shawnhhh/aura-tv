@@ -562,7 +562,7 @@ internal object NetworkArtworkFetcher : ArtworkJsonFetcher {
         val now = System.nanoTime() / 1_000_000
         val delay = nextRequestAtMs - now
         if (delay > 0) Thread.sleep(delay)
-        nextRequestAtMs = System.nanoTime() / 1_000_000 + 320L
+        nextRequestAtMs = System.nanoTime() / 1_000_000 + 50L
     }
 
     override fun load(url: String, readAccessToken: String): String? {

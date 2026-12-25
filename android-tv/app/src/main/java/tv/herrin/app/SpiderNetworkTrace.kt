@@ -14,7 +14,8 @@ internal object SpiderNetworkTrace {
     @Volatile private var active: Session? = null
     fun start(context: Context): AutoCloseable = Session(File(context.filesDir,"spider-network-shape.json")).also { active=it; it.reset() }
     fun event(code: String) { active?.record(code, 0, 0) }
-    private val search = ThreadLocal<SpiderSearchRun>()
+    private val search = InheritableThreadLocal<SpiderSearchRun>()
+    @JvmStatic fun currentSearch(): SpiderSearchRun? = search.get()
     fun <T> inSearch(owner: SpiderSearchRun, block: () -> T): T {
         val previous = search.get()
         search.set(owner)

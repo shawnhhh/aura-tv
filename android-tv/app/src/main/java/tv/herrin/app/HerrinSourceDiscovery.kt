@@ -380,7 +380,7 @@ internal class HerrinSourceDiscovery(private val cache: HerrinDiscoveryCache? = 
                                 if (snapshot.revision == revision && version.get() == ticket) {
                                     if (node.type != HerrinSourceType.NAS && detail.film.playbackEpisodes.isNotEmpty()) {
                                         if (liveDetails.size >= 16) liveDetails.remove(liveDetails.keys.first())
-                                        liveDetails[hit.key] = CachedDetail(revision, System.nanoTime() + 20_000_000_000L, detail)
+                                        liveDetails[hit.key] = CachedDetail(revision, System.nanoTime() + 180_000_000_000L, detail)
                                     }
                                     deliver()
                                 }

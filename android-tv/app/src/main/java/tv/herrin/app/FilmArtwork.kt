@@ -225,9 +225,16 @@ private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap?
                 cache.load(target.replace("/original/", "/w1280/"), hero = true, cancelled = cancelled)
             }
             if (preview != null) poster = preview
+            val upgraded = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                cache.load(target, allowHttp, hero, cancelled, prefetch = preview != null)
+            }
+            if (upgraded != null) poster = upgraded
+        } else {
+            val upgraded = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                cache.load(target, allowHttp, hero, cancelled)
+            }
+            if (upgraded != null) poster = upgraded
         }
-        val upgraded = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { cache.load(target, allowHttp, hero, cancelled) }
-        if (upgraded != null) poster = upgraded
 
     }
     return poster
@@ -236,7 +243,7 @@ private fun rememberAuthorizedPoster(film: Film, hero: Boolean = false): Bitmap?
 /** Small bounded private disk cache; no SDK tracker, cookies, or downloaded executable content. */
 class AuthorizedPosterCache(
     private val context: Context,
-    private val openConnection: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection }
+    private val openConnection: ((String) -> HttpURLConnection)? = null
 ) {
     companion object {
         // Bound decoded bitmaps (not just compressed JPEG bytes) across LazyRow
@@ -255,7 +262,7 @@ class AuthorizedPosterCache(
         // serialize every poster behind one global network lock.
         private val imageLocks = PosterStripeGate()
         private val networkSlots = PosterRequestBudget()
-        private val decodeSlot = java.util.concurrent.Semaphore(1, true)
+        private val decodeSlot = java.util.concurrent.Semaphore(2, true)
     }
 
     private data class MemoryEntry(
@@ -352,59 +359,76 @@ class AuthorizedPosterCache(
             try {
                 if (cancelled()) return null
                 val networkStarted = System.nanoTime()
-                val connection = openConnection(url).apply {
-                    connectTimeout = 7000
-                    readTimeout = 8000
-                    instanceFollowRedirects = false
-                    setRequestProperty("Accept", "image/jpeg,image/png,image/webp")
-                }
-                try {
-                    val status = connection.responseCode
-                    if (status != 200) {
-                        RuntimeDiagnostics.record("NAVIGATION", "POSTER_HTTP_FAILED", "HTTP" to status.toLong(),
-                            "MS" to (System.nanoTime() - networkStarted) / 1_000_000, level = "WARN")
-                        return null
-                    }
-                    val type = connection.contentType?.lowercase()?.substringBefore(';') ?: return null
-                    if (type !in setOf("image/jpeg", "image/png", "image/webp")) return null
-                    val data = java.io.ByteArrayOutputStream()
-                    connection.inputStream.use { stream ->
-                        val chunk = ByteArray(8192)
-                        while (true) {
-                            if (cancelled()) return null
-                            val count = stream.read(chunk)
-                            if (count < 0) break
-                            if (data.size() + count > 8_000_000) return null
-                            data.write(chunk, 0, count)
+                val customOpen = openConnection
+                val bytes: ByteArray = if (customOpen == null) {
+                    when (val fetched = PosterHttpTransport.fetch(url, cancelled)) {
+                        is PosterHttpTransport.Result.Success -> fetched.bytes
+                        is PosterHttpTransport.Result.HttpError -> {
+                            RuntimeDiagnostics.record("NAVIGATION", "POSTER_HTTP_FAILED", "HTTP" to fetched.status.toLong(),
+                                "MS" to (System.nanoTime() - networkStarted) / 1_000_000, level = "WARN")
+                            return null
                         }
-                    }
-                    val bytes = data.toByteArray()
-                    if (cancelled()) return null
-                    val networkMs = (System.nanoTime() - networkStarted) / 1_000_000
-                    val decodeStarted = System.nanoTime()
-                    val bitmap = decode(bytes, hero, cancelled, viewport)
-                    RuntimeDiagnostics.record("NAVIGATION", if (bitmap == null) "POSTER_DECODE_UNAVAILABLE" else "POSTER_DECODED",
-                        "NETWORK_MS" to networkMs, "DECODE_MS" to (System.nanoTime() - decodeStarted) / 1_000_000,
-                        "BYTES" to bytes.size.toLong(), "PREFETCH" to if (prefetch) 1L else 0L)
-                    if (bitmap == null) return null
-                    if (cancelled()) {
-                        bitmap.recycle()
-                        return null
-                    }
-                    // Directory enumeration, sorting and disk-usage walks are
-                    // expensive when 60+ posters arrive on a cold TV home.
-                    // Store first, then prune at most once per 16 image writes.
-                    val folder = file.parentFile
-                    if (folder != null && (folder.isDirectory || folder.mkdirs())) {
-                        runCatching {
-                            file.writeBytes(bytes)
-                            PosterDiskCacheMaintenance.onImageStored(folder, file)
+                        PosterHttpTransport.Result.Cancelled -> {
+                            RuntimeDiagnostics.record("NAVIGATION", "POSTER_CANCELLED", level = "DEBUG")
+                            return null
                         }
+                        PosterHttpTransport.Result.Unsupported -> return null
                     }
-                    return rememberDecoded(bitmap)
-                } finally {
-                    connection.disconnect()
+                } else {
+                    val connection = customOpen(url).apply {
+                        connectTimeout = 7000
+                        readTimeout = 8000
+                        instanceFollowRedirects = false
+                        setRequestProperty("Accept", "image/jpeg,image/png,image/webp")
+                    }
+                    try {
+                        val status = connection.responseCode
+                        if (status != 200) {
+                            RuntimeDiagnostics.record("NAVIGATION", "POSTER_HTTP_FAILED", "HTTP" to status.toLong(),
+                                "MS" to (System.nanoTime() - networkStarted) / 1_000_000, level = "WARN")
+                            return null
+                        }
+                        val type = connection.contentType?.lowercase()?.substringBefore(';') ?: return null
+                        if (type !in setOf("image/jpeg", "image/png", "image/webp")) return null
+                        val data = java.io.ByteArrayOutputStream()
+                        connection.inputStream.use { stream ->
+                            val chunk = ByteArray(8192)
+                            while (true) {
+                                if (cancelled()) return null
+                                val count = stream.read(chunk)
+                                if (count < 0) break
+                                if (data.size() + count > 8_000_000) return null
+                                data.write(chunk, 0, count)
+                            }
+                        }
+                        data.toByteArray()
+                    } finally {
+                        connection.disconnect()
+                    }
                 }
+                if (cancelled()) return null
+                val networkMs = (System.nanoTime() - networkStarted) / 1_000_000
+                val decodeStarted = System.nanoTime()
+                val bitmap = decode(bytes, hero, cancelled, viewport)
+                RuntimeDiagnostics.record("NAVIGATION", if (bitmap == null) "POSTER_DECODE_UNAVAILABLE" else "POSTER_DECODED",
+                    "NETWORK_MS" to networkMs, "DECODE_MS" to (System.nanoTime() - decodeStarted) / 1_000_000,
+                    "BYTES" to bytes.size.toLong(), "PREFETCH" to if (prefetch) 1L else 0L)
+                if (bitmap == null) return null
+                if (cancelled()) {
+                    bitmap.recycle()
+                    return null
+                }
+                // Directory enumeration, sorting and disk-usage walks are
+                // expensive when 60+ posters arrive on a cold TV home.
+                // Store first, then prune at most once per 16 image writes.
+                val folder = file.parentFile
+                if (folder != null && (folder.isDirectory || folder.mkdirs())) {
+                    runCatching {
+                        file.writeBytes(bytes)
+                        PosterDiskCacheMaintenance.onImageStored(folder, file)
+                    }
+                }
+                return rememberDecoded(bitmap)
             } finally {
                 networkSlots.release(hero = hero)
             }

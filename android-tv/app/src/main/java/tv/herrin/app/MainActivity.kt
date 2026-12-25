@@ -708,7 +708,7 @@ private fun Herrin(startup: StartupPresentation) {
 
     val tmdbState = remember(context) { TmdbScreenState(HerrinDiscoveryCache.shared(context)) }
     PersonalLibraryStartupImport(enabled = !startup.showing)
-    val personalSnapshot = rememberPersonalBrowseFilms(!startup.showing, personalSourceConfigEpoch)
+    val personalSnapshot = rememberPersonalBrowseFilms(startup.networkReady || !startup.showing, personalSourceConfigEpoch)
     val personalBrowseFilms = personalSnapshot.films
 
     SourceSearchLifecycle(tmdbState)
@@ -1590,8 +1590,8 @@ private fun Herrin(startup: StartupPresentation) {
     LaunchedEffect(category, metadataToken) {
         TmdbBrowsePage.from(category)?.let { tmdbBrowseState.hydrate(it) }
     }
-    LaunchedEffect(tmdbBrowseState, startup.showing, tmdbState.cacheHydrated) {
-        if (!startup.showing && tmdbState.cacheHydrated) tmdbBrowseState.restoreCategories()
+    LaunchedEffect(tmdbBrowseState, startup.networkReady, tmdbState.cacheHydrated) {
+        if (startup.networkReady && tmdbState.cacheHydrated) tmdbBrowseState.restoreCategories()
     }
     BrowseWorkKnowledge(screen == "browse" && !startup.showing && tmdbConnectivity == TmdbProbeState.CONNECTED,
         metadataToken, tmdbBrowseState, tmdbBrowseRepository)
@@ -1607,7 +1607,7 @@ private fun Herrin(startup: StartupPresentation) {
         tmdbState.tmdbDiscoveryStatus = "TMDB 栏目已更新；播放时优先检索 SMB／WebDAV"
     }
     val backgroundPreloadAllowed = screen == "browse" &&
-        !startup.showing && startup.networkReady && tmdbState.cacheHydrated
+        startup.networkReady && tmdbState.cacheHydrated
     BrowseTabPreloader(
         active = backgroundPreloadAllowed,
         category = category,
@@ -2925,6 +2925,7 @@ private fun Herrin(startup: StartupPresentation) {
         if (spiderActive && screen == "player" && !spiderDetailPending &&
             tmdbState.automaticSearch == null && !playbackNeedsRefresh) {
             tmdbState.sourceDiscoveries[film.id]?.spiderPaused = true
+            spiderBridge.cancelBackgroundSearches()
             var ownsDiscoveryLock = false
             try {
             withTimeoutOrNull(18_000L) { tmdbState.discoverySpiderLock.lock(); ownsDiscoveryLock = true }
@@ -3778,6 +3779,7 @@ private fun Herrin(startup: StartupPresentation) {
             return true
         }
         tmdbState.sourceDiscoveries[film.id]?.spiderPaused = hit.node.type == HerrinSourceType.TVBOX_SPIDER
+        if (hit.node.type == HerrinSourceType.TVBOX_SPIDER) spiderBridge.cancelBackgroundSearches()
         val clickStartedAt = SystemClock.elapsedRealtime()
         val boundFilm = tmdbState.tmdbResolved[film.id]
         if (tmdbState.loadedDiscoveryHits[film.id] == hit.key && tmdbState.sourceSelectionReady(film.id) &&

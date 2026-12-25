@@ -5,8 +5,10 @@ import androidx.annotation.NonNull;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.utils.Util;
 
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -59,7 +61,21 @@ public class OkDns implements Dns {
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
         Supplier<Doh> supplier = this.supplier;
         if (supplier != null) initDoh(supplier);
-        return (doh != null ? doh : Dns.SYSTEM).lookup(get(hostname));
+        List<InetAddress> resolved = (doh != null ? doh : Dns.SYSTEM).lookup(get(hostname));
+        return preferIpv4(resolved);
+    }
+
+    static List<InetAddress> preferIpv4(List<InetAddress> addresses) {
+        if (addresses == null || addresses.size() <= 1) return addresses;
+        List<InetAddress> v4 = new ArrayList<>(addresses.size());
+        List<InetAddress> other = new ArrayList<>(addresses.size());
+        for (InetAddress address : addresses) {
+            if (address instanceof Inet4Address) v4.add(address);
+            else other.add(address);
+        }
+        if (v4.isEmpty() || other.isEmpty()) return addresses;
+        v4.addAll(other);
+        return v4;
     }
 
     private synchronized void initDoh(Supplier<Doh> supplier) {

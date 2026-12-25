@@ -42,6 +42,23 @@ class DemoCatalog : CatalogSource {
     )
 }
 interface FavoritesStore { fun ids(): Set<String>; fun toggle(id: String) }
+/** In-memory verified initial HLS manifest captured during pre-play probe; never persisted. */
+class VerifiedHlsManifest internal constructor(
+    val uri: String,
+    val contentType: String,
+    val bytes: ByteArray
+) {
+    override fun equals(other: Any?): Boolean = other is VerifiedHlsManifest &&
+        uri == other.uri && contentType == other.contentType && bytes.contentEquals(other.bytes)
+
+    override fun hashCode(): Int {
+        var result = uri.hashCode()
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
 /** Legal source resolvers supply URLs and headers; credentials must never be committed. */
 data class PlaybackRequest(val filmId: String, val episode: Int, val line: String)
 data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emptyMap(),
@@ -64,7 +81,8 @@ data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emp
                          internal val subtitleEpisode: Int? = null,
                          internal val subtitleEpisodeUnresolved: Boolean = false,
                          internal val subtitleChannel: String = "",
-                         internal val spiderHttp11: Boolean = false)
+                         internal val spiderHttp11: Boolean = false,
+                         internal val verifiedInitialManifest: VerifiedHlsManifest? = null)
 sealed interface PlaybackResult {
     data class Ready(val media: PlaybackMedia) : PlaybackResult
     data class Unavailable(val reason: String, internal val expiredBeforePlay: Boolean = false) : PlaybackResult
