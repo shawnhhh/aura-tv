@@ -61,6 +61,9 @@ class M424SeasonDpadInstrumentedTest {
         compose.waitForIdle()
         compose.onNodeWithTag("season-tab-2").performKeyInput { pressKey(Key.DirectionRight) }
         compose.onNodeWithTag("season-tab-3").assertIsFocused()
+        assertEquals(2, selected)
+        compose.onNodeWithTag("season-tab-3").performKeyInput { pressKey(Key.Enter) }
+        compose.onNodeWithTag("season-tab-3").assertIsFocused()
         compose.waitUntil(3000) { selected == 3 }
         compose.onNodeWithTag("season-tab-3").performKeyInput { pressKey(Key.DirectionDown) }
         compose.waitUntil(3000) {

@@ -31,6 +31,9 @@ class CredentialStorageTest {
             assertFalse(context.getSharedPreferences("herrin", 0).contains("tmdb_read_token"))
             val encoded = context.getSharedPreferences("herrin_personal_secrets",0).getString("tmdb", "")!!
             assertFalse(encoded.contains(token))
+            // The encrypted payload can commit before the old saved marker.
+            assertTrue(context.getSharedPreferences("herrin", 0).edit()
+                .remove("tmdb_token_saved").commit())
             assertEquals(token, Preferences(context).tmdbReadToken)
         } finally { prefs.tmdbReadToken = "" }
         assertEquals("", Preferences(context).tmdbReadToken)

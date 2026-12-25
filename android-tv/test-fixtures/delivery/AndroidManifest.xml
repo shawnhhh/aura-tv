@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="tv.herrin.audit">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="HERRIN Delivery Audit" android:usesCleartextTraffic="true"/>
+    <instrumentation android:name="tv.herrin.audit.Driver" android:targetPackage="tv.herrin.app"/>
+</manifest>

@@ -15,6 +15,26 @@ class ArtworkMetadataResolverTest {
     private fun film(title: String, year: String, category: String = "剧集") = Film(
         "tvbox-example", title, "", category, year, "", R.drawable.photofilm_orbit)
 
+    @Test fun concurrentShelfRequestsShareTheSameNegativeLookup() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val resolver = ArtworkMetadataResolver(temp.root, ArtworkJsonFetcher { _, _ ->
+            calls.incrementAndGet()
+            Thread.sleep(20)
+            """{"results":[]}"""
+        })
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val pending = List(4) { workers.submit<EnrichedArtwork?> {
+                resolver.lookup(film("不存在的条目", "1990"), exampleToken)
+            } }
+            pending.forEach { assertNull(it.get(5, java.util.concurrent.TimeUnit.SECONDS)) }
+            // One TV search plus the existing movie fallback.
+            assertEquals(2, calls.get())
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
     @Test fun `title cleaning removes bitrate tags while preserving film identity`() {
         assertEquals("庆余年第二季", ArtworkTitle.normalize(" 庆余年 第二季【4K·国语】 "))
         assertEquals("庆余年 第二季", ArtworkTitle.searchQuery("庆余年 第二季【4K】"))

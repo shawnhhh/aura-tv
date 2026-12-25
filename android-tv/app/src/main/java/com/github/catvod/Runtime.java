@@ -44,7 +44,8 @@ public class Runtime {
     }
 
     public static void toast(String text) {
-        get().toast.accept(text);
+        Consumer<String> listener = get().toast;
+        if (listener != null) listener.accept(text);
     }
 
     public static void setDialog(BiFunction<String, Function<String, CompletableFuture<String>>, CompletableFuture<String>> dialog) {

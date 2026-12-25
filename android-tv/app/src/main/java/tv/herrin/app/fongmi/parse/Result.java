@@ -25,8 +25,18 @@ public final class Result {
                 position = position >= 0 && position < entries.size() ? position : 0;
                 result.url = str(entries.get(position).getAsJsonObject(),"v");
             }
-        } else if (urls != null && urls.isJsonArray() && urls.getAsJsonArray().size() > 0)
-            result.url = urls.getAsJsonArray().get(0).getAsString();
+        } else if (urls != null && urls.isJsonArray()) {
+            // CatVod's array can alternate names and URLs. A quality caption
+            // must never become the input to a configured web parser.
+            for (JsonElement entry : urls.getAsJsonArray()) {
+                if (!entry.isJsonPrimitive()) continue;
+                String candidate = entry.getAsString();
+                if (candidate.regionMatches(true, 0, "https://", 0, 8) || candidate.regionMatches(true, 0, "http://", 0, 7)) {
+                    result.url = candidate;
+                    break;
+                }
+            }
+        }
         JsonElement headers = object.get("header");
         if (headers != null && headers.isJsonPrimitive()) {
             try { headers = JsonParser.parseString(headers.getAsString()); } catch (RuntimeException ignored) {}

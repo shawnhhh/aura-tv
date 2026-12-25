@@ -39,6 +39,7 @@ internal class TvBoxCatalogSnapshot(private val context: Context, private val ma
                 .put("artwork", publicImage(film.artworkUrl) ?: "")
                 .put("backdrop", publicImage(film.backdropUrl) ?: "")
                 .put("metadata", film.metadataSource == "TMDB")
+                .put("tmdbTvId", film.tmdbTvId ?: JSONObject.NULL)
                 .put("rating", if (film.ratingProvider == "TMDB") film.ratingValue else JSONObject.NULL)
                 .put("runtime", film.runtimeMinutes ?: JSONObject.NULL))
         }
@@ -70,14 +71,17 @@ internal class TvBoxCatalogSnapshot(private val context: Context, private val ma
                     it.matches(Regex("[\\p{L}\\p{N}_.:-]{1,200}"))
                 } ?: return@mapNotNull null
                 val title = item.optString("title").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val savedTvId = if (item.isNull("tmdbTvId")) null else item.optInt("tmdbTvId", 0).takeIf { it > 0 }
+                val fallbackTvId = Regex("^tmdb-tv-(\\d+)$").matchEntire(id)?.groupValues?.get(1)?.toIntOrNull()
                 Film(id, title, item.optString("subtitle"), item.optString("category"),
                     item.optString("year"), item.optString("synopsis"),
                     R.drawable.photofilm_orbit, artworkUrl = publicImage(item.optString("artwork")),
                     backdropUrl = publicImage(item.optString("backdrop")),
-                    metadataSource = if (item.optBoolean("metadata")) "TMDB" else null,
+                    metadataSource = if (item.optBoolean("metadata") || fallbackTvId != null) "TMDB" else null,
                     ratingValue = if (item.isNull("rating")) null else item.optDouble("rating"),
                     ratingProvider = if (item.optBoolean("metadata")) "TMDB" else null,
-                    runtimeMinutes = if (item.isNull("runtime")) null else item.optInt("runtime"))
+                    runtimeMinutes = if (item.isNull("runtime")) null else item.optInt("runtime"),
+                    tmdbTvId = savedTvId ?: fallbackTvId)
             }
         }.getOrDefault(emptyList())
     }

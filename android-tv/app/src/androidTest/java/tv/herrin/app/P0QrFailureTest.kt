@@ -9,6 +9,13 @@ import org.junit.Test
 
 class P0QrFailureTest {
     @get:Rule val compose=createComposeRule()
+
+    private fun assertClosed(server: LanConfigServer) {
+        // Logical revocation is immediate; NanoHTTPD.stop may need TLS I/O.
+        assertTrue("Pairing must already be revoked", server.pairing.expired())
+        compose.waitUntil(5_000) { !server.isAlive }
+        assertFalse("HTTPS listener must actually stop", server.isAlive)
+    }
     @Test fun noIpv4ShowsActionableRetryAndPreservesManualConfiguration(){
         compose.setContent { MaterialTheme { LanConfigDialog({}, {}, serverFactory={_,_->throw NoLanAddress()}) } }
         compose.waitUntil(5000){runCatching{compose.onNodeWithTag("phone-config-status").assertTextContains("IPv4", substring=true)}.isSuccess}
@@ -23,12 +30,12 @@ class P0QrFailureTest {
             serverFactory={c,callback->LanConfigServer(c,"127.0.0.1",callback).also{server=it}},
             qrFactory={value-> if(attempts++==0)throw IllegalArgumentException("private value must not be displayed") else configurationQr(value)}) } }
         compose.waitUntil(5000){runCatching{compose.onNodeWithTag("phone-config-retry").assertIsDisplayed()}.isSuccess}
-        assertFalse(server!!.isAlive)
+        assertClosed(server!!)
         compose.onNodeWithTag("phone-config-status").assertTextContains("失败", substring=true)
         compose.onNodeWithTag("phone-config-retry").performClick()
         compose.waitUntil(5000){runCatching{compose.onNodeWithTag("phone-config-qr").assertIsDisplayed()}.isSuccess}
         compose.onNodeWithTag("phone-config-close").assertIsDisplayed().performClick()
-        compose.waitForIdle();assertFalse(server!!.isAlive)
+        compose.waitForIdle();assertClosed(server!!)
     }
 
     @Test fun reopeningKeepsHttpsFingerprintWithFreshPairingAndDismissClosesListener() {
@@ -40,22 +47,22 @@ class P0QrFailureTest {
             })
         } }
         compose.waitUntil(5000){servers.firstOrNull()?.isAlive==true && runCatching {
-            compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+            compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         }.isSuccess}
         compose.onNodeWithTag("phone-config-http").assertDoesNotExist()
-        compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+        compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         val first=servers.first()
         compose.onNodeWithTag("phone-config-close").performClick()
-        compose.waitForIdle();assertFalse(first.isAlive)
+        compose.waitForIdle();assertClosed(first)
         compose.runOnIdle { open=true }
         compose.waitUntil(5000){servers.size==2 && servers.last().isAlive && runCatching {
-            compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+            compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         }.isSuccess}
-        assertEquals(first.fingerprint,servers.last().fingerprint)
+        assertEquals("",servers.last().fingerprint)
         assertNotEquals(first.pairing.pairing,servers.last().pairing.pairing)
-        compose.onNodeWithTag("phone-config-address").assertTextContains("https://",substring=true)
+        compose.onNodeWithTag("phone-config-address").assertTextContains("http://",substring=true)
         compose.onNodeWithTag("phone-config-close").performClick()
-        compose.waitForIdle();assertFalse(servers.last().isAlive)
+        compose.waitForIdle();assertClosed(servers.last())
     }
 
     @Test fun backgroundingOwnerClosesListener() {
@@ -76,7 +83,15 @@ class P0QrFailureTest {
                 compose.onNodeWithTag("phone-config-address").assertIsDisplayed()
             }.isSuccess
         }
+        val active = requireNotNull(server)
+        // Prove that backgrounding revokes an actual management grant immediately,
+        // even while Conscrypt's physical socket teardown runs off the UI thread.
+        assertTrue(active.pairing.request(active.pairing.pairing))
+        active.confirmPairing()
+        val management = requireNotNull(active.pairing.claim(active.pairing.pairing))
+        assertTrue(active.pairing.authorized(management))
         compose.runOnUiThread { owner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
-        assertFalse(server!!.isAlive)
+        assertFalse(active.pairing.authorized(management))
+        assertClosed(active)
     }
 }

@@ -14,15 +14,31 @@ internal object SpiderNetworkTrace {
     @Volatile private var active: Session? = null
     fun start(context: Context): AutoCloseable = Session(File(context.filesDir,"spider-network-shape.json")).also { active=it; it.reset() }
     fun event(code: String) { active?.record(code, 0, 0) }
+    private val search = InheritableThreadLocal<SpiderSearchRun>()
+    @JvmStatic fun currentSearch(): SpiderSearchRun? = search.get()
+    fun <T> inSearch(owner: SpiderSearchRun, block: () -> T): T {
+        val previous = search.get()
+        search.set(owner)
+        return try { block() } finally {
+            if (previous == null) search.remove() else search.set(previous)
+        }
+    }
+
     @JvmStatic fun listener(): EventListener {
-        val session=active ?: return EventListener.NONE
+        val owner = search.get()
+        val session = active
+        if (session == null && owner == null) return EventListener.NONE
         val started=System.nanoTime()
         val stage=SpiderStartupTrace.currentStage?.name ?: "UNKNOWN"
         return object : EventListener() {
+            override fun callStart(call: Call) { owner?.track(call) }
+            override fun callEnd(call: Call) { owner?.release(call) }
             override fun responseHeadersEnd(call: Call, response: Response) {
-                session.record("HTTP_"+stage,response.code,(System.nanoTime()-started)/1_000_000)
+                session?.record("HTTP_"+stage,response.code,(System.nanoTime()-started)/1_000_000)
             }
             override fun callFailed(call: Call, ioe: IOException) {
+                owner?.release(call)
+                if (session == null) return
                 val kind=when(ioe) {
                     is java.net.UnknownHostException -> "DNS"
                     is javax.net.ssl.SSLException -> "TLS"

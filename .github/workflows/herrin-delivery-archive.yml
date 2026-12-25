@@ -1,0 +1,63 @@
+name: HERRIN verify large delivery archive
+on:
+  push:
+    branches: ['codex/herrin-p0-live-playback-20261110']
+    paths: ['.github/herrin-delivery-archive.json']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Verify the original Debug ZIP and prepare two parts for 32 MiB clients
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess, zipfile
+          request = json.loads(Path('.github/herrin-delivery-archive.json').read_text())
+          artifact_id = int(request['artifact'])
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact_id}"
+          meta = json.loads(subprocess.check_output(['gh', 'api', endpoint]))
+          assert meta['name'] == 'HERRIN-personal-library-debug-diagnostic'
+          assert meta['workflow_run']['head_branch'] == os.environ['GITHUB_REF_NAME']
+          assert meta['workflow_run']['head_repository_id'] == int(os.environ['GITHUB_REPOSITORY_ID'])
+          assert meta['workflow_run']['head_sha'] == request['source']
+          assert meta['workflow_run']['id'] == request['run']
+          assert 32 * 1024**2 < meta['size_in_bytes'] <= 60 * 1024**2
+          archive = Path('original.zip')
+          with archive.open('wb') as dest:
+              subprocess.run(['gh', 'api', endpoint + '/zip'], stdout=dest, check=True)
+          raw = archive.read_bytes()
+          assert len(raw) == meta['size_in_bytes']
+          assert 'sha256:' + hashlib.sha256(raw).hexdigest() == meta['digest'] == request['digest']
+          with zipfile.ZipFile(archive) as delivery:
+              assert delivery.read('SOURCE_COMMIT.txt').decode().strip() == request['source']
+              assert delivery.getinfo('app-debug.apk').file_size <= 160 * 1024**2
+              digest = hashlib.sha256(delivery.read('app-debug.apk')).hexdigest()
+              assert digest == delivery.read('SHA256SUMS.txt').decode().split()[0]
+              print('Verified Debug APK SHA-256', digest)
+          mid = len(raw) // 2
+          Path('archive.1').write_bytes(raw[:mid])
+          Path('archive.2').write_bytes(raw[mid:])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HERRIN-verified-archive-1
+          path: archive.1
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HERRIN-verified-archive-2
+          path: archive.2
+          compression-level: 0
+          retention-days: 1

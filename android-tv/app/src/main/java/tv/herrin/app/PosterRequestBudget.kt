@@ -20,13 +20,15 @@ internal class PosterRequestBudget(
     heroCapacity: Int = HERO_CONCURRENCY
 ) {
     companion object {
-        const val TILE_CONCURRENCY = 3
-        const val HERO_CONCURRENCY = 1
+        const val TILE_CONCURRENCY = 6
+        const val HERO_CONCURRENCY = 2
         private const val WAIT_POLL_MS = 35L
     }
 
     private val tiles: Semaphore
     private val heroes: Semaphore
+    private val tileCap = tileCapacity
+    private val heroCap = heroCapacity
 
     init {
         require(tileCapacity > 0 && heroCapacity > 0)
@@ -34,10 +36,21 @@ internal class PosterRequestBudget(
         heroes = Semaphore(heroCapacity, true)
     }
 
-    fun acquire(hero: Boolean, cancelled: () -> Boolean = { false }): Boolean {
+    fun acquire(hero: Boolean, cancelled: () -> Boolean = { false }): Boolean = acquire(hero, false, cancelled)
+
+    fun acquire(hero: Boolean, prefetch: Boolean, cancelled: () -> Boolean): Boolean {
         val permits = if (hero) heroes else tiles
         if (cancelled()) return false
         try {
+            // Background warming must leave capacity for visible tiles and active heroes,
+            // and must never queue ahead of waiting foreground work.
+            if (prefetch) {
+                val reserve = if (hero) 1 else if (tileCap >= 4) 2 else 1
+                if (permits.availablePermits() <= reserve || !permits.tryAcquire(0, TimeUnit.MILLISECONDS)) return false
+                if (!cancelled()) return true
+                permits.release()
+                return false
+            }
             while (!cancelled()) {
                 if (!permits.tryAcquire(WAIT_POLL_MS, TimeUnit.MILLISECONDS)) continue
                 if (!cancelled()) return true

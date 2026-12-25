@@ -23,7 +23,14 @@ data class Film(val id: String, val title: String, val subtitle: String, val cat
                 val tmdbTvId: Int? = null,
                 val imdbId: String? = null, val imdbRating: Double? = null,
                 val imdbVotes: Int? = null,
-                val spiderOrigin: SpiderFilmOrigin? = null)
+                val spiderOrigin: SpiderFilmOrigin? = null,
+                internal val indexedTmdbKey: String? = null,
+                internal val indexedAliases: Set<String> = emptySet(),
+                internal val indexedWorkKey: String? = null,
+                internal val indexedSearchNames: List<String> = emptyList(),
+                // The display bucket defaults to movies. It isn't type evidence
+                // when a provider omitted type_name from a search row.
+                internal val providerCategoryMissing: Boolean = false)
 class DemoCatalog : CatalogSource {
     override fun titles() = listOf(
         Film("orbit", "最后的轨道", "THE LAST ORBIT", "电影", "2026", "在寂静的远方，一位航行者寻找回家的信号。原创虚构故事，合成影像仅用于界面演示。", R.drawable.photofilm_orbit),
@@ -35,6 +42,23 @@ class DemoCatalog : CatalogSource {
     )
 }
 interface FavoritesStore { fun ids(): Set<String>; fun toggle(id: String) }
+/** In-memory verified initial HLS manifest captured during pre-play probe; never persisted. */
+class VerifiedHlsManifest internal constructor(
+    val uri: String,
+    val contentType: String,
+    val bytes: ByteArray
+) {
+    override fun equals(other: Any?): Boolean = other is VerifiedHlsManifest &&
+        uri == other.uri && contentType == other.contentType && bytes.contentEquals(other.bytes)
+
+    override fun hashCode(): Int {
+        var result = uri.hashCode()
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
 /** Legal source resolvers supply URLs and headers; credentials must never be committed. */
 data class PlaybackRequest(val filmId: String, val episode: Int, val line: String)
 data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emptyMap(),
@@ -46,10 +70,22 @@ data class PlaybackMedia(val uri: String, val headers: Map<String, String> = emp
                          /** Set only after verifying every alternate has identical auth and origin. */
                          val safeNotFoundFallback: Boolean = false,
                          val mediaId: String? = null,
-                         val diagnosticSessionId: String? = null)
+                         val diagnosticSessionId: String? = null,
+                         internal val kernelPlayback: KernelPlaybackTicket? = null,
+                         val displayTitle: String = "HERRIN",
+                         internal val subtitleScope: String = "",
+                         internal val subtitleEdition: String = "",
+                         internal val subtitleYear: Int? = null,
+                         internal val subtitleTmdb: Int? = null,
+                         internal val subtitleSeason: Int? = null,
+                         internal val subtitleEpisode: Int? = null,
+                         internal val subtitleEpisodeUnresolved: Boolean = false,
+                         internal val subtitleChannel: String = "",
+                         internal val spiderHttp11: Boolean = false,
+                         internal val verifiedInitialManifest: VerifiedHlsManifest? = null)
 sealed interface PlaybackResult {
     data class Ready(val media: PlaybackMedia) : PlaybackResult
-    data class Unavailable(val reason: String) : PlaybackResult
+    data class Unavailable(val reason: String, internal val expiredBeforePlay: Boolean = false) : PlaybackResult
 }
 interface PlaybackSource { suspend fun resolve(request: PlaybackRequest): PlaybackResult }
 class DemoPlaybackSource : PlaybackSource {

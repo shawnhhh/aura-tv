@@ -29,15 +29,25 @@ internal object TmdbSearchTransport {
     }
 
     private suspend fun request(url: String, token: String): String = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(Request.Builder().url(url).header("Accept", "application/json")
-            .header("Authorization", "Bearer $token").build())
+        val started = System.nanoTime()
+        val requestId = PlaybackDiagnosticSession.newId()
+        val request = Request.Builder().url(TmdbTokenEntry.requestUrl(url, token)).header("Accept", "application/json")
+        if (!TmdbTokenEntry.isApiKey(token)) request.header("Authorization", "Bearer $token")
+        val call = client.newCall(request.build())
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(IOException("TMDB_NETWORK_FAILURE"))
+                if (continuation.isActive) {
+                    RuntimeDiagnostics.record("NAVIGATION", "TMDB_SEARCH_NETWORK_FAILURE",
+                        "MS" to (System.nanoTime() - started) / 1_000_000, session = requestId, error = e,
+                        level = "WARN")
+                    continuation.resumeWithException(e)
+                }
             }
             override fun onResponse(call: Call, response: Response) {
                 try {
+                    RuntimeDiagnostics.record("NAVIGATION", "TMDB_SEARCH_RESPONSE", "HTTP" to response.code.toLong(),
+                        "MS" to (System.nanoTime() - started) / 1_000_000, session = requestId)
                     val text = response.use {
                         when (it.code) {
                             401, 403 -> throw ArtworkAuthenticationFailure(it.code)

@@ -8,7 +8,7 @@ import java.io.File
  * successful writes. Downloaded bytes and bitmaps remain source-isolated.
  */
 internal object PosterDiskCacheMaintenance {
-    const val MAX_FILES = 150
+    const val MAX_FILES = 600
     const val MAX_BYTES = 100_000_000L
     const val SCAN_EVERY_WRITES = 16
 

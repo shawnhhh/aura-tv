@@ -1,5 +1,8 @@
 package tv.herrin.app
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -18,7 +21,7 @@ import androidx.compose.ui.graphics.Color
  * state/effect initialization method rather than inlining it into Herrin(). */
 @Composable
 internal fun HerrinScreenCanvas(content:@Composable BoxScope.()->Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF080B10)),content=content)
+    Box(Modifier.fillMaxSize().background(Color(0xFF080B10)).exposeTvControlIds(),content=content)
 }
 
 // The failing DEX passed the live Composer parameter to mutableIntStateOf(0).
@@ -27,3 +30,7 @@ internal fun HerrinScreenCanvas(content:@Composable BoxScope.()->Unit) {
 internal fun zeroIntState():MutableIntState=mutableIntStateOf(0)
 internal fun zeroLongState():MutableLongState=mutableLongStateOf(0L)
 internal fun zeroFloatState():MutableFloatState=mutableFloatStateOf(0f)
+
+/** Standard accessibility IDs for external TV remotes and the SDK-only delivery test. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.exposeTvControlIds() = semantics { testTagsAsResourceId = true }

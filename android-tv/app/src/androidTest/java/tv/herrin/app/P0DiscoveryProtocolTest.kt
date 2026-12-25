@@ -22,10 +22,16 @@ class P0DiscoveryProtocolTest {
         val jar="https://example.invalid/original-fixture.jar;md5;$hash"
         val first=TvBoxSite("Original A",true,key="discovery-a",spiderApi="csp_Fixture")
         val second=first.copy(name="Original B",key="discovery-b")
-        val config=TvBoxConfig.Single(listOf(first,second),emptyList(),true,spiderJar=jar)
+        val blocked = first.copy(key = "no-search", searchable = 0)
+        val otherRuntime = second.copy(key = "unapproved", jar = jar.replace("fixture.jar", "different.jar"))
+        val config = TvBoxConfig.Single(listOf(first, second, blocked, otherRuntime), emptyList(), true, spiderJar = jar)
+        val root = "https://example.invalid/authorized-warehouse"
+        val grants = TvBoxSpiderPolicy.Grants(root, setOf(requireNotNull(TvBoxSpiderPolicy.grantKey(root, root, jar))))
         val bridge=TvBoxSpiderBridge(context)
         try {
-            val nodes=HerrinDiscoveryNodes.create(emptyList(),emptyList(),config.sites,"fixture-root",config,
+            val authorized = HerrinDiscoveryNodes.executable(config, root, grants)
+            assertEquals(listOf(first, second), authorized)
+            val nodes=HerrinDiscoveryNodes.create(emptyList(),emptyList(),authorized,root,config,
                 HerrinFilmIdentity(99999,"movie",listOf("Original synthetic fixture"),null),
                 TvBoxVodRepository(),true,bridge,bridge.configurationTicket())
             var result=HerrinSourceDiscovery.Snapshot("",0)

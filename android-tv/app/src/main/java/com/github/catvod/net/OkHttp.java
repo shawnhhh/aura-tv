@@ -212,7 +212,24 @@ public class OkHttp {
         OkProxySelector selector = selector();
         // HERRIN security change: retain platform TLS certificate + hostname
         // validation. The upstream version bypasses both checks globally.
-        OkHttpClient.Builder builder = new OkHttpClient.Builder().addInterceptor(requestInterceptor()).addInterceptor(authInterceptor()).addInterceptor(new ProxyRedirectInterceptor(selector)).addNetworkInterceptor(responseInterceptor()).connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).dns(dns()).followRedirects(false);
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+                .addInterceptor(chain -> {
+                    tv.herrin.app.SpiderSearchRun run = tv.herrin.app.SpiderNetworkTrace.currentSearch();
+                    if (run == null) return chain.proceed(chain.request());
+                    Call call = chain.call();
+                    run.track(call);
+                    try {
+                        int capMs = 4_000;
+                        okhttp3.Interceptor.Chain bounded = chain
+                                .withConnectTimeout(Math.min(chain.connectTimeoutMillis(), capMs), TimeUnit.MILLISECONDS)
+                                .withReadTimeout(Math.min(chain.readTimeoutMillis(), capMs), TimeUnit.MILLISECONDS)
+                                .withWriteTimeout(Math.min(chain.writeTimeoutMillis(), capMs), TimeUnit.MILLISECONDS);
+                        return bounded.proceed(bounded.request());
+                    } finally {
+                        run.release(call);
+                    }
+                })
+                .addInterceptor(requestInterceptor()).addInterceptor(authInterceptor()).addInterceptor(new ProxyRedirectInterceptor(selector)).addNetworkInterceptor(responseInterceptor()).connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).dns(dns()).followRedirects(false);
         HttpLoggingInterceptor logging = new HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY);
         // HERRIN: passive fixed-code diagnostics; TLS/headers/dispatch are unchanged.
         builder.eventListenerFactory(call -> tv.herrin.app.SpiderNetworkTrace.listener());
